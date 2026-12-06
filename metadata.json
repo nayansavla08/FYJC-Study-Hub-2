@@ -1,0 +1,6 @@
+{
+  "name": "FYJC Study Hub",
+  "description": "FYJC Study Hub - Student Registration and Login Portal",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,8787 @@
+import { Fragment, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo, type FormEvent } from 'react';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+import {
+  Home,
+  BookOpen,
+  Bell,
+  GraduationCap,
+  MessageSquare,
+  User,
+  LogOut,
+  Search,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Moon,
+  Sun,
+  ArrowRight,
+  Users,
+  Megaphone,
+  Zap,
+  Calendar,
+  Menu,
+  X,
+  ArrowLeft,
+  Star,
+  ShieldCheck,
+  Trash2,
+  Plus,
+  Pencil,
+  ClipboardCheck,
+  Award,
+  FileText,
+  Upload,
+  Eye,
+  Download,
+  Send,
+  Lock,
+  Unlock,
+  CheckCircle2,
+  AlertTriangle,
+  Bookmark,
+  RotateCcw,
+  XCircle,
+  Paperclip,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  EyeOff,
+  SlidersHorizontal,
+  Check,
+  ShieldBan,
+} from 'lucide-react';
+const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
+const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
+const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
+const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
+import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
+const ExamLoginScreen = lazyWithRetry(() =>
+  import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
+);
+const ExamInstructionsScreen = lazyWithRetry(() =>
+  import('./exam/ExamInstructionsScreen').then((m) => ({ default: m.ExamInstructionsScreen }))
+);
+const ExamInterface = lazyWithRetry(() =>
+  import('./exam/ExamInterface').then((m) => ({ default: m.ExamInterface }))
+);
+const ExamResultScreen = lazyWithRetry(() =>
+  import('./exam/ExamResultScreen').then((m) => ({ default: m.ExamResultScreen }))
+);
+import type {
+  ExamAttemptResult,
+  ExamPaper,
+  SavedExamProgress,
+  StudentSession,
+} from '../types/exam';
+import {
+  formatSeatNoFromRoll,
+  getSavedProgress,
+  getStudentProfile,
+} from '../utils/examStorage';
+import type {
+  UniversalPublishPreview,
+  UniversalPublishActionResult,
+} from './UniversalPublishModal';
+const UniversalPublishModal = lazyWithRetry(() => import('./UniversalPublishModal'));
+import LicenseTab from './LicenseTab';
+const AdminLicensePanel = lazyWithRetry(() => import('./AdminLicensePanel'));
+import {
+  fetchMyLicense,
+  approveStudentLicense,
+  rejectStudentLicense,
+  updateStudentLicense,
+} from '../lib/license';
+import type { StudentLicenseView } from '../types/license';
+import {
+  buildStudentProfilePayload,
+  fetchResultNotificationsFromServer,
+  markResultNotificationsReadOnServer,
+  RESULT_UPDATES_CHANNEL,
+  syncStudentProfileToStorage,
+} from '../lib/storage';
+import type { ResultUpdateNotification } from '../types/result';
+import {
+  ATTACHED_HOLIDAY_RECORDS,
+  fetchHolidays,
+  createHoliday,
+  updateHoliday,
+  withdrawHoliday,
+  restoreHoliday,
+  subscribeHolidays,
+  type HolidayRecord,
+} from '../lib/holidays';
+import {
+  DEFAULT_MENU_ORDER,
+  readLocalSidebarMenuConfig,
+  fetchSidebarMenuConfig,
+  saveSidebarMenuConfig,
+  subscribeSidebarMenuConfig,
+  normalizeSidebarMenuConfig,
+  createCustomMenuTabId,
+  isCustomMenuId,
+  resolveSidebarTabLabel,
+  type CustomMenuTabId,
+  type CustomSidebarTab,
+  type SidebarMenuConfig,
+  type SidebarMenuTabId,
+} from '../lib/menuConfig';
+import { deleteAllContentForTabs } from '../lib/customTabContent';
+import {
+  fetchApprovedAnnouncements,
+  fetchAllAnnouncements,
+  createApprovedAnnouncement,
+  approveAnnouncement,
+  rejectAnnouncement,
+  revokeAnnouncement,
+  updateAnnouncementMessage,
+  deleteAnnouncement,
+  fetchMyReadAnnouncementIds,
+  markAnnouncementRead,
+  markAllAnnouncementsRead,
+  subscribeAnnouncements,
+  subscribeAnnouncementReads,
+  type AnnouncementRecord,
+} from '../lib/announcements';
+import {
+  type EvsProjectItem,
+  type ExaminationTimetable,
+  type ExamTimetableType,
+  type StudentQueryRecord,
+  fetchEvsProjectItems,
+  createEvsInstruction,
+  updateEvsInstruction,
+  uploadEvsProjectFile,
+  updateEvsProjectFile,
+  createEvsFileFromExisting,
+  deleteEvsProjectItem,
+  subscribeEvsProjectItems,
+  fetchExaminationTimetables,
+  uploadExaminationTimetable,
+  updateExaminationTimetable,
+  createExaminationTimetableFromExisting,
+  deleteExaminationTimetable,
+  subscribeExaminationTimetables,
+  saveExamPortionFromExisting,
+  fetchPrivateQueries,
+  sendPrivateStudentQuery,
+  replyToStudentQuery,
+  markStudentQueryAdminSeen,
+  markStudentQueryReplySeen,
+  subscribePrivateQueries,
+  getStudentQueryStatus,
+  getHubFileViewUrl,
+  downloadHubFile,
+} from '../lib/hubContent';
+const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
+import PdfCard from './PdfCard';
+import {
+  stripPdfExtension,
+  publishSubjectPaperFromDraft,
+  createMcqTest,
+  type McqQuestion,
+  type PaperCategory,
+} from '../lib/subjectResources';
+import {
+  fetchContentDrafts,
+  saveContentDraft,
+  updateContentDraft,
+  deleteContentDraft,
+  subscribeContentDrafts,
+  uploadDraftFile,
+  type ContentDraftRecord,
+} from '../lib/drafts';
+import {
+  supabase,
+  type StudentProfile,
+  type AdminProfile,
+  type RuleRegulation,
+  PROFILE_DIVISIONS,
+  PROFILE_BATCHES,
+  deriveSeatNumberFromRollInput,
+  validateStudentProfileInput,
+  calculateProgressPercent,
+  getStoredCompletedChapterIds,
+  syncStudentActivity,
+  updateStudentProfileDetails,
+  unlockStudentProfile,
+  setStudentApprovalStatus,
+  superAdminUpdateStudentProfile,
+  fetchRulesRegulations,
+  subscribeRulesRegulations,
+  createRuleRegulation,
+  updateRuleRegulation,
+  deleteRuleRegulation,
+  fetchAllStudents,
+  subscribeAllStudents,
+  deleteStudentRecord,
+} from '../lib/supabase';
+import {
+  fetchBlockedStudents,
+  readLocalBlockedStudents,
+  isStudentBlockedInStore,
+  blockStudentAccount,
+  unblockStudentAccount,
+  subscribeBlockedStudents,
+  fetchAdminAuditLogs,
+  type BlockedStudentsStore,
+  type AdminAuditLogEntry,
+} from '../lib/blockedStudents';
+import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
+import {
+  SUBJECTS,
+  type SubjectItem,
+} from '../constants/studyData';
+import SubjectLogo from './SubjectLogo';
+import {
+  DEFAULT_GLOBAL_THEME,
+  fetchGlobalThemeMode,
+  readLocalGlobalThemeMode,
+  saveGlobalThemeMode,
+  subscribeGlobalThemeMode,
+  type GlobalThemeMode,
+} from '../lib/themeConfig';
+
+type NavTab = SidebarMenuTabId | 'evs_project' | 'rules';
+
+type DashboardProps =
+  | {
+      role?: 'student';
+      student: StudentProfile;
+      onStudentChange: (updated: StudentProfile) => void;
+      onLogout: () => void;
+    }
+  | {
+      role: 'admin';
+      admin: AdminProfile;
+      onLogout: () => void;
+    };
+
+const BANNER_IMAGE = '/src/assets/images/dashboard_banner_campus_1795871019126.jpg';
+const EVS_PDF_PAGE_SIZE = 9;
+
+function DashboardSubViewFallback() {
+  return (
+    <div className="flex-1 min-h-[240px] flex items-center justify-center rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61]">
+      <div className="w-7 h-7 rounded-full border-3 border-[#2979FF] border-t-transparent animate-spin" />
+    </div>
+  );
+}
+
+interface MemoEvsPdfCardProps {
+  item: EvsProjectItem;
+  isAdmin: boolean;
+  deleting: boolean;
+  onOpenHubFile: (filePath: string, title: string, storageBucket?: string) => void;
+  onEdit: (item: EvsProjectItem) => void;
+  onDelete: (item: EvsProjectItem) => void;
+}
+
+const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
+  item,
+  isAdmin,
+  deleting,
+  onOpenHubFile,
+  onEdit,
+  onDelete,
+}: MemoEvsPdfCardProps) {
+  const cardTitle = item.display_title || stripPdfExtension(item.title);
+  const handleResolveUrl = useCallback(async () => {
+    if (!item.file_path) return null;
+    const res = await getHubFileViewUrl(item.file_path, item.storage_bucket);
+    return res.url;
+  }, [item.file_path, item.storage_bucket]);
+
+  const handleView = useCallback(() => {
+    if (!item.file_path) return;
+    onOpenHubFile(item.file_path, isAdmin ? item.title : cardTitle, item.storage_bucket);
+  }, [item.file_path, item.title, item.storage_bucket, isAdmin, cardTitle, onOpenHubFile]);
+
+  const handleEdit = useCallback(() => {
+    onEdit(item);
+  }, [item, onEdit]);
+
+  const handleDownload = useCallback(() => {
+    if (!item.file_path) return;
+    void downloadHubFile(
+      item.file_path,
+      item.file_name || `${item.title}.pdf`,
+      item.storage_bucket
+    );
+  }, [item.file_path, item.file_name, item.title, item.storage_bucket]);
+
+  const handleDelete = useCallback(() => {
+    onDelete(item);
+  }, [item, onDelete]);
+
+  return (
+    <PdfCard
+      title={cardTitle}
+      fileName={item.file_name}
+      cacheKey={`${item.id}:${item.file_path || ''}`}
+      resolveUrl={handleResolveUrl}
+      isAdmin={isAdmin}
+      onView={handleView}
+      onEdit={isAdmin ? handleEdit : undefined}
+      onDownload={isAdmin && item.file_path ? handleDownload : undefined}
+      onDelete={isAdmin ? handleDelete : undefined}
+      deleting={deleting}
+    />
+  );
+});
+
+interface MemoExamTimetablePdfCardProps {
+  item: ExaminationTimetable;
+  isAdmin: boolean;
+  deleting: boolean;
+  onOpenHubFile: (filePath: string, title: string, storageBucket?: string) => void;
+  onEdit: (item: ExaminationTimetable) => void;
+  onDelete: (item: ExaminationTimetable) => void;
+}
+
+const MemoExamTimetablePdfCard = memo(function MemoExamTimetablePdfCard({
+  item,
+  isAdmin,
+  deleting,
+  onOpenHubFile,
+  onEdit,
+  onDelete,
+}: MemoExamTimetablePdfCardProps) {
+  const cardTitle = item.display_title || stripPdfExtension(item.title);
+  const handleResolveUrl = useCallback(async () => {
+    if (!item.file_path) return null;
+    const res = await getHubFileViewUrl(item.file_path, item.storage_bucket);
+    return res.url;
+  }, [item.file_path, item.storage_bucket]);
+
+  const handleView = useCallback(() => {
+    if (!item.file_path) return;
+    onOpenHubFile(item.file_path, isAdmin ? item.title : cardTitle, item.storage_bucket);
+  }, [item.file_path, item.title, item.storage_bucket, isAdmin, cardTitle, onOpenHubFile]);
+
+  const handleEdit = useCallback(() => {
+    onEdit(item);
+  }, [item, onEdit]);
+
+  const handleDownload = useCallback(() => {
+    if (!item.file_path) return;
+    void downloadHubFile(
+      item.file_path,
+      item.file_name || `${item.title}.pdf`,
+      item.storage_bucket
+    );
+  }, [item.file_path, item.file_name, item.title, item.storage_bucket]);
+
+  const handleDelete = useCallback(() => {
+    onDelete(item);
+  }, [item, onDelete]);
+
+  return (
+    <PdfCard
+      title={cardTitle}
+      fileName={item.file_name}
+      cacheKey={`${item.id}:${item.file_path || ''}`}
+      resolveUrl={handleResolveUrl}
+      isAdmin={isAdmin}
+      onView={handleView}
+      onEdit={isAdmin ? handleEdit : undefined}
+      onDownload={isAdmin && item.file_path ? handleDownload : undefined}
+      onDelete={isAdmin ? handleDelete : undefined}
+      deleting={deleting}
+    />
+  );
+});
+
+function SubjectCardLogo({ iconKey, size = 'md' }: { iconKey: SubjectItem['iconKey']; size?: 'sm' | 'md' }) {
+  return <SubjectLogo iconKey={iconKey} size={size} />;
+}
+
+export default function Dashboard(props: DashboardProps) {
+  const admin: AdminProfile | null =
+    props.role === 'admin' &&
+    (props.admin.role === 'admin' || props.admin.role === 'super_admin')
+      ? props.admin
+      : null;
+  const isAdmin = Boolean(admin);
+  const isSuperAdmin = admin?.role === 'super_admin';
+  const student: StudentProfile | null = props.role === 'admin' ? null : props.student;
+  const onStudentChange = props.role === 'admin' ? undefined : props.onStudentChange;
+  const onLogout = props.onLogout;
+
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [globalTheme, setGlobalTheme] = useState<GlobalThemeMode>(() =>
+    readLocalGlobalThemeMode()
+  );
+  const [draftGlobalTheme, setDraftGlobalTheme] = useState<GlobalThemeMode>(() =>
+    readLocalGlobalThemeMode()
+  );
+  const [themeSaving, setThemeSaving] = useState(false);
+  const [themeFeedback, setThemeFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const isDark = globalTheme === 'dark';
+
+  // Admin-managed Left Sidebar Menu Order, Visibility, Labels & Custom Tabs
+  const [menuConfig, setMenuConfig] = useState<SidebarMenuConfig>(() =>
+    readLocalSidebarMenuConfig()
+  );
+  const [menuEditorOpen, setMenuEditorOpen] = useState(false);
+  const [draftMenuOrder, setDraftMenuOrder] = useState<SidebarMenuTabId[]>(
+    () => readLocalSidebarMenuConfig().order
+  );
+  const [draftHiddenIds, setDraftHiddenIds] = useState<SidebarMenuTabId[]>(
+    () => readLocalSidebarMenuConfig().hiddenIds
+  );
+  const [draftLabelOverrides, setDraftLabelOverrides] = useState<Record<string, string>>(
+    () => readLocalSidebarMenuConfig().labelOverrides
+  );
+  const [draftCustomTabs, setDraftCustomTabs] = useState<CustomSidebarTab[]>(
+    () => readLocalSidebarMenuConfig().customTabs
+  );
+  const [newCustomTabName, setNewCustomTabName] = useState('');
+  const [editingMenuTabId, setEditingMenuTabId] = useState<SidebarMenuTabId | null>(null);
+  const [editingMenuTabLabel, setEditingMenuTabLabel] = useState('');
+  const [draggedMenuId, setDraggedMenuId] = useState<SidebarMenuTabId | null>(null);
+  const [dragOverMenuId, setDragOverMenuId] = useState<SidebarMenuTabId | null>(null);
+  const [menuSaving, setMenuSaving] = useState(false);
+  const [menuFeedback, setMenuFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [bannerImgError, setBannerImgError] = useState(false);
+  const [boardExamFlow, setBoardExamFlow] = useState<{
+    step: 'login' | 'instructions' | 'active' | 'result';
+    paper: ExamPaper;
+    session: StudentSession | null;
+    progress: SavedExamProgress | null;
+    result: ExamAttemptResult | null;
+  } | null>(null);
+  const [boardExamSubmitError, setBoardExamSubmitError] = useState<string | null>(null);
+
+  const examStudentName = useMemo(() => {
+    if (student) {
+      return (
+        [student.first_name, student.surname].filter(Boolean).join(' ').trim() ||
+        student.full_name ||
+        'Student'
+      );
+    }
+    return admin?.name || 'Admin Preview';
+  }, [student, admin]);
+
+  const examRollDigits = useMemo(() => {
+    const rawDigits = (student?.roll_no || '').replace(/\D/g, '');
+    if (rawDigits) {
+      return rawDigits.slice(-3).padStart(3, '0');
+    }
+    const stored = getStudentProfile().rollNumber.replace(/\D/g, '');
+    return stored ? stored.slice(-3).padStart(3, '0') : '001';
+  }, [student?.roll_no]);
+
+  const examAutoSeatNo = useMemo(
+    () => formatSeatNoFromRoll(examRollDigits),
+    [examRollDigits]
+  );
+
+  const handleStartBoardExam = (paper: ExamPaper) => {
+    setBoardExamSubmitError(null);
+    setBoardExamFlow({
+      step: 'login',
+      paper,
+      session: null,
+      progress: null,
+      result: null,
+    });
+  };
+
+  const handleOpenExamAdmin = () => {
+    if (typeof window !== 'undefined') {
+      window.location.hash = 'admin';
+    }
+  };
+
+  // Live Rules & Regulations from Supabase
+  const [rules, setRules] = useState<RuleRegulation[]>([]);
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [ruleTitle, setRuleTitle] = useState('');
+  const [ruleContent, setRuleContent] = useState('');
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [ruleSubmitting, setRuleSubmitting] = useState(false);
+  const [ruleFeedback, setRuleFeedback] = useState<string | null>(null);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+
+  // Live Students list for Super Admin
+  const [allStudents, setAllStudents] = useState<StudentProfile[]>([]);
+  const [studentsLoading, setStudentsLoading] = useState(false);
+  const [studentsError, setStudentsError] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+
+  // Holiday List table state (from Supabase 'holidays' table)
+  const [holidays, setHolidays] = useState<HolidayRecord[]>([]);
+  const [holidaysLoading, setHolidaysLoading] = useState(true);
+  const [holidayDateInput, setHolidayDateInput] = useState('');
+  const [holidayDayInput, setHolidayDayInput] = useState('');
+  const [holidayNameInput, setHolidayNameInput] = useState('');
+  const [editingHolidayId, setEditingHolidayId] = useState<string | null>(null);
+  const [holidaySubmitting, setHolidaySubmitting] = useState(false);
+  const [holidayFeedback, setHolidayFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [deletingHolidayId, setDeletingHolidayId] = useState<string | null>(
+    null
+  );
+  const [restoringHolidayId, setRestoringHolidayId] = useState<string | null>(
+    null
+  );
+  const [confirmWithdrawHoliday, setConfirmWithdrawHoliday] =
+    useState<HolidayRecord | null>(null);
+
+  // Live Announcements & Read Tracking state
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [announcementsLoading, setAnnouncementsLoading] = useState(true);
+  const [pendingDrafts, setPendingDrafts] = useState<Record<string, string>>({});
+  const [announcementActionId, setAnnouncementActionId] = useState<string | null>(
+    null
+  );
+  const [announcementFeedback, setAnnouncementFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [editingAnnouncementId, setEditingAnnouncementId] = useState<string | null>(
+    null
+  );
+  const [editAnnouncementText, setEditAnnouncementText] = useState('');
+  const [editAnnouncementFile, setEditAnnouncementFile] = useState<File | null>(null);
+  const [removeEditAnnouncementFile, setRemoveEditAnnouncementFile] = useState(false);
+  const [newAnnouncementTitle, setNewAnnouncementTitle] = useState('');
+  const [newAnnouncementText, setNewAnnouncementText] = useState('');
+  const [newAnnouncementFile, setNewAnnouncementFile] = useState<File | null>(null);
+  const [publishingAnnouncement, setPublishingAnnouncement] = useState(false);
+  const [readAnnouncementIds, setReadAnnouncementIds] = useState<string[]>([]);
+  const readIdsRef = useRef<string[]>([]);
+  const [liveAnnouncementPopup, setLiveAnnouncementPopup] =
+    useState<AnnouncementRecord | null>(null);
+  const [liveResultNotifPopup, setLiveResultNotifPopup] =
+    useState<ResultUpdateNotification | null>(null);
+  const knownResultNotifIdsRef = useRef<Set<string>>(new Set());
+  const knownAnnouncementIdsRef = useRef<Set<string>>(new Set());
+  const announcementsInitializedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    const pollResultNotifications = async () => {
+      const list = await fetchResultNotificationsFromServer();
+      if (!active) return;
+      const unread = list.find(
+        (n) => !n.read && !knownResultNotifIdsRef.current.has(n.id)
+      );
+      for (const n of list) {
+        knownResultNotifIdsRef.current.add(n.id);
+      }
+      if (unread) {
+        setLiveResultNotifPopup(unread);
+      }
+    };
+
+    void pollResultNotifications();
+
+    const onResultEvent = () => {
+      void pollResultNotifications();
+    };
+    window.addEventListener('fyjc-result-updated', onResultEvent);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(RESULT_UPDATES_CHANNEL);
+        channel.onmessage = () => {
+          void pollResultNotifications();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('fyjc-result-updated', onResultEvent);
+      channel?.close();
+    };
+  }, [isAdmin]);
+
+  // Student Account License (never stored in localStorage/sessionStorage)
+  const [studentLicense, setStudentLicense] = useState<StudentLicenseView>({
+    status: 'AWAITING',
+    licenseKey: '',
+    validTill: '',
+  });
+  const [studentLicenseLoading, setStudentLicenseLoading] = useState(false);
+
+  // Saved Drafts & Universal Pre-Publish Confirmation state
+  const [contentDrafts, setContentDrafts] = useState<ContentDraftRecord[]>([]);
+  const [draftsLoading, setDraftsLoading] = useState(false);
+  const [showDraftsSection, setShowDraftsSection] = useState(true);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [draftEditTitle, setDraftEditTitle] = useState('');
+  const [draftEditContent, setDraftEditContent] = useState('');
+  const [draftEditAnnouncement, setDraftEditAnnouncement] = useState('');
+  const [draftActionId, setDraftActionId] = useState<string | null>(null);
+  const [draftFeedback, setDraftFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [pendingPublish, setPendingPublish] = useState<
+    | {
+        kind: 'evs_instruction';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        title: string;
+        content: string;
+        file?: File | null;
+      }
+    | {
+        kind: 'evs_file';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        title: string;
+        notes?: string;
+        file: File | null;
+      }
+    | {
+        kind: 'exam_timetable';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        examType: ExamTimetableType;
+        title: string;
+        notes: string;
+        file: File | null;
+      }
+    | {
+        kind: 'holiday';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        date: string;
+        day: string;
+        holiday_name: string;
+      }
+    | {
+        kind: 'rule';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        title: string;
+        content: string;
+      }
+    | {
+        kind: 'from_draft';
+        preview: UniversalPublishPreview;
+        defaultMessage: string;
+        draft: ContentDraftRecord;
+      }
+    | null
+  >(null);
+
+  // My Profile Mandatory Form + One-Time Save Lock
+  const getNormalizedDivision = (raw?: string): string => {
+    const upper = (raw || '').trim().toUpperCase();
+    return (PROFILE_DIVISIONS as readonly string[]).includes(upper) ? upper : '';
+  };
+  const getNormalizedBatch = (raw?: string): string => {
+    const upper = (raw || '').trim().toUpperCase();
+    return (PROFILE_BATCHES as readonly string[]).includes(upper) ? upper : '';
+  };
+  const isStudentProfileCompleted = (target?: StudentProfile | null): boolean => {
+    if (!target) return false;
+    if (target.profile_completed || target.is_profile_saved || target.profile_locked) {
+      return true;
+    }
+    return Boolean(
+      (target.first_name || '').trim() &&
+        (target.surname || '').trim() &&
+        (target.division || target.class_name || '').trim() &&
+        (target.roll_no || '').trim() &&
+        (target.phone || '').trim()
+    );
+  };
+  const [editFirstName, setEditFirstName] = useState(student?.first_name || '');
+  const [editSurname, setEditSurname] = useState(student?.surname || '');
+  const [editDivision, setEditDivision] = useState(() =>
+    getNormalizedDivision(student?.division || student?.class_name)
+  );
+  const [editRollNo, setEditRollNo] = useState(student?.roll_no || '');
+  const [editPhone, setEditPhone] = useState(student?.phone || '');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSuccessModalOpen, setProfileSuccessModalOpen] = useState(false);
+  const [completeProfilePopupOpen, setCompleteProfilePopupOpen] = useState(true);
+  const [profileApprovedPopupOpen, setProfileApprovedPopupOpen] = useState(false);
+  const prevApprovalStatusRef = useRef<string | null>(null);
+
+  // Super Admin student profile edit/unlock/approve/reject/delete state
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [adminEditFirstName, setAdminEditFirstName] = useState('');
+  const [adminEditSurname, setAdminEditSurname] = useState('');
+  const [adminEditClass, setAdminEditClass] = useState('');
+  const [adminEditBatch, setAdminEditBatch] = useState('');
+  const [adminEditRollNo, setAdminEditRollNo] = useState('');
+  const [adminEditPhone, setAdminEditPhone] = useState('');
+  const [adminEditSubjectStream, setAdminEditSubjectStream] = useState('');
+  const [adminStudentSaving, setAdminStudentSaving] = useState(false);
+  const [unlockingStudentId, setUnlockingStudentId] = useState<string | null>(null);
+  const [approvingStudentId, setApprovingStudentId] = useState<string | null>(null);
+  const [rejectingStudentId, setRejectingStudentId] = useState<string | null>(null);
+  const [blockingStudentId, setBlockingStudentId] = useState<string | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [confirmBlockAction, setConfirmBlockAction] = useState<{
+    student: StudentProfile;
+    mode: 'block' | 'unblock';
+  } | null>(null);
+  const [auditLogsOpen, setAuditLogsOpen] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+  const [exportingStudentsExcel, setExportingStudentsExcel] = useState(false);
+  const [blockedStudentsStore, setBlockedStudentsStore] = useState<BlockedStudentsStore>(() =>
+    readLocalBlockedStudents()
+  );
+  const [confirmDeleteStudent, setConfirmDeleteStudent] = useState<StudentProfile | null>(null);
+  const [studentsFeedback, setStudentsFeedback] = useState<string | null>(null);
+
+  // Completed chapter IDs tracked per student
+  const [completedChapterIds, setCompletedChapterIds] = useState<string[]>(() =>
+    student ? getStoredCompletedChapterIds(student.email) : []
+  );
+
+  // EVS Project state
+  const [evsTab, setEvsTab] = useState<'instructions' | 'files'>('instructions');
+  const [evsItems, setEvsItems] = useState<EvsProjectItem[]>([]);
+  const [evsLoading, setEvsLoading] = useState(false);
+  const evsLoadedOnceRef = useRef(false);
+  const [evsFilesVisibleCount, setEvsFilesVisibleCount] = useState(EVS_PDF_PAGE_SIZE);
+  const [evsFeedback, setEvsFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [evsTitle, setEvsTitle] = useState('');
+  const [evsContent, setEvsContent] = useState('');
+  const [evsInstructionFile, setEvsInstructionFile] = useState<File | null>(null);
+  const [editingEvsId, setEditingEvsId] = useState<string | null>(null);
+  const [evsFileTitle, setEvsFileTitle] = useState('');
+  const [evsFileNotes, setEvsFileNotes] = useState('');
+  const [evsFile, setEvsFile] = useState<File | null>(null);
+  const [evsSaving, setEvsSaving] = useState(false);
+  const [deletingEvsId, setDeletingEvsId] = useState<string | null>(null);
+  const [editingEvsFileItem, setEditingEvsFileItem] = useState<EvsProjectItem | null>(null);
+  const [editEvsFileTitle, setEditEvsFileTitle] = useState('');
+  const [editEvsNewFile, setEditEvsNewFile] = useState<File | null>(null);
+  const [savingEvsFileEdit, setSavingEvsFileEdit] = useState(false);
+
+  // Examination Time Tables state
+  const [examTab, setExamTab] = useState<ExamTimetableType>('unit_test_2');
+  const [examTimetables, setExamTimetables] = useState<ExaminationTimetable[]>([]);
+  const [examLoading, setExamLoading] = useState(false);
+  const examLoadedOnceRef = useRef(false);
+  const [examFeedback, setExamFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [examTitle, setExamTitle] = useState('');
+  const [examNotes, setExamNotes] = useState('');
+  const [examFile, setExamFile] = useState<File | null>(null);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [examSaving, setExamSaving] = useState(false);
+  const [deletingExamId, setDeletingExamId] = useState<string | null>(null);
+
+  // Hub File Preview modal state (EVS, Examination PDFs)
+  const [viewingHubFile, setViewingHubFile] = useState<{
+    title: string;
+    url: string;
+    onRetryUrl?: () => Promise<string | null>;
+  } | null>(null);
+
+  // Private 1-to-1 Queries state ("My Queries" / Super Admin Nayan)
+  const [querySubjectInput, setQuerySubjectInput] = useState('');
+  const [queryInput, setQueryInput] = useState('');
+  const [privateQueries, setPrivateQueries] = useState<StudentQueryRecord[]>([]);
+  const [queriesLoading, setQueriesLoading] = useState(false);
+  const queriesLoadedOnceRef = useRef(false);
+  const [querySending, setQuerySending] = useState(false);
+  const [queryFeedback, setQueryFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [selectedQueryStudentId, setSelectedQueryStudentId] = useState<string | null>(null);
+  const [adminReplyInputs, setAdminReplyInputs] = useState<Record<string, string>>({});
+  const [replySubmittingId, setReplySubmittingId] = useState<string | null>(null);
+  const [activeReplyQueryId, setActiveReplyQueryId] = useState<string | null>(null);
+  const [querySearch, setQuerySearch] = useState('');
+  const [dismissedReplyIds, setDismissedReplyIds] = useState<string[]>([]);
+  const [dismissedAdminQueryIds, setDismissedAdminQueryIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (student) {
+      syncStudentProfileToStorage(student);
+      setCompletedChapterIds(getStoredCompletedChapterIds(student.email));
+      setEditFirstName(student.first_name || '');
+      setEditSurname(student.surname || '');
+      setEditDivision(getNormalizedDivision(student.division || student.class_name));
+      setEditRollNo(student.roll_no || '');
+      setEditPhone(student.phone || '');
+    }
+  }, [
+    student?.email,
+    student?.first_name,
+    student?.surname,
+    student?.division,
+    student?.class_name,
+    student?.roll_no,
+    student?.phone,
+    student?.profile_locked,
+    student?.is_profile_saved,
+  ]);
+
+  const isApprovedStudent = Boolean(
+    student &&
+      (student.role || '').toLowerCase() === 'student' &&
+      (student.approval_status || '').toLowerCase() === 'approved'
+  );
+  const isProfileCompleted = isStudentProfileCompleted(student);
+  const isRejectedStudent = Boolean(
+    student && (student.approval_status || '').toLowerCase() === 'rejected'
+  );
+  const isDemoStudent = Boolean(student?.is_demo);
+  const isBlockedStudent = Boolean(
+    !isAdmin &&
+      student &&
+      !isDemoStudent &&
+      isStudentBlockedInStore(
+        blockedStudentsStore,
+        student.id,
+        student.email,
+        student.is_blocked
+      )
+  );
+  const hasLiveAccount = isAdmin || (isApprovedStudent && !isDemoStudent && !isBlockedStudent);
+
+  const profileApprovedStorageKey =
+    !isAdmin && student && !student.is_demo && (student.id !== undefined || student.email)
+      ? `fyjc_profile_approved_seen:${String(student.id ?? student.email)}`
+      : null;
+
+  useEffect(() => {
+    if (!isBlockedStudent) return;
+    setActiveTab((prev) => (prev === 'license' ? 'license' : 'profile'));
+    setSelectedSubjectId(null);
+    setViewingHubFile(null);
+    setCompleteProfilePopupOpen(false);
+    const enforceProfileRoute = () => {
+      setActiveTab((prev) => (prev === 'license' ? 'license' : 'profile'));
+      setSelectedSubjectId(null);
+    };
+    window.addEventListener('hashchange', enforceProfileRoute);
+    window.addEventListener('popstate', enforceProfileRoute);
+    return () => {
+      window.removeEventListener('hashchange', enforceProfileRoute);
+      window.removeEventListener('popstate', enforceProfileRoute);
+    };
+  }, [isBlockedStudent]);
+
+  useEffect(() => {
+    if (!isAdmin && student && !isApprovedStudent && !isBlockedStudent) {
+      const keepProfileFormOpen =
+        activeTab === 'profile' && (!isProfileCompleted || profileSuccessModalOpen);
+      if (activeTab !== 'dashboard' && activeTab !== 'license' && !keepProfileFormOpen) {
+        setActiveTab('dashboard');
+      }
+      if (!isProfileCompleted && activeTab === 'dashboard') {
+        setCompleteProfilePopupOpen(true);
+      }
+    }
+  }, [
+    isAdmin,
+    student,
+    isApprovedStudent,
+    isBlockedStudent,
+    isProfileCompleted,
+    profileSuccessModalOpen,
+    activeTab,
+  ]);
+
+  // Fetch & live-sync Student's own License securely from authenticated backend endpoint
+  useEffect(() => {
+    if (isAdmin || !student) return;
+    if (student.is_demo) {
+      setStudentLicense({
+        status: 'AWAITING',
+        licenseKey: '',
+        validTill: '',
+      });
+      return;
+    }
+
+    let active = true;
+    const refreshLicense = async (showSpinner = false) => {
+      if (showSpinner && active) setStudentLicenseLoading(true);
+      const res = await fetchMyLicense();
+      if (!active) return;
+      if (res.ok) {
+        setStudentLicense(res.license);
+      }
+      if (showSpinner) setStudentLicenseLoading(false);
+    };
+
+    void refreshLicense(activeTab === 'license');
+
+    const client = supabase;
+    const channel = client && student.id
+      ? client
+          .channel(`student-license-live-${String(student.id)}-${Math.random().toString(36).slice(2)}`)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'student_licenses',
+              filter: `student_id=eq.${String(student.id)}`,
+            },
+            () => {
+              void refreshLicense(false);
+            }
+          )
+          .subscribe()
+      : null;
+
+    return () => {
+      active = false;
+      if (client && channel) {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [
+    isAdmin,
+    student?.id,
+    student?.is_demo,
+    student?.approval_status,
+    student?.is_blocked,
+    student?.profile_completed,
+    activeTab,
+  ]);
+
+  useEffect(() => {
+    if (isAdmin || !student || student.is_demo) {
+      prevApprovalStatusRef.current = null;
+      return;
+    }
+
+    const currentStatus = (student.approval_status || '').trim().toLowerCase();
+    const prevStatus = prevApprovalStatusRef.current;
+    prevApprovalStatusRef.current = currentStatus;
+
+    if (currentStatus === 'pending' || currentStatus === 'rejected') {
+      if (typeof window !== 'undefined' && profileApprovedStorageKey) {
+        try {
+          window.localStorage.removeItem(profileApprovedStorageKey);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      setProfileApprovedPopupOpen(false);
+      return;
+    }
+
+    if (currentStatus === 'approved') {
+      let alreadySeen = false;
+      if (typeof window !== 'undefined' && profileApprovedStorageKey) {
+        try {
+          alreadySeen = window.localStorage.getItem(profileApprovedStorageKey) === '1';
+        } catch {
+          alreadySeen = false;
+        }
+      }
+      if ((prevStatus && prevStatus !== 'approved') || !alreadySeen) {
+        setProfileApprovedPopupOpen(true);
+      }
+    }
+  }, [
+    isAdmin,
+    student?.id,
+    student?.email,
+    student?.approval_status,
+    student?.is_demo,
+    profileApprovedStorageKey,
+  ]);
+
+  // Live subscription for rules_regulations table
+  useEffect(() => {
+    if (!hasLiveAccount) {
+      setRules([]);
+      setRulesError(null);
+      setRulesLoading(false);
+      return;
+    }
+
+    let active = true;
+    async function loadRules(showSpinner = false) {
+      if (showSpinner && active) setRulesLoading(true);
+      const res = await fetchRulesRegulations();
+      if (!active) return;
+      if (res.ok) {
+        setRules((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.rules) ? prev : res.rules
+        );
+        setRulesError(null);
+      } else {
+        setRules([]);
+        setRulesError(res.error || 'Unable to load rules.');
+      }
+      setRulesLoading(false);
+    }
+
+    void loadRules(true);
+    const unsubscribe = subscribeRulesRegulations(() => {
+      void loadRules(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hasLiveAccount]);
+
+  // Live subscription for Admin / Super Admin full students list
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+
+    async function loadStudents(showSpinner = false) {
+      if (showSpinner && active) setStudentsLoading(true);
+      const res = await fetchAllStudents();
+      if (!active) return;
+      if (res.ok) {
+        setAllStudents((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.students) ? prev : res.students
+        );
+        setStudentsError(null);
+      } else {
+        setAllStudents([]);
+        setStudentsError(res.error || 'Unable to load students.');
+      }
+      setStudentsLoading(false);
+    }
+
+    void loadStudents(true);
+    const unsubscribe = subscribeAllStudents(() => {
+      void loadStudents(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isAdmin]);
+
+  // Live subscription for Admin-blocked student accounts
+  useEffect(() => {
+    let active = true;
+    const syncBlocked = async () => {
+      const res = await fetchBlockedStudents();
+      if (!active) return;
+      setBlockedStudentsStore((prev) =>
+        JSON.stringify(prev) === JSON.stringify(res.store) ? prev : res.store
+      );
+    };
+    void syncBlocked();
+    const unsubscribe = subscribeBlockedStudents(() => {
+      void syncBlocked();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Live subscription for Holidays table
+  useEffect(() => {
+    if (isDemoStudent) {
+      setHolidays(ATTACHED_HOLIDAY_RECORDS);
+      setHolidaysLoading(false);
+      return;
+    }
+
+    if (!hasLiveAccount) {
+      setHolidays([]);
+      setHolidaysLoading(false);
+      return;
+    }
+
+    let active = true;
+    async function loadHolidays(showSpinner = false) {
+      if (showSpinner && active) setHolidaysLoading(true);
+      const res = await fetchHolidays({ includeWithdrawn: isAdmin });
+      if (!active) return;
+      if (res.ok) {
+        setHolidays((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.holidays) ? prev : res.holidays
+        );
+      }
+      setHolidaysLoading(false);
+    }
+
+    void loadHolidays(true);
+    const unsubscribe = subscribeHolidays(() => {
+      void loadHolidays(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isAdmin, isDemoStudent, hasLiveAccount]);
+
+  // Live subscription for Admin-managed Sidebar Menu Order & Visibility
+  useEffect(() => {
+    let active = true;
+    async function loadMenuConfig() {
+      const res = await fetchSidebarMenuConfig();
+      if (!active) return;
+      if (res.ok) {
+        setMenuConfig((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.config) ? prev : res.config
+        );
+      }
+    }
+
+    void loadMenuConfig();
+    const unsubscribe = subscribeSidebarMenuConfig(() => {
+      void loadMenuConfig();
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Live subscription for Announcements & Per-Student Read Tracking
+  useEffect(() => {
+    announcementsInitializedRef.current = false;
+    knownAnnouncementIdsRef.current = new Set();
+    setLiveAnnouncementPopup(null);
+
+    if (!hasLiveAccount) {
+      setAnnouncements([]);
+      setReadAnnouncementIds([]);
+      readIdsRef.current = [];
+      setAnnouncementsLoading(false);
+      return;
+    }
+
+    let active = true;
+    const studentKey = student?.id ? String(student.id) : undefined;
+
+    async function loadReadState() {
+      if (isAdmin || !studentKey) return;
+      const readRes = await fetchMyReadAnnouncementIds(studentKey);
+      if (!active) return;
+      readIdsRef.current = readRes.readIds;
+      setReadAnnouncementIds((prev) =>
+        JSON.stringify(prev) === JSON.stringify(readRes.readIds) ? prev : readRes.readIds
+      );
+    }
+
+    async function loadAnnouncements(showSpinner = false) {
+      if (showSpinner && active) setAnnouncementsLoading(true);
+      const res = isAdmin
+        ? await fetchAllAnnouncements()
+        : await fetchApprovedAnnouncements();
+      if (!active) return;
+      if (res.ok) {
+        setAnnouncements((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.announcements)
+            ? prev
+            : res.announcements
+        );
+        setPendingDrafts((prev) => {
+          const next = { ...prev };
+          for (const item of res.announcements) {
+            if (item.status === 'pending' && !(item.id in next)) {
+              next[item.id] = item.message;
+            }
+          }
+          return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+        });
+
+        if (!isAdmin && isApprovedStudent) {
+          const approvedList = res.announcements.filter((a) => a.status === 'approved');
+          if (!announcementsInitializedRef.current) {
+            for (const item of approvedList) {
+              knownAnnouncementIdsRef.current.add(item.id);
+            }
+            announcementsInitializedRef.current = true;
+          } else {
+            const newlyArrived = approvedList.filter(
+              (item) =>
+                !knownAnnouncementIdsRef.current.has(item.id) &&
+                !readIdsRef.current.includes(item.id)
+            );
+            for (const item of approvedList) {
+              knownAnnouncementIdsRef.current.add(item.id);
+            }
+            if (newlyArrived.length > 0) {
+              setLiveAnnouncementPopup(newlyArrived[0]);
+            }
+          }
+        }
+      }
+      setAnnouncementsLoading(false);
+    }
+
+    void (async () => {
+      await loadReadState();
+      await loadAnnouncements(true);
+    })();
+
+    const unsubscribeAnn = subscribeAnnouncements(() => {
+      void loadAnnouncements(false);
+    });
+    const unsubscribeReads = subscribeAnnouncementReads(studentKey, () => {
+      void loadReadState();
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAnn();
+      unsubscribeReads();
+    };
+  }, [isAdmin, isApprovedStudent, hasLiveAccount, student?.id]);
+
+  // Live subscription for Admin Saved Drafts
+  useEffect(() => {
+    if (!isAdmin) {
+      setContentDrafts([]);
+      setDraftsLoading(false);
+      return;
+    }
+
+    let active = true;
+    async function loadDrafts(showSpinner = false) {
+      if (showSpinner && active) setDraftsLoading(true);
+      const res = await fetchContentDrafts();
+      if (!active) return;
+      if (res.ok) {
+        setContentDrafts((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.drafts) ? prev : res.drafts
+        );
+      }
+      setDraftsLoading(false);
+    }
+
+    void loadDrafts(true);
+    const unsubscribe = subscribeContentDrafts(() => {
+      void loadDrafts(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isAdmin]);
+
+  // Load EVS Project items when viewing EVS Project section (skeleton only on first load)
+  useEffect(() => {
+    if (activeTab !== 'evs_project') return;
+    if (!hasLiveAccount) {
+      setEvsItems([]);
+      setEvsLoading(false);
+      return;
+    }
+    let active = true;
+    async function loadEvs(showSpinner = false) {
+      if (showSpinner && active && !evsLoadedOnceRef.current) setEvsLoading(true);
+      const res = await fetchEvsProjectItems();
+      if (!active) return;
+      evsLoadedOnceRef.current = true;
+      if (res.ok) {
+        setEvsItems((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.items) ? prev : res.items
+        );
+      } else if (res.error) {
+        setEvsFeedback({ type: 'error', text: res.error });
+      }
+      setEvsLoading(false);
+    }
+    void loadEvs(!evsLoadedOnceRef.current);
+    const unsubscribe = subscribeEvsProjectItems(() => {
+      void loadEvs(false);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeTab, hasLiveAccount]);
+
+  // Load Examination Time Tables when viewing Examination section (skeleton only on first load)
+  useEffect(() => {
+    if (activeTab !== 'examination') return;
+    if (!hasLiveAccount) {
+      setExamTimetables([]);
+      setExamLoading(false);
+      return;
+    }
+    let active = true;
+    async function loadExams(showSpinner = false) {
+      if (showSpinner && active && !examLoadedOnceRef.current) setExamLoading(true);
+      const res = await fetchExaminationTimetables();
+      if (!active) return;
+      examLoadedOnceRef.current = true;
+      if (res.ok) {
+        setExamTimetables((prev) =>
+          JSON.stringify(prev) === JSON.stringify(res.items) ? prev : res.items
+        );
+      } else if (res.error) {
+        setExamFeedback({ type: 'error', text: res.error });
+      }
+      setExamLoading(false);
+    }
+    void loadExams(!examLoadedOnceRef.current);
+    const unsubscribe = subscribeExaminationTimetables(() => {
+      void loadExams(false);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeTab, hasLiveAccount]);
+
+  // Live subscription for Private 1-to-1 Queries (only for Approved Student or Super Admin)
+  useEffect(() => {
+    if (!isSuperAdmin && (!isApprovedStudent || student?.is_demo)) {
+      return;
+    }
+    let active = true;
+    async function loadQueries(showSpinner = false) {
+      if (showSpinner && active && !queriesLoadedOnceRef.current) setQueriesLoading(true);
+      const res = await fetchPrivateQueries();
+      if (!active) return;
+      queriesLoadedOnceRef.current = true;
+      if (res.ok) {
+        const list =
+          !isSuperAdmin && student?.id
+            ? res.queries.filter((q) => q.student_id === String(student.id))
+            : res.queries;
+        setPrivateQueries((prev) =>
+          JSON.stringify(prev) === JSON.stringify(list) ? prev : list
+        );
+      }
+      setQueriesLoading(false);
+    }
+    void loadQueries(!queriesLoadedOnceRef.current);
+    const unsubscribe = subscribePrivateQueries(() => {
+      void loadQueries(false);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isSuperAdmin, isApprovedStudent, student?.id, student?.is_demo]);
+
+  // Mark student queries as Seen when Super Admin views a student's conversation thread
+  useEffect(() => {
+    if (!isSuperAdmin || activeTab !== 'queries' || privateQueries.length === 0) return;
+    const threadIds = Array.from(new Set(privateQueries.map((q) => q.student_id)));
+    const activeSid =
+      selectedQueryStudentId && threadIds.includes(selectedQueryStudentId)
+        ? selectedQueryStudentId
+        : threadIds[0] || null;
+    if (!activeSid) return;
+
+    const unseenInThread = privateQueries.filter(
+      (q) => q.student_id === activeSid && !q.admin_seen_at && !q.admin_reply.trim()
+    );
+    if (unseenInThread.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const unseenIds = new Set(unseenInThread.map((q) => q.id));
+    setPrivateQueries((prev) =>
+      prev.map((q) => (unseenIds.has(q.id) ? { ...q, admin_seen_at: nowIso } : q))
+    );
+    for (const q of unseenInThread) {
+      void markStudentQueryAdminSeen(q.id);
+    }
+  }, [isSuperAdmin, activeTab, selectedQueryStudentId, privateQueries]);
+
+  // Live subscription for Admin-controlled global Day / Night theme (default Night Mode)
+  useEffect(() => {
+    let active = true;
+    const applyResolved = (mode: GlobalThemeMode) => {
+      if (!active) return;
+      setGlobalTheme(mode);
+      setDraftGlobalTheme(mode);
+    };
+
+    void fetchGlobalThemeMode().then((mode) => {
+      applyResolved(mode || DEFAULT_GLOBAL_THEME);
+    });
+
+    const unsubscribe = subscribeGlobalThemeMode((mode) => {
+      applyResolved(mode);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleSaveGlobalTheme = async () => {
+    if (!isAdmin || themeSaving) return;
+    setThemeSaving(true);
+    setThemeFeedback(null);
+    const res = await saveGlobalThemeMode(draftGlobalTheme);
+    setThemeSaving(false);
+    setGlobalTheme(res.mode);
+    setDraftGlobalTheme(res.mode);
+    if (res.ok) {
+      setThemeFeedback({
+        type: 'success',
+        text: `Saved! All students are now in ${res.mode === 'dark' ? 'Night Mode' : 'Day Mode'}.`,
+      });
+      window.setTimeout(() => setThemeFeedback(null), 3500);
+    } else {
+      setThemeFeedback({
+        type: 'error',
+        text: res.error || 'Unable to save theme setting.',
+      });
+    }
+  };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    return () => {
+      root.classList.remove('dark');
+    };
+  }, [isDark]);
+
+  // Dynamic progress calculation: (Completed Chapters / Total Chapters) * 100
+  const totalChapters = useMemo(() => {
+    const catalogTotal = SUBJECTS.reduce((sum, s) => sum + s.chapters.length, 0);
+    return student && student.total_chapters > 0
+      ? student.total_chapters
+      : catalogTotal;
+  }, [student]);
+
+  const completedChapters = useMemo(() => {
+    if (!student) return 0;
+    if (completedChapterIds.length > 0) {
+      return completedChapterIds.length;
+    }
+    return student.completed_chapters;
+  }, [completedChapterIds.length, student]);
+
+  const progressPercent = calculateProgressPercent(completedChapters, totalChapters);
+
+  const savedFullName = student
+    ? [student.first_name, student.surname].filter(Boolean).join(' ').trim() || student.full_name
+    : '';
+
+  const displayName = isAdmin
+    ? admin?.name || 'Super Admin'
+    : savedFullName || 'Student';
+
+  const firstName = useMemo(() => {
+    const trimmed = displayName.trim();
+    if (!trimmed) return isAdmin ? 'Admin' : 'Student';
+    return trimmed.split(/\s+/)[0];
+  }, [displayName, isAdmin]);
+
+  const avatarInitial = firstName.charAt(0).toUpperCase() || 'S';
+
+  const isProfileSaved = Boolean(student?.profile_locked || student?.is_profile_saved);
+  const classLabel = student?.division || student?.class_name || '';
+  const divisionDisplay = classLabel
+    ? (PROFILE_DIVISIONS as readonly string[]).includes(classLabel.trim().toUpperCase())
+      ? `Division ${classLabel.trim().toUpperCase()}`
+      : classLabel
+    : '';
+
+  const topBarSubtitle = isAdmin ? admin?.email || 'Super Admin' : '';
+
+  const filteredSubjects = SUBJECTS;
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return allStudents;
+    return allStudents.filter((item) => {
+      const fullName = [item.first_name, item.surname, item.full_name]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      const email = (item.email || '').toLowerCase();
+      const phone = (item.phone || '').toLowerCase();
+      const roll = (item.roll_no || '').toLowerCase();
+      const division = (item.division || item.class_name || '').toLowerCase();
+      const subjectStream = (item.subject_stream || '').toLowerCase();
+      const isBlocked = isStudentBlockedInStore(
+        blockedStudentsStore,
+        item.id,
+        item.email,
+        item.is_blocked
+      );
+      const statusText = isBlocked
+        ? 'blocked'
+        : (item.approval_status || 'pending').toLowerCase();
+      return (
+        fullName.includes(q) ||
+        email.includes(q) ||
+        phone.includes(q) ||
+        roll.includes(q) ||
+        division.includes(q) ||
+        subjectStream.includes(q) ||
+        statusText.includes(q)
+      );
+    });
+  }, [allStudents, studentSearch, blockedStudentsStore]);
+
+  const handleOpenSubject = async (subjectId: string) => {
+    if (isBlockedStudent) {
+      setActiveTab('profile');
+      setSelectedSubjectId(null);
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (!isAdmin && !isApprovedStudent) {
+      if (!isProfileCompleted) {
+        setCompleteProfilePopupOpen(true);
+      }
+      setActiveTab('dashboard');
+      setMobileMenuOpen(false);
+      return;
+    }
+    setSelectedSubjectId(subjectId);
+    setActiveTab('subjects');
+    setMobileMenuOpen(false);
+    if (student && onStudentChange) {
+      const updated = await syncStudentActivity(student, {
+        completedChapters,
+        totalChapters,
+      });
+      onStudentChange(updated);
+    }
+  };
+
+  const handleSelectNav = (tab: NavTab) => {
+    if (isBlockedStudent) {
+      setActiveTab(tab === 'license' ? 'license' : 'profile');
+      setSelectedSubjectId(null);
+      setMobileMenuOpen(false);
+      return;
+    }
+    const canOpenProfile = tab === 'profile' && (!isProfileCompleted || isApprovedStudent);
+    if (
+      !isAdmin &&
+      !isApprovedStudent &&
+      tab !== 'dashboard' &&
+      tab !== 'license' &&
+      !canOpenProfile
+    ) {
+      if (!isProfileCompleted) {
+        setCompleteProfilePopupOpen(true);
+      }
+      setActiveTab('dashboard');
+      setMobileMenuOpen(false);
+      return;
+    }
+    setActiveTab(tab);
+    if (tab !== 'subjects') {
+      setSelectedSubjectId(null);
+    }
+    setMobileMenuOpen(false);
+  };
+
+  const handleSubmitQuery = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!student || isAdmin) return;
+    const trimmed = queryInput.trim();
+    if (!trimmed) return;
+    setQueryFeedback(null);
+
+    if (student.is_demo) {
+      setPrivateQueries((prev) => [
+        {
+          id: String(Date.now()),
+          student_id: String(student.id ?? 'demo-student'),
+          subject: querySubjectInput.trim() || 'General',
+          message: trimmed,
+          admin_reply: '',
+          admin_seen_at: null,
+          replied_at: null,
+          reply_seen_at: null,
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      setQueryInput('');
+      setQuerySubjectInput('');
+      setQueryFeedback({
+        type: 'success',
+        text: 'Your private query has been sent to Nayan (Super Admin).',
+      });
+      return;
+    }
+
+    if (!student.id) {
+      setQueryFeedback({ type: 'error', text: 'Unable to send query right now.' });
+      return;
+    }
+
+    setQuerySending(true);
+    const res = await sendPrivateStudentQuery({
+      studentId: String(student.id),
+      subject: querySubjectInput.trim() || 'General',
+      message: trimmed,
+    });
+    setQuerySending(false);
+
+    if (!res.ok) {
+      setQueryFeedback({ type: 'error', text: res.error || 'Unable to send query.' });
+      return;
+    }
+
+    setQueryInput('');
+    setQuerySubjectInput('');
+    setQueryFeedback({
+      type: 'success',
+      text: 'Your private query has been sent to Nayan (Super Admin).',
+    });
+    const refreshed = await fetchPrivateQueries();
+    if (refreshed.ok) {
+      setPrivateQueries(
+        refreshed.queries.filter((q) => q.student_id === String(student.id))
+      );
+    }
+  };
+
+  const handleSendAdminReply = async (queryId: string) => {
+    if (!isSuperAdmin) return;
+    const replyText = (adminReplyInputs[queryId] || '').trim();
+    if (!replyText) {
+      setQueryFeedback({ type: 'error', text: 'Please type a reply before sending.' });
+      return;
+    }
+    setReplySubmittingId(queryId);
+    setQueryFeedback(null);
+    const res = await replyToStudentQuery(queryId, replyText);
+    setReplySubmittingId(null);
+    if (!res.ok) {
+      setQueryFeedback({ type: 'error', text: res.error || 'Unable to send reply.' });
+      return;
+    }
+    setAdminReplyInputs((prev) => ({ ...prev, [queryId]: '' }));
+    setActiveReplyQueryId(null);
+    setQueryFeedback({ type: 'success', text: 'Reply sent to student.' });
+    const refreshed = await fetchPrivateQueries();
+    if (refreshed.ok) {
+      setPrivateQueries(refreshed.queries);
+    }
+  };
+
+  const handleDismissReplyNotification = async (queryId: string) => {
+    setDismissedReplyIds((prev) => (prev.includes(queryId) ? prev : [...prev, queryId]));
+    setPrivateQueries((prev) =>
+      prev.map((q) =>
+        q.id === queryId ? { ...q, reply_seen_at: new Date().toISOString() } : q
+      )
+    );
+    await markStudentQueryReplySeen(queryId);
+  };
+
+  const handleOpenReplyNotification = async (queryId: string) => {
+    await handleDismissReplyNotification(queryId);
+    handleSelectNav('queries');
+  };
+
+  const handleDismissAdminQueryNotification = async (queryId: string, markSeen = false) => {
+    setDismissedAdminQueryIds((prev) => (prev.includes(queryId) ? prev : [...prev, queryId]));
+    if (markSeen) {
+      setPrivateQueries((prev) =>
+        prev.map((q) =>
+          q.id === queryId && !q.admin_seen_at
+            ? { ...q, admin_seen_at: new Date().toISOString() }
+            : q
+        )
+      );
+      await markStudentQueryAdminSeen(queryId);
+    }
+  };
+
+  const handleOpenAdminQueryNotification = async (query: StudentQueryRecord) => {
+    setSelectedQueryStudentId(query.student_id);
+    await handleDismissAdminQueryNotification(query.id, true);
+    handleSelectNav('queries');
+  };
+
+  // Universal Pre-Publish Execute & Save Draft Helpers
+  const executePendingPublish = async (
+    announcementMessage?: string
+  ): Promise<UniversalPublishActionResult> => {
+    if (!pendingPublish) return { ok: false, error: 'No content selected.' };
+    const cleanAnnouncement = announcementMessage?.trim() || '';
+    const item = pendingPublish;
+
+    if (item.kind === 'evs_instruction') {
+      const res = await createEvsInstruction({
+        title: item.title,
+        content: item.content,
+        file: item.file ?? null,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to save instruction.' };
+      let warning: string | undefined;
+      if (cleanAnnouncement) {
+        const annRes = await createApprovedAnnouncement({
+          section_name: 'EVS Project',
+          title: item.title || item.file?.name || 'EVS Project - Information',
+          target_tab: 'evs_project',
+          message: cleanAnnouncement,
+        });
+        if (!annRes.ok) {
+          warning = annRes.error || 'Content published, but announcement broadcast failed.';
+        }
+      }
+      setEvsTitle('');
+      setEvsContent('');
+      setEvsInstructionFile(null);
+      setEvsFeedback({
+        type: 'success',
+        text: cleanAnnouncement
+          ? 'EVS content published and announced to students.'
+          : 'EVS content published.',
+      });
+      const refreshed = await fetchEvsProjectItems();
+      if (refreshed.ok) setEvsItems(refreshed.items);
+      return { ok: true, warning };
+    }
+
+    if (item.kind === 'evs_file') {
+      if (item.file) {
+        const res = await uploadEvsProjectFile({
+          title: item.title,
+          file: item.file,
+        });
+        if (!res.ok) return { ok: false, error: res.error || 'Unable to upload file.' };
+      }
+      if ((item.notes && stripRichText(item.notes)) || !item.file) {
+        const textRes = await createEvsInstruction({
+          title: item.title,
+          content: item.notes || '',
+        });
+        if (!textRes.ok) {
+          return { ok: false, error: textRes.error || 'Unable to save EVS details.' };
+        }
+      }
+      let warning: string | undefined;
+      if (cleanAnnouncement) {
+        const annRes = await createApprovedAnnouncement({
+          section_name: 'EVS Project',
+          title: item.title,
+          target_tab: 'evs_project',
+          message: cleanAnnouncement,
+        });
+        if (!annRes.ok) {
+          warning = annRes.error || 'Content published, but announcement broadcast failed.';
+        }
+      }
+      setEvsFileTitle('');
+      setEvsFileNotes('');
+      setEvsFile(null);
+      setEvsFeedback({
+        type: 'success',
+        text: cleanAnnouncement
+          ? 'EVS content published and announced to students.'
+          : 'EVS content published.',
+      });
+      const refreshed = await fetchEvsProjectItems();
+      if (refreshed.ok) setEvsItems(refreshed.items);
+      return { ok: true, warning };
+    }
+
+    if (item.kind === 'exam_timetable') {
+      const res = await uploadExaminationTimetable({
+        examType: item.examType,
+        title: item.title,
+        notes: item.notes,
+        file: item.file,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to save time table.' };
+      let warning: string | undefined;
+      if (cleanAnnouncement) {
+        const annRes = await createApprovedAnnouncement({
+          section_name: 'Examination',
+          title: item.title,
+          target_tab: 'examination',
+          message: cleanAnnouncement,
+        });
+        if (!annRes.ok) {
+          warning = annRes.error || 'Content published, but announcement broadcast failed.';
+        }
+      }
+      setExamTitle('');
+      setExamNotes('');
+      setExamFile(null);
+      setExamFeedback({
+        type: 'success',
+        text: cleanAnnouncement
+          ? 'Time table published and announced to students.'
+          : 'Time table published.',
+      });
+      const refreshed = await fetchExaminationTimetables();
+      if (refreshed.ok) setExamTimetables(refreshed.items);
+      return { ok: true, warning };
+    }
+
+    if (item.kind === 'holiday') {
+      const res = await createHoliday({
+        date: item.date,
+        day: item.day,
+        holiday_name: item.holiday_name,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to save holiday.' };
+      let warning: string | undefined;
+      if (cleanAnnouncement) {
+        const annRes = await createApprovedAnnouncement({
+          section_name: 'Holiday List',
+          title: item.holiday_name,
+          target_tab: 'holidays',
+          message: cleanAnnouncement,
+        });
+        if (!annRes.ok) {
+          warning = annRes.error || 'Holiday published, but announcement broadcast failed.';
+        }
+      }
+      setHolidayDateInput('');
+      setHolidayDayInput('');
+      setHolidayNameInput('');
+      setHolidayFeedback({
+        type: 'success',
+        text: cleanAnnouncement
+          ? 'Holiday added and announced to students.'
+          : 'Holiday added.',
+      });
+      const refreshed = await fetchHolidays({ includeWithdrawn: isAdmin });
+      if (refreshed.ok) setHolidays(refreshed.holidays);
+      return { ok: true, warning };
+    }
+
+    if (item.kind === 'rule') {
+      const res = await createRuleRegulation({
+        title: item.title,
+        content: item.content,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to save rule.' };
+      let warning: string | undefined;
+      if (cleanAnnouncement) {
+        const annRes = await createApprovedAnnouncement({
+          section_name: 'Rules & Regulations',
+          title: item.title,
+          target_tab: 'rules',
+          message: cleanAnnouncement,
+        });
+        if (!annRes.ok) {
+          warning = annRes.error || 'Rule published, but announcement broadcast failed.';
+        }
+      }
+      setRuleTitle('');
+      setRuleContent('');
+      setRuleFeedback(
+        cleanAnnouncement ? 'Rule added and announced to students.' : 'Rule added.'
+      );
+      const refreshed = await fetchRulesRegulations();
+      if (refreshed.ok) {
+        setRules(refreshed.rules);
+        setRulesError(null);
+      }
+      return { ok: true, warning };
+    }
+
+    // Publish from an existing Saved Draft
+    const draft = item.draft;
+    const meta = draft.metadata || {};
+    let targetTab: string = 'announcements';
+    let targetSubjectId: string | undefined = draft.subject_id || undefined;
+    let subjectName: string | undefined = draft.subject_name || undefined;
+    let sectionNameForAnn = draft.section_label || 'Announcement';
+    let keepStorageFile = true;
+
+    if (draft.section_type === 'paper_pyq' || draft.section_type === 'paper_sample') {
+      const category: PaperCategory =
+        draft.section_type === 'paper_pyq' || meta.category === 'pyq' ? 'pyq' : 'sample';
+      const filesArr = Array.isArray(meta.files)
+        ? (meta.files as Array<Record<string, unknown>>)
+        : meta.file_path
+        ? [
+            {
+              title: draft.title,
+              year: typeof meta.year === 'string' ? meta.year : '',
+              file_path: meta.file_path,
+              storage_bucket: meta.storage_bucket,
+            },
+          ]
+        : [];
+      const draftNotes = typeof meta.notes === 'string' ? meta.notes : draft.content;
+      for (const f of filesArr) {
+        const pub = await publishSubjectPaperFromDraft({
+          subjectId: draft.subject_id || 'book-keeping',
+          category,
+          title: typeof f.title === 'string' && f.title.trim() ? f.title.trim() : draft.title,
+          year: typeof f.year === 'string' ? f.year : typeof meta.year === 'string' ? meta.year : undefined,
+          draftPath: String(f.file_path || ''),
+          draftBucket: String(f.storage_bucket || 'fyfc-files'),
+        });
+        if (!pub.ok) {
+          return { ok: false, error: pub.error || 'Unable to publish draft paper.' };
+        }
+      }
+      if (filesArr.length === 0 || (draftNotes && stripRichText(draftNotes))) {
+        const textRes = await saveExamPortionFromExisting({
+          subjectId: `${draft.subject_id || 'book-keeping'}__${category}`,
+          title: draft.title,
+          instructions: draftNotes || '',
+        });
+        if (!textRes.ok) {
+          return { ok: false, error: textRes.error || 'Unable to publish draft text.' };
+        }
+      }
+      targetTab = 'subjects';
+      sectionNameForAnn = draft.subject_name
+        ? `${draft.subject_name} - ${category === 'pyq' ? 'Previous Year Paper' : 'Sample Paper'}`
+        : draft.section_label;
+    } else if (draft.section_type === 'exam_portion') {
+      const res = await saveExamPortionFromExisting({
+        subjectId: draft.subject_id || 'book-keeping',
+        title: draft.title,
+        instructions: draft.content,
+        filePath: typeof meta.file_path === 'string' ? meta.file_path : null,
+        fileName: typeof meta.file_name === 'string' ? meta.file_name : null,
+        storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish Exam Portion draft.' };
+      targetTab = 'subjects';
+      targetSubjectId = draft.subject_id ? draft.subject_id.split('__')[0] : undefined;
+      sectionNameForAnn = draft.subject_name
+        ? `${draft.subject_name} - ${draft.section_label || 'Exam Portion'}`
+        : draft.section_label || 'Exam Portion';
+    } else if (draft.section_type === 'evs_instruction') {
+      const res = await createEvsInstruction({ title: draft.title, content: draft.content });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish EVS Instruction.' };
+      if (typeof meta.file_path === 'string' && meta.file_path) {
+        await createEvsFileFromExisting({
+          title: draft.title,
+          filePath: meta.file_path,
+          fileName: typeof meta.file_name === 'string' ? meta.file_name : `${draft.title}.pdf`,
+          storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
+        });
+      }
+      targetTab = 'evs_project';
+      sectionNameForAnn = 'EVS Project';
+    } else if (draft.section_type === 'evs_file') {
+      if (typeof meta.file_path === 'string' && meta.file_path) {
+        const res = await createEvsFileFromExisting({
+          title: draft.title,
+          filePath: meta.file_path,
+          fileName: String(meta.file_name || `${draft.title}.pdf`),
+          storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
+        });
+        if (!res.ok) return { ok: false, error: res.error || 'Unable to publish EVS file.' };
+      }
+      if (draft.content || !(typeof meta.file_path === 'string' && meta.file_path)) {
+        const textRes = await createEvsInstruction({
+          title: draft.title,
+          content: draft.content,
+        });
+        if (!textRes.ok) return { ok: false, error: textRes.error || 'Unable to publish EVS info.' };
+      }
+      targetTab = 'evs_project';
+      sectionNameForAnn = 'EVS Project';
+    } else if (draft.section_type === 'exam_timetable') {
+      const hasFile = typeof meta.file_path === 'string' && meta.file_path.trim().length > 0;
+      const res = await createExaminationTimetableFromExisting({
+        examType: meta.exam_type === 'annual_exam' ? 'annual_exam' : 'unit_test_2',
+        title: draft.title,
+        notes: typeof meta.notes === 'string' ? meta.notes : draft.content,
+        filePath: hasFile ? String(meta.file_path) : '',
+        fileName: hasFile ? String(meta.file_name || `${draft.title}.pdf`) : '',
+        storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish time table.' };
+      targetTab = 'examination';
+      sectionNameForAnn = 'Examination';
+    } else if (draft.section_type === 'holiday') {
+      const res = await createHoliday({
+        date: String(meta.date || ''),
+        day: String(meta.day || ''),
+        holiday_name: draft.title,
+        type:
+          meta.type === 'National' || meta.type === 'Vacation'
+            ? meta.type
+            : 'Festival',
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish holiday.' };
+      targetTab = 'holidays';
+      sectionNameForAnn = 'Holiday List';
+    } else if (draft.section_type === 'rule') {
+      const res = await createRuleRegulation({ title: draft.title, content: draft.content });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish rule.' };
+      targetTab = 'rules';
+      sectionNameForAnn = 'Rules & Regulations';
+      keepStorageFile = false;
+    } else if (draft.section_type === 'mcq_test') {
+      const questions = Array.isArray(meta.questions)
+        ? (meta.questions as McqQuestion[])
+        : [];
+      const timeLimit =
+        typeof meta.timeLimitMinutes === 'number' && meta.timeLimitMinutes > 0
+          ? meta.timeLimitMinutes
+          : 15;
+      const res = await createMcqTest({
+        subjectId: draft.subject_id || 'english',
+        title: draft.title,
+        timeLimitMinutes: timeLimit,
+        questions,
+      });
+      if (!res.ok) return { ok: false, error: res.error || 'Unable to publish MCQ Test.' };
+      targetTab = 'subjects';
+      sectionNameForAnn = 'Online MCQ Test';
+      keepStorageFile = false;
+    }
+
+    await deleteContentDraft(draft, { keepStorageFile });
+    let warning: string | undefined;
+    if (cleanAnnouncement) {
+      const annRes = await createApprovedAnnouncement({
+        section_name: sectionNameForAnn,
+        title: draft.title,
+        subject_name: subjectName,
+        target_tab: targetTab,
+        target_subject_id: targetSubjectId,
+        message: cleanAnnouncement,
+      });
+      if (!annRes.ok) {
+        warning = annRes.error || 'Draft published, but announcement broadcast failed.';
+      }
+    }
+
+    setDraftFeedback({
+      type: 'success',
+      text: cleanAnnouncement
+        ? `"${draft.title}" published and announced to students.`
+        : `"${draft.title}" published.`,
+    });
+    const refreshedDrafts = await fetchContentDrafts();
+    if (refreshedDrafts.ok) setContentDrafts(refreshedDrafts.drafts);
+    const refreshedAnn = await fetchAllAnnouncements();
+    if (refreshedAnn.ok) setAnnouncements(refreshedAnn.announcements);
+    return { ok: true, warning };
+  };
+
+  const executeSavePendingAsDraft = async (
+    draftAnnouncementMessage: string
+  ): Promise<UniversalPublishActionResult> => {
+    if (!pendingPublish) return { ok: false, error: 'No content selected.' };
+    const item = pendingPublish;
+    if (item.kind === 'from_draft') {
+      return { ok: true };
+    }
+
+    if (item.kind === 'evs_instruction') {
+      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+      if (item.file) {
+        const up = await uploadDraftFile('drafts/evs-files', item.file);
+        if (!up.ok || !up.path || !up.bucket) {
+          return { ok: false, error: up.error || 'Unable to save draft file.' };
+        }
+        fileMeta = {
+          file_path: up.path,
+          file_name: up.fileName || item.file.name,
+          storage_bucket: up.bucket,
+        };
+      }
+      const res = await saveContentDraft({
+        sectionType: 'evs_instruction',
+        sectionLabel: 'EVS Instruction',
+        title: item.title,
+        content: item.content,
+        metadata: fileMeta,
+        announcementMessage: draftAnnouncementMessage,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setEvsTitle('');
+      setEvsContent('');
+      setEvsInstructionFile(null);
+      setEvsFeedback({ type: 'success', text: 'EVS Instruction saved to Drafts (Admins only).' });
+    } else if (item.kind === 'evs_file') {
+      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+      if (item.file) {
+        const up = await uploadDraftFile('drafts/evs-files', item.file);
+        if (!up.ok || !up.path || !up.bucket) {
+          return { ok: false, error: up.error || 'Unable to save draft file.' };
+        }
+        fileMeta = {
+          file_path: up.path,
+          file_name: up.fileName || item.file.name,
+          storage_bucket: up.bucket,
+        };
+      }
+      const res = await saveContentDraft({
+        sectionType: 'evs_file',
+        sectionLabel: 'EVS Project File',
+        title: item.title,
+        content: item.notes || '',
+        metadata: fileMeta,
+        announcementMessage: draftAnnouncementMessage,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setEvsFileTitle('');
+      setEvsFileNotes('');
+      setEvsFile(null);
+      setEvsFeedback({ type: 'success', text: 'EVS File saved to Drafts (Admins only).' });
+    } else if (item.kind === 'exam_timetable') {
+      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+      if (item.file) {
+        const up = await uploadDraftFile('drafts/exam-timetables', item.file);
+        if (!up.ok || !up.path || !up.bucket) {
+          return { ok: false, error: up.error || 'Unable to save draft PDF.' };
+        }
+        fileMeta = {
+          file_path: up.path,
+          file_name: up.fileName || item.file.name,
+          storage_bucket: up.bucket,
+        };
+      }
+      const res = await saveContentDraft({
+        sectionType: 'exam_timetable',
+        sectionLabel:
+          item.examType === 'annual_exam'
+            ? 'Annual Exam Time Table'
+            : '2nd Unit Test Time Table',
+        title: item.title,
+        content: item.notes,
+        metadata: {
+          exam_type: item.examType,
+          notes: item.notes,
+          ...fileMeta,
+        },
+        announcementMessage: draftAnnouncementMessage,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setExamTitle('');
+      setExamNotes('');
+      setExamFile(null);
+      setExamFeedback({ type: 'success', text: 'Time table saved to Drafts (Admins only).' });
+    } else if (item.kind === 'holiday') {
+      const res = await saveContentDraft({
+        sectionType: 'holiday',
+        sectionLabel: 'Holiday List',
+        title: item.holiday_name,
+        content: `${item.date} (${item.day})`,
+        metadata: {
+          date: item.date,
+          day: item.day,
+        },
+        announcementMessage: draftAnnouncementMessage,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setHolidayDateInput('');
+      setHolidayDayInput('');
+      setHolidayNameInput('');
+      setHolidayFeedback({ type: 'success', text: 'Holiday saved to Drafts (Admins only).' });
+    } else if (item.kind === 'rule') {
+      const res = await saveContentDraft({
+        sectionType: 'rule',
+        sectionLabel: 'Rules & Regulations',
+        title: item.title,
+        content: item.content,
+        announcementMessage: draftAnnouncementMessage,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setRuleTitle('');
+      setRuleContent('');
+      setRuleFeedback('Rule saved to Drafts (Admins only).');
+    }
+
+    const refreshedDrafts = await fetchContentDrafts();
+    if (refreshedDrafts.ok) setContentDrafts(refreshedDrafts.drafts);
+    return { ok: true };
+  };
+
+  const handleStartPublishDraft = (draft: ContentDraftRecord) => {
+    const meta = draft.metadata || {};
+    setPendingPublish({
+      kind: 'from_draft',
+      draft,
+      preview: {
+        contentTitle: draft.title,
+        sectionName: draft.section_label,
+        subjectName: draft.subject_name || undefined,
+        fileName: typeof meta.file_name === 'string' ? meta.file_name : undefined,
+        textPreview: draft.content || undefined,
+      },
+      defaultMessage:
+        draft.announcement_message ||
+        `New ${draft.section_label} uploaded${
+          draft.subject_name ? ` for ${draft.subject_name}` : ''
+        }: ${draft.title}`,
+    });
+  };
+
+  const handleSaveDraftEdit = async (draftId: string) => {
+    if (!isAdmin) return;
+    if (
+      !draftEditTitle.trim() &&
+      !stripRichText(draftEditContent) &&
+      !stripRichText(draftEditAnnouncement)
+    ) {
+      setDraftFeedback({ type: 'error', text: 'Please enter a title or content.' });
+      return;
+    }
+    setDraftActionId(draftId);
+    setDraftFeedback(null);
+    const res = await updateContentDraft(draftId, {
+      title: draftEditTitle.trim() || 'Draft',
+      content: draftEditContent,
+      announcement_message: draftEditAnnouncement,
+    });
+    setDraftActionId(null);
+    if (!res.ok) {
+      setDraftFeedback({ type: 'error', text: res.error || 'Unable to update draft.' });
+      return;
+    }
+    setEditingDraftId(null);
+    setDraftFeedback({ type: 'success', text: 'Draft updated.' });
+    const refreshed = await fetchContentDrafts();
+    if (refreshed.ok) setContentDrafts(refreshed.drafts);
+  };
+
+  const handleDiscardDraft = async (draft: ContentDraftRecord) => {
+    if (!isAdmin) return;
+    setDraftActionId(draft.id);
+    setDraftFeedback(null);
+    const res = await deleteContentDraft(draft, { keepStorageFile: false });
+    setDraftActionId(null);
+    if (!res.ok) {
+      setDraftFeedback({ type: 'error', text: res.error || 'Unable to discard draft.' });
+      return;
+    }
+    setDraftFeedback({ type: 'success', text: 'Draft discarded.' });
+    const refreshed = await fetchContentDrafts();
+    if (refreshed.ok) setContentDrafts(refreshed.drafts);
+  };
+
+  const handleNavigateFromAnnouncement = async (item: AnnouncementRecord) => {
+    if (!isAdmin && isApprovedStudent) {
+      setReadAnnouncementIds((prev) => {
+        if (prev.includes(item.id)) return prev;
+        const next = [...prev, item.id];
+        readIdsRef.current = next;
+        return next;
+      });
+      await markAnnouncementRead(
+        item.id,
+        student?.id ? String(student.id) : undefined
+      );
+    }
+
+    setLiveAnnouncementPopup(null);
+    const tab = (item.target_tab || '').toLowerCase();
+    const sec = (item.section_name || '').toLowerCase();
+
+    if (
+      tab === 'subjects' ||
+      sec.includes('paper') ||
+      sec.includes('portion') ||
+      sec.includes('internal') ||
+      sec.includes('appreciation')
+    ) {
+      const baseSubjectId = item.target_subject_id
+        ? item.target_subject_id.split('__')[0]
+        : null;
+      setSelectedSubjectId(baseSubjectId);
+      setActiveTab('subjects');
+    } else if (isCustomMenuId(tab)) {
+      setActiveTab(tab);
+    } else if (tab === 'mcq_tests' || sec.includes('mcq')) {
+      setActiveTab('subjects');
+    } else if (tab === 'holidays' || sec.includes('holiday')) {
+      setActiveTab('holidays');
+    } else if (tab === 'evs_project' || sec.includes('evs')) {
+      setActiveTab('evs_project');
+    } else if (tab === 'examination' || sec.includes('exam') || sec.includes('timetable')) {
+      setActiveTab('examination');
+    } else if (tab === 'rules' || sec.includes('rule')) {
+      setActiveTab('rules');
+    } else {
+      setActiveTab('announcements');
+    }
+    setMobileMenuOpen(false);
+  };
+
+  const handleMarkAllAnnouncementsAsRead = async () => {
+    if (isAdmin || !isApprovedStudent || approvedAnnouncements.length === 0) return;
+    const ids = approvedAnnouncements.map((a) => a.id);
+    const merged = Array.from(new Set([...readAnnouncementIds, ...ids]));
+    readIdsRef.current = merged;
+    setReadAnnouncementIds(merged);
+    await markAllAnnouncementsRead(
+      ids,
+      student?.id ? String(student.id) : undefined
+    );
+  };
+
+  // EVS Project Handlers (Admin & Super Admin write)
+  const handleSaveEvsInstruction = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const hasTitle = Boolean(evsTitle.trim());
+    const hasContent = Boolean(stripRichText(evsContent));
+    if (!hasTitle && !hasContent && !evsInstructionFile && !editingEvsId) {
+      setEvsFeedback({
+        type: 'error',
+        text: 'Please write an instruction/title or attach a file.',
+      });
+      return;
+    }
+    const cleanTitle =
+      evsTitle.trim() ||
+      (evsInstructionFile ? evsInstructionFile.name.replace(/\.[^.]+$/, '') : '') ||
+      'EVS Project - Information';
+
+    if (editingEvsId) {
+      setEvsSaving(true);
+      setEvsFeedback(null);
+      const res = await updateEvsInstruction(editingEvsId, {
+        title: cleanTitle,
+        content: evsContent,
+        file: evsInstructionFile,
+      });
+      setEvsSaving(false);
+      if (!res.ok) {
+        setEvsFeedback({ type: 'error', text: res.error || 'Unable to save instruction.' });
+        return;
+      }
+      setEvsTitle('');
+      setEvsContent('');
+      setEvsInstructionFile(null);
+      setEditingEvsId(null);
+      setEvsFeedback({ type: 'success', text: 'Instruction updated.' });
+      const refreshed = await fetchEvsProjectItems();
+      if (refreshed.ok) setEvsItems(refreshed.items);
+      return;
+    }
+
+    setEvsFeedback(null);
+    setPendingPublish({
+      kind: 'evs_instruction',
+      title: cleanTitle,
+      content: evsContent.trim(),
+      file: evsInstructionFile,
+      preview: {
+        contentTitle: cleanTitle,
+        sectionName: 'EVS Project Instruction',
+        fileName: evsInstructionFile?.name,
+        textPreview: evsContent.trim() || undefined,
+      },
+      defaultMessage: `New EVS Project update posted: ${cleanTitle}`,
+    });
+  };
+
+  const handleUploadEvsFile = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const hasTitle = Boolean(evsFileTitle.trim());
+    const hasNotes = Boolean(stripRichText(evsFileNotes));
+    if (!evsFile && !hasTitle && !hasNotes) {
+      setEvsFeedback({
+        type: 'error',
+        text: 'Please enter a title/text or choose a file to publish.',
+      });
+      return;
+    }
+    const cleanTitle =
+      evsFileTitle.trim() ||
+      (evsFile ? evsFile.name.replace(/\.[^.]+$/, '') : '') ||
+      'EVS Project - Information';
+    setEvsFeedback(null);
+    setPendingPublish({
+      kind: 'evs_file',
+      title: cleanTitle,
+      notes: evsFileNotes.trim(),
+      file: evsFile,
+      preview: {
+        contentTitle: cleanTitle,
+        sectionName: evsFile ? 'EVS Project File / PDF' : 'EVS Project Information',
+        fileName: evsFile?.name,
+        textPreview: evsFileNotes.trim() || undefined,
+      },
+      defaultMessage: `New EVS Project update posted: ${cleanTitle}`,
+    });
+  };
+
+  const handleDeleteEvsItem = useCallback(
+    async (item: EvsProjectItem) => {
+      if (!isAdmin) return;
+      setDeletingEvsId(item.id);
+      setEvsFeedback(null);
+      const res = await deleteEvsProjectItem(item);
+      setDeletingEvsId(null);
+      if (!res.ok) {
+        setEvsFeedback({ type: 'error', text: res.error || 'Unable to delete item.' });
+        return;
+      }
+      setEvsFeedback({ type: 'success', text: 'Item deleted.' });
+      const refreshed = await fetchEvsProjectItems();
+      if (refreshed.ok) setEvsItems(refreshed.items);
+    },
+    [isAdmin]
+  );
+
+  const handleOpenEditEvsFile = useCallback(
+    (item: EvsProjectItem) => {
+      if (!isAdmin) return;
+      setEditingEvsFileItem(item);
+      setEditEvsFileTitle(item.display_title || stripPdfExtension(item.title));
+      setEditEvsNewFile(null);
+      setEvsFeedback(null);
+    },
+    [isAdmin]
+  );
+
+  const handleSaveEvsFileEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !editingEvsFileItem) return;
+    setSavingEvsFileEdit(true);
+    setEvsFeedback(null);
+    const res = await updateEvsProjectFile(editingEvsFileItem, {
+      title:
+        editEvsFileTitle.trim() ||
+        editEvsNewFile?.name.replace(/\.[^.]+$/, '') ||
+        editingEvsFileItem.display_title ||
+        editingEvsFileItem.title,
+      file: editEvsNewFile,
+    });
+    setSavingEvsFileEdit(false);
+    if (!res.ok) {
+      setEvsFeedback({ type: 'error', text: res.error || 'Unable to update EVS PDF.' });
+      return;
+    }
+    setEditingEvsFileItem(null);
+    setEditEvsFileTitle('');
+    setEditEvsNewFile(null);
+    setEvsFeedback({ type: 'success', text: 'EVS PDF updated successfully.' });
+    const refreshed = await fetchEvsProjectItems();
+    if (refreshed.ok) setEvsItems(refreshed.items);
+  };
+
+  // Examination Time Table Handlers (Admin & Super Admin write)
+  const handleSaveExamTimetable = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const hasTitle = Boolean(examTitle.trim());
+    const hasNotes = Boolean(stripRichText(examNotes));
+
+    if (!hasTitle && !hasNotes && !examFile && !editingExamId) {
+      setExamFeedback({
+        type: 'error',
+        text: 'Please write time table details/title or attach a PDF.',
+      });
+      return;
+    }
+
+    const fallbackSectionTitle =
+      examTab === 'annual_exam' ? 'Annual Exam Time Table' : '2nd Unit Test Time Table';
+    const resolvedTitle =
+      examTitle.trim() ||
+      (examFile ? stripPdfExtension(examFile.name) : '') ||
+      fallbackSectionTitle;
+
+    if (editingExamId) {
+      const existingItem = examTimetables.find((i) => i.id === editingExamId);
+      setExamSaving(true);
+      setExamFeedback(null);
+      const res = await updateExaminationTimetable(editingExamId, {
+        title: resolvedTitle,
+        notes: examNotes,
+        file: examFile,
+        existingItem,
+      });
+      setExamSaving(false);
+      if (!res.ok) {
+        setExamFeedback({ type: 'error', text: res.error || 'Unable to save time table.' });
+        return;
+      }
+      setEditingExamId(null);
+      setExamTitle('');
+      setExamNotes('');
+      setExamFile(null);
+      setExamFeedback({ type: 'success', text: 'Time table updated.' });
+      const refreshed = await fetchExaminationTimetables();
+      if (refreshed.ok) setExamTimetables(refreshed.items);
+      return;
+    }
+
+    setExamFeedback(null);
+    setPendingPublish({
+      kind: 'exam_timetable',
+      examType: examTab,
+      title: resolvedTitle,
+      notes: examNotes.trim(),
+      file: examFile,
+      preview: {
+        contentTitle: resolvedTitle,
+        sectionName: fallbackSectionTitle,
+        fileName: examFile?.name,
+        textPreview: examNotes.trim() || undefined,
+      },
+      defaultMessage: `${
+        examTab === 'annual_exam' ? 'Annual Exam' : '2nd Unit Test'
+      } Time Table updated: ${resolvedTitle}`,
+    });
+  };
+
+  const handleStartEditExamTimetable = useCallback((item: ExaminationTimetable) => {
+    setEditingExamId(item.id);
+    setExamTitle(item.title);
+    setExamNotes(item.notes);
+    setExamFile(null);
+  }, []);
+
+  const handleDeleteExamTimetable = useCallback(
+    async (item: ExaminationTimetable) => {
+      if (!isAdmin) return;
+      setDeletingExamId(item.id);
+      setExamFeedback(null);
+      const res = await deleteExaminationTimetable(item);
+      setDeletingExamId(null);
+      if (!res.ok) {
+        setExamFeedback({ type: 'error', text: res.error || 'Unable to delete time table.' });
+        return;
+      }
+      setExamFeedback({ type: 'success', text: 'Time table deleted.' });
+      const refreshed = await fetchExaminationTimetables();
+      if (refreshed.ok) setExamTimetables(refreshed.items);
+    },
+    [isAdmin]
+  );
+
+  const handlePreviewLocalHubFile = useCallback((file: File | null) => {
+    if (!file) return;
+    const objectUrl = URL.createObjectURL(file);
+    setViewingHubFile({
+      title: stripPdfExtension(file.name) || file.name,
+      url: objectUrl,
+    });
+  }, []);
+
+  const handleOpenHubFile = useCallback(
+    async (filePath: string, title: string, storageBucket?: string) => {
+      const res = await getHubFileViewUrl(filePath, storageBucket);
+      const safeUrl = sanitizePdfViewUrl(res.url) || '';
+      setViewingHubFile({
+        title: isAdmin ? title : stripPdfExtension(title) || 'Document',
+        url: safeUrl,
+        onRetryUrl: async () => {
+          const retryRes = await getHubFileViewUrl(filePath, storageBucket, {
+            bypassCache: true,
+          });
+          return sanitizePdfViewUrl(retryRes.url);
+        },
+      });
+    },
+    [isAdmin]
+  );
+
+  const handleSubmitRule = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const rawTitle = ruleTitle.trim();
+    const trimmedContent = ruleContent.trim();
+    if (!rawTitle && !stripRichText(trimmedContent)) {
+      setRuleFeedback('Please enter a rule title or content.');
+      return;
+    }
+    const trimmedTitle = rawTitle || 'Rule';
+
+    if (editingRuleId) {
+      setRuleSubmitting(true);
+      setRuleFeedback(null);
+      const res = await updateRuleRegulation(editingRuleId, {
+        title: trimmedTitle,
+        content: trimmedContent,
+      });
+      if (res.ok) {
+        setRuleTitle('');
+        setRuleContent('');
+        setEditingRuleId(null);
+        setRuleFeedback('Rule updated.');
+        const refreshed = await fetchRulesRegulations();
+        if (refreshed.ok) {
+          setRules(refreshed.rules);
+          setRulesError(null);
+        }
+      } else {
+        setRuleFeedback(res.error || 'Unable to save rule.');
+      }
+      setRuleSubmitting(false);
+      return;
+    }
+
+    setRuleFeedback(null);
+    setPendingPublish({
+      kind: 'rule',
+      title: trimmedTitle,
+      content: trimmedContent,
+      preview: {
+        contentTitle: trimmedTitle,
+        sectionName: 'Rules & Regulations',
+        textPreview: trimmedContent || undefined,
+      },
+      defaultMessage: `New Rule & Regulation updated: ${trimmedTitle}`,
+    });
+  };
+
+  const handleStartEditRule = (rule: RuleRegulation) => {
+    setEditingRuleId(rule.id);
+    setRuleTitle(rule.title);
+    setRuleContent(rule.description || '');
+    setRuleFeedback(null);
+  };
+
+  const handleCancelEditRule = () => {
+    setEditingRuleId(null);
+    setRuleTitle('');
+    setRuleContent('');
+    setRuleFeedback(null);
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    if (!isAdmin) return;
+    setDeletingRuleId(ruleId);
+    setRuleFeedback(null);
+    const res = await deleteRuleRegulation(ruleId);
+    if (res.ok) {
+      if (editingRuleId === ruleId) {
+        handleCancelEditRule();
+      }
+      const refreshed = await fetchRulesRegulations();
+      if (refreshed.ok) {
+        setRules(refreshed.rules);
+        setRulesError(null);
+      }
+    } else {
+      setRuleFeedback(res.error || 'Unable to delete rule.');
+    }
+    setDeletingRuleId(null);
+  };
+
+  const handleLockedProfileAttempt = () => {
+    if (isProfileSaved) {
+      setProfileError('Your Data Is Already Saved. You Cannot Change It Again.');
+    }
+  };
+
+  const handleSaveProfileDetails = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!student || !onStudentChange) return;
+    if (isProfileSaved) {
+      setProfileError('Your Data Is Already Saved. You Cannot Change It Again.');
+      return;
+    }
+
+    const validationError = validateStudentProfileInput({
+      firstName: editFirstName,
+      surname: editSurname,
+      division: editDivision,
+      rollNo: editRollNo,
+      phone: editPhone,
+    });
+    if (validationError) {
+      setProfileError(validationError);
+      return;
+    }
+
+    setProfileSaving(true);
+    setProfileError(null);
+    const res = await updateStudentProfileDetails(student, {
+      firstName: editFirstName,
+      surname: editSurname,
+      division: editDivision,
+      rollNo: editRollNo,
+      phone: editPhone,
+    });
+    setProfileSaving(false);
+    if (res.ok && res.student) {
+      syncStudentProfileToStorage(res.student);
+      onStudentChange(res.student);
+      setProfileError(null);
+      setCompleteProfilePopupOpen(false);
+      setProfileSuccessModalOpen(true);
+    } else {
+      setProfileError(res.error || 'Unable to save profile details right now. Please try again.');
+    }
+  };
+
+  const loadAuditLogs = async () => {
+    if (!isAdmin) return;
+    setAuditLogsLoading(true);
+    const logs = await fetchAdminAuditLogs();
+    setAuditLogs(logs);
+    setAuditLogsLoading(false);
+  };
+
+  const handleUnlockStudent = async (target: StudentProfile) => {
+    if (!isAdmin || !target.id) return;
+    const key = String(target.id);
+    setUnlockingStudentId(key);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    const res = await unlockStudentProfile(target.id);
+    setUnlockingStudentId(null);
+    if (res.ok) {
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === key
+            ? { ...s, profile_locked: false, is_profile_saved: false }
+            : s
+        )
+      );
+      setStudentsFeedback(`${target.full_name || target.email} profile unlocked for editing.`);
+    } else {
+      setStudentsError(res.error || 'Unable to unlock student profile.');
+    }
+  };
+
+  const handleApproveStudent = async (target: StudentProfile) => {
+    if (!isAdmin || !target.id) return;
+    setStudentsError(null);
+    setStudentsFeedback(null);
+
+    const studentName =
+      [target.first_name, target.surname].filter(Boolean).join(' ') ||
+      target.full_name ||
+      target.email;
+    const key = String(target.id);
+    setApprovingStudentId(key);
+    const res = await setStudentApprovalStatus(target.id, 'approved', {
+      email: target.email,
+      name: studentName,
+    });
+    if (res.ok) {
+      void approveStudentLicense(key);
+    }
+    setApprovingStudentId(null);
+
+    if (res.ok) {
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === key
+            ? { ...s, approval_status: 'approved' }
+            : s
+        )
+      );
+      setStudentsFeedback(`${studentName} approved successfully.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to approve student right now.');
+    }
+  };
+
+  const handleRejectStudent = async (target: StudentProfile) => {
+    if (!isAdmin || !target.id) return;
+    setStudentsError(null);
+    setStudentsFeedback(null);
+
+    const studentName =
+      [target.first_name, target.surname].filter(Boolean).join(' ') ||
+      target.full_name ||
+      target.email;
+    const key = String(target.id);
+    setRejectingStudentId(key);
+    const res = await setStudentApprovalStatus(target.id, 'rejected', {
+      email: target.email,
+      name: studentName,
+    });
+    if (res.ok) {
+      void rejectStudentLicense(key);
+    }
+    setRejectingStudentId(null);
+
+    if (res.ok) {
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === key
+            ? { ...s, approval_status: 'rejected' }
+            : s
+        )
+      );
+      setStudentsFeedback(`${studentName} marked as rejected.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to reject student right now.');
+    }
+  };
+
+  const handleSaveAdminStudentEdit = async (target: StudentProfile) => {
+    if (!isAdmin || !target.id) return;
+    const validationError = validateStudentProfileInput({
+      firstName: adminEditFirstName,
+      surname: adminEditSurname,
+      division: adminEditClass,
+      batch: adminEditBatch,
+      rollNo: adminEditRollNo,
+      phone: adminEditPhone,
+    });
+    if (validationError) {
+      setStudentsError(validationError);
+      return;
+    }
+
+    setAdminStudentSaving(true);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    const cleanSubject = adminEditSubjectStream.trim();
+    const res = await superAdminUpdateStudentProfile(target.id, {
+      firstName: adminEditFirstName,
+      surname: adminEditSurname,
+      className: adminEditClass,
+      batch: adminEditBatch,
+      rollNo: adminEditRollNo,
+      phone: adminEditPhone,
+      subjectStream: cleanSubject,
+      profileLocked: target.profile_locked ?? true,
+      email: target.email,
+    });
+    setAdminStudentSaving(false);
+    if (res.ok) {
+      const nextFirst = adminEditFirstName.trim().replace(/\s+/g, ' ');
+      const nextSurname = adminEditSurname.trim().replace(/\s+/g, ' ');
+      const nextDiv = adminEditClass.trim().toUpperCase();
+      const nextBatch = adminEditBatch.trim().toUpperCase();
+      const nextRoll = adminEditRollNo.trim().toUpperCase();
+      const nextSeat = deriveSeatNumberFromRollInput(nextRoll);
+      const nextPhone = adminEditPhone.trim();
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === String(target.id)
+            ? {
+                ...s,
+                first_name: nextFirst,
+                surname: nextSurname,
+                full_name: `${nextFirst} ${nextSurname}`,
+                class_name: nextDiv,
+                division: nextDiv,
+                batch: nextBatch,
+                roll_no: nextRoll,
+                seat_no: nextSeat,
+                phone: nextPhone,
+                subject_stream: cleanSubject,
+                profile_completed: true,
+              }
+            : s
+        )
+      );
+      setEditingStudentId(null);
+      setStudentsFeedback(`${nextFirst} ${nextSurname}'s details updated.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to update student details.');
+    }
+  };
+
+  const handleDeleteStudent = async (target: StudentProfile) => {
+    if (!admin || admin.role !== 'super_admin') {
+      setStudentsError('Only the Super Admin can remove student accounts.');
+      return;
+    }
+    const key = String(target.id ?? target.email);
+    setDeletingKey(key);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    const res = await deleteStudentRecord(target);
+    setDeletingKey(null);
+    setConfirmDeleteStudent(null);
+    if (res.ok) {
+      setAllStudents((prev) =>
+        prev.filter((item) => String(item.id ?? item.email) !== key)
+      );
+      setStudentsFeedback(`${target.full_name || target.email} removed successfully.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to delete student.');
+    }
+  };
+
+  const handleBlockStudent = async (target: StudentProfile) => {
+    if (!isAdmin || (!target.id && !target.email)) return;
+    const key = String(target.id ?? target.email);
+    const studentName =
+      [target.first_name, target.surname].filter(Boolean).join(' ') ||
+      target.full_name ||
+      target.email;
+    setBlockingStudentId(key);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    const res = await blockStudentAccount({
+      id: target.id,
+      email: target.email,
+      name: studentName,
+    });
+    setBlockingStudentId(null);
+    setConfirmBlockAction(null);
+    setBlockedStudentsStore(res.store);
+    if (res.ok) {
+      if (target.id) {
+        void updateStudentLicense(String(target.id), { status: 'DEACTIVATED' });
+      }
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === key ? { ...s, is_blocked: true } : s
+        )
+      );
+      setStudentsFeedback(`${studentName} has been blocked.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to block student account.');
+    }
+  };
+
+  const handleUnblockStudent = async (target: StudentProfile) => {
+    if (!isAdmin || (!target.id && !target.email)) return;
+    const key = String(target.id ?? target.email);
+    const studentName =
+      [target.first_name, target.surname].filter(Boolean).join(' ') ||
+      target.full_name ||
+      target.email;
+    setBlockingStudentId(key);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    const res = await unblockStudentAccount({
+      id: target.id,
+      email: target.email,
+      name: studentName,
+    });
+    setBlockingStudentId(null);
+    setConfirmBlockAction(null);
+    setBlockedStudentsStore(res.store);
+    if (res.ok) {
+      if (target.id) {
+        void updateStudentLicense(String(target.id), { status: 'ACTIVATED' });
+      }
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          String(s.id ?? s.email) === key ? { ...s, is_blocked: false } : s
+        )
+      );
+      setStudentsFeedback(`${studentName} has been unblocked.`);
+      if (auditLogsOpen) void loadAuditLogs();
+    } else {
+      setStudentsError(res.error || 'Unable to unblock student account.');
+    }
+  };
+
+  const handleExportStudentsExcel = async () => {
+    if (!isAdmin || exportingStudentsExcel) return;
+    setExportingStudentsExcel(true);
+    setStudentsError(null);
+    try {
+      const [studentsRes, blockedRes] = await Promise.all([
+        fetchAllStudents(),
+        fetchBlockedStudents(),
+      ]);
+      const latestStudents =
+        studentsRes.ok && studentsRes.students.length > 0
+          ? studentsRes.students
+          : filteredStudents;
+      if (studentsRes.ok) {
+        setAllStudents(studentsRes.students);
+      }
+      setBlockedStudentsStore(blockedRes.store);
+      const { downloadStudentsWorkbookExcel } = await import(
+        '../utils/studentExcelExport'
+      );
+      downloadStudentsWorkbookExcel(latestStudents, blockedRes.store);
+    } finally {
+      setExportingStudentsExcel(false);
+    }
+  };
+
+  const handleSubmitHoliday = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const cleanDate = holidayDateInput.trim();
+    const cleanDay = holidayDayInput.trim();
+    const cleanName = holidayNameInput.trim();
+    if (!cleanDate && !cleanDay && !cleanName) {
+      setHolidayFeedback({
+        type: 'error',
+        text: 'Please enter holiday details before saving.',
+      });
+      return;
+    }
+    const resolvedName = cleanName || cleanDate || cleanDay || 'Holiday';
+
+    if (editingHolidayId) {
+      setHolidaySubmitting(true);
+      setHolidayFeedback(null);
+      const res = await updateHoliday(editingHolidayId, {
+        date: cleanDate,
+        day: cleanDay,
+        holiday_name: resolvedName,
+      });
+
+      if (res.ok) {
+        setHolidayDateInput('');
+        setHolidayDayInput('');
+        setHolidayNameInput('');
+        setEditingHolidayId(null);
+        setHolidayFeedback({ type: 'success', text: 'Holiday updated.' });
+        const refreshed = await fetchHolidays({ includeWithdrawn: isAdmin });
+        if (refreshed.ok) {
+          setHolidays(refreshed.holidays);
+        }
+      } else {
+        setHolidayFeedback({
+          type: 'error',
+          text: res.error || 'Unable to save holiday.',
+        });
+      }
+      setHolidaySubmitting(false);
+      return;
+    }
+
+    setHolidayFeedback(null);
+    const datePreview = [cleanDate, cleanDay ? `(${cleanDay})` : ''].filter(Boolean).join(' ');
+    setPendingPublish({
+      kind: 'holiday',
+      date: cleanDate,
+      day: cleanDay,
+      holiday_name: resolvedName,
+      preview: {
+        contentTitle: resolvedName,
+        sectionName: 'Holiday List',
+        textPreview: datePreview || undefined,
+      },
+      defaultMessage: datePreview
+        ? `Holiday Added: ${resolvedName} (${datePreview})`
+        : `Holiday Added: ${resolvedName}`,
+    });
+  };
+
+  const handleStartEditHoliday = (item: HolidayRecord) => {
+    setEditingHolidayId(item.id);
+    setHolidayDateInput(item.date);
+    setHolidayDayInput(item.day);
+    setHolidayNameInput(item.holiday_name);
+    setHolidayFeedback(null);
+  };
+
+  const handleCancelEditHoliday = () => {
+    setEditingHolidayId(null);
+    setHolidayDateInput('');
+    setHolidayDayInput('');
+    setHolidayNameInput('');
+    setHolidayFeedback(null);
+  };
+
+  const handleWithdrawHoliday = async (id: string) => {
+    if (!isAdmin) return;
+    setDeletingHolidayId(id);
+    setHolidayFeedback(null);
+    const res = await withdrawHoliday(id);
+    if (res.ok) {
+      if (editingHolidayId === id) {
+        handleCancelEditHoliday();
+      }
+      const refreshed = await fetchHolidays({ includeWithdrawn: isAdmin });
+      if (refreshed.ok) {
+        setHolidays(refreshed.holidays);
+      }
+      setHolidayFeedback({
+        type: 'success',
+        text: 'Holiday withdrawn and hidden from students. You can restore it anytime.',
+      });
+    } else {
+      setHolidayFeedback({
+        type: 'error',
+        text: res.error || 'Unable to withdraw holiday.',
+      });
+    }
+    setDeletingHolidayId(null);
+  };
+
+  const handleRestoreHoliday = async (id: string) => {
+    if (!isAdmin) return;
+    setRestoringHolidayId(id);
+    setHolidayFeedback(null);
+    const res = await restoreHoliday(id);
+    if (res.ok) {
+      const refreshed = await fetchHolidays({ includeWithdrawn: isAdmin });
+      if (refreshed.ok) {
+        setHolidays(refreshed.holidays);
+      }
+      setHolidayFeedback({
+        type: 'success',
+        text: 'Holiday restored and visible to approved students.',
+      });
+    } else {
+      setHolidayFeedback({
+        type: 'error',
+        text: res.error || 'Unable to restore holiday.',
+      });
+    }
+    setRestoringHolidayId(null);
+  };
+
+  const pendingAnnouncements = useMemo(
+    () => announcements.filter((a) => a.status === 'pending'),
+    [announcements]
+  );
+
+  const approvedAnnouncements = useMemo(
+    () => announcements.filter((a) => a.status === 'approved'),
+    [announcements]
+  );
+
+  const unreadApprovedAnnouncements = useMemo(() => {
+    if (isAdmin || !isApprovedStudent) return [];
+    return approvedAnnouncements.filter((a) => !readAnnouncementIds.includes(a.id));
+  }, [isAdmin, isApprovedStudent, approvedAnnouncements, readAnnouncementIds]);
+
+  const managedAnnouncements = useMemo(
+    () =>
+      announcements.filter(
+        (a) => a.status === 'approved' || a.status === 'rejected'
+      ),
+    [announcements]
+  );
+
+  const handleApproveAnnouncement = async (item: AnnouncementRecord) => {
+    if (!isAdmin) return;
+    const editedText = (pendingDrafts[item.id] ?? item.message).trim();
+    if (!stripRichText(editedText) && !item.title && !item.attachment_path) {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: 'Please enter an announcement message or title before approving.',
+      });
+      return;
+    }
+    setAnnouncementActionId(item.id);
+    setAnnouncementFeedback(null);
+    const res = await approveAnnouncement(
+      item.id,
+      stripRichText(editedText) ? editedText : item.title || item.attachment_name || 'Announcement'
+    );
+    if (res.ok) {
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement approved and published to Students.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to approve announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const handleRejectAnnouncement = async (id: string) => {
+    if (!isAdmin) return;
+    setAnnouncementActionId(id);
+    setAnnouncementFeedback(null);
+    const res = await rejectAnnouncement(id);
+    if (res.ok) {
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement rejected.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to reject announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const handleRevokeAnnouncement = async (id: string) => {
+    if (!isAdmin) return;
+    setAnnouncementActionId(id);
+    setAnnouncementFeedback(null);
+    const res = await revokeAnnouncement(id);
+    if (res.ok) {
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement revoked and hidden from Students.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to revoke announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const handleApproveAgainAnnouncement = async (item: AnnouncementRecord) => {
+    if (!isAdmin) return;
+    setAnnouncementActionId(item.id);
+    setAnnouncementFeedback(null);
+    const res = await approveAnnouncement(item.id, item.message);
+    if (res.ok) {
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement approved again and visible to Students.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to approve announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const handlePublishDirectAnnouncement = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const trimmed = newAnnouncementText.trim();
+    const cleanTitle = newAnnouncementTitle.trim();
+    if (!stripRichText(trimmed) && !cleanTitle && !newAnnouncementFile) {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: 'Please write an announcement or attach a file before publishing.',
+      });
+      return;
+    }
+
+    setPublishingAnnouncement(true);
+    setAnnouncementFeedback(null);
+    const res = await createApprovedAnnouncement({
+      section_name: 'Announcement',
+      title: cleanTitle || undefined,
+      target_tab: 'announcements',
+      message: trimmed,
+      attachment_file: newAnnouncementFile,
+    });
+    setPublishingAnnouncement(false);
+
+    if (!res.ok) {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to publish announcement.',
+      });
+      return;
+    }
+
+    setNewAnnouncementTitle('');
+    setNewAnnouncementText('');
+    setNewAnnouncementFile(null);
+    setAnnouncementFeedback({
+      type: 'success',
+      text: 'Announcement published and sent to Students.',
+    });
+    const refreshed = await fetchAllAnnouncements();
+    if (refreshed.ok) {
+      setAnnouncements(refreshed.announcements);
+    }
+  };
+
+  const handleSaveEditedAnnouncement = async (item: AnnouncementRecord) => {
+    if (!isAdmin) return;
+    const trimmed = editAnnouncementText.trim();
+    const keepsAttachment =
+      Boolean(editAnnouncementFile) ||
+      (Boolean(item.attachment_path) && !removeEditAnnouncementFile);
+    if (!stripRichText(trimmed) && !item.title && !keepsAttachment) {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: 'Please write text or keep/attach a file.',
+      });
+      return;
+    }
+    setAnnouncementActionId(item.id);
+    setAnnouncementFeedback(null);
+    const res = await updateAnnouncementMessage(item.id, trimmed, {
+      attachmentFile: editAnnouncementFile,
+      removeAttachment: removeEditAnnouncementFile,
+      existingItem: item,
+    });
+    if (res.ok) {
+      setEditingAnnouncementId(null);
+      setEditAnnouncementText('');
+      setEditAnnouncementFile(null);
+      setRemoveEditAnnouncementFile(false);
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement updated.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to update announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const handleDeleteAnnouncement = async (item: AnnouncementRecord) => {
+    if (!isAdmin) return;
+    setAnnouncementActionId(item.id);
+    setAnnouncementFeedback(null);
+    const res = await deleteAnnouncement(item);
+    if (res.ok) {
+      if (editingAnnouncementId === item.id) {
+        setEditingAnnouncementId(null);
+        setEditAnnouncementText('');
+        setEditAnnouncementFile(null);
+        setRemoveEditAnnouncementFile(false);
+      }
+      setAnnouncementFeedback({
+        type: 'success',
+        text: 'Announcement deleted.',
+      });
+      const refreshed = await fetchAllAnnouncements();
+      if (refreshed.ok) {
+        setAnnouncements(refreshed.announcements);
+      }
+    } else {
+      setAnnouncementFeedback({
+        type: 'error',
+        text: res.error || 'Unable to delete announcement.',
+      });
+    }
+    setAnnouncementActionId(null);
+  };
+
+  const activeSubject = useMemo(
+    () => SUBJECTS.find((s) => s.id === selectedSubjectId) || null,
+    [selectedSubjectId]
+  );
+
+  const evsInstructionItems = useMemo(
+    () => evsItems.filter((i) => i.item_type === 'instruction'),
+    [evsItems]
+  );
+
+  const evsFileItems = useMemo(
+    () => evsItems.filter((i) => i.item_type === 'file'),
+    [evsItems]
+  );
+
+  const unseenReplyQuery = useMemo(() => {
+    if (isAdmin || !student) return null;
+    return (
+      privateQueries.find(
+        (q) =>
+          q.student_id === String(student.id ?? 'demo-student') &&
+          q.admin_reply.trim().length > 0 &&
+          !q.reply_seen_at &&
+          !dismissedReplyIds.includes(q.id)
+      ) || null
+    );
+  }, [isAdmin, student, privateQueries, dismissedReplyIds]);
+
+  const unseenRepliesCount = useMemo(() => {
+    if (isAdmin || !student) return 0;
+    return privateQueries.filter(
+      (q) =>
+        q.student_id === String(student.id ?? 'demo-student') &&
+        q.admin_reply.trim().length > 0 &&
+        !q.reply_seen_at
+    ).length;
+  }, [isAdmin, student, privateQueries]);
+
+  const unseenAdminQuery = useMemo(() => {
+    if (!isSuperAdmin) return null;
+    return (
+      privateQueries.find(
+        (q) =>
+          !q.admin_seen_at &&
+          !q.admin_reply.trim() &&
+          !dismissedAdminQueryIds.includes(q.id)
+      ) || null
+    );
+  }, [isSuperAdmin, privateQueries, dismissedAdminQueryIds]);
+
+  const unrepliedQueriesCount = useMemo(() => {
+    if (!isSuperAdmin) return 0;
+    return privateQueries.filter((q) => !q.admin_reply.trim()).length;
+  }, [isSuperAdmin, privateQueries]);
+
+  const studentNameMap = useMemo(() => {
+    const map = new Map<string, StudentProfile>();
+    for (const s of allStudents) {
+      if (s.id !== undefined) map.set(String(s.id), s);
+    }
+    return map;
+  }, [allStudents]);
+
+  const navItems = useMemo(() => {
+    const baseNavItems: Array<{
+      id: SidebarMenuTabId;
+      label: string;
+      icon: typeof Home;
+      badge?: number;
+    }> = [
+      { id: 'dashboard', label: resolveSidebarTabLabel(menuConfig, 'dashboard'), icon: Home },
+      { id: 'subjects', label: resolveSidebarTabLabel(menuConfig, 'subjects'), icon: BookOpen },
+      { id: 'examination', label: resolveSidebarTabLabel(menuConfig, 'examination'), icon: ClipboardCheck },
+      { id: 'my_result', label: resolveSidebarTabLabel(menuConfig, 'my_result'), icon: Award },
+      { id: 'holidays', label: resolveSidebarTabLabel(menuConfig, 'holidays'), icon: Calendar },
+      {
+        id: 'announcements',
+        label: resolveSidebarTabLabel(menuConfig, 'announcements'),
+        icon: Bell,
+        badge: isAdmin
+          ? pendingAnnouncements.length > 0
+            ? pendingAnnouncements.length
+            : undefined
+          : unreadApprovedAnnouncements.length > 0
+          ? unreadApprovedAnnouncements.length
+          : undefined,
+      },
+      { id: 'svv', label: resolveSidebarTabLabel(menuConfig, 'svv'), icon: GraduationCap },
+      {
+        id: 'queries',
+        label: resolveSidebarTabLabel(menuConfig, 'queries'),
+        icon: MessageSquare,
+        badge: isSuperAdmin
+          ? unrepliedQueriesCount > 0
+            ? unrepliedQueriesCount
+            : undefined
+          : !isAdmin && unseenRepliesCount > 0
+          ? unseenRepliesCount
+          : undefined,
+      },
+      { id: 'license', label: resolveSidebarTabLabel(menuConfig, 'license'), icon: ShieldCheck },
+      { id: 'profile', label: resolveSidebarTabLabel(menuConfig, 'profile'), icon: User },
+      ...(menuConfig.customTabs || []).map((cTab) => ({
+        id: cTab.id as SidebarMenuTabId,
+        label: resolveSidebarTabLabel(menuConfig, cTab.id, cTab.label),
+        icon: FileText,
+      })),
+    ];
+
+    const baseNavItemMap = new Map(baseNavItems.map((item) => [item.id, item]));
+    if (isBlockedStudent) {
+      const blockedAllowedIds: SidebarMenuTabId[] = ['license', 'profile'];
+      const orderedBlocked = menuConfig.order
+        .filter((id) => blockedAllowedIds.includes(id))
+        .map((id) => baseNavItemMap.get(id))
+        .filter((item): item is (typeof baseNavItems)[number] => Boolean(item));
+      return orderedBlocked.length > 0
+        ? orderedBlocked
+        : [
+            { id: 'license' as SidebarMenuTabId, label: 'License', icon: ShieldCheck },
+            { id: 'profile' as SidebarMenuTabId, label: 'My Profile', icon: User },
+          ];
+    }
+    return menuConfig.order
+      .map((id) => baseNavItemMap.get(id))
+      .filter((item): item is (typeof baseNavItems)[number] => Boolean(item))
+      .filter((item) => !menuConfig.hiddenIds.includes(item.id));
+  }, [
+    menuConfig,
+    isAdmin,
+    isSuperAdmin,
+    isBlockedStudent,
+    pendingAnnouncements.length,
+    unreadApprovedAnnouncements.length,
+    unrepliedQueriesCount,
+    unseenRepliesCount,
+  ]);
+
+  useEffect(() => {
+    if (isBlockedStudent) {
+      if (activeTab !== 'profile' && activeTab !== 'license') {
+        setActiveTab('profile');
+      }
+      return;
+    }
+    if (
+      isCustomMenuId(activeTab) &&
+      !(menuConfig.customTabs || []).some((t) => t.id === activeTab)
+    ) {
+      setActiveTab('dashboard');
+      return;
+    }
+    if (isAdmin) return;
+    if (
+      activeTab !== 'rules' &&
+      activeTab !== 'evs_project' &&
+      activeTab !== 'license' &&
+      menuConfig.hiddenIds.includes(activeTab as SidebarMenuTabId)
+    ) {
+      const fallback = navItems[0]?.id ?? 'dashboard';
+      if (fallback !== activeTab) {
+        setActiveTab(fallback);
+      }
+    }
+  }, [isAdmin, isBlockedStudent, activeTab, menuConfig.hiddenIds, menuConfig.customTabs, navItems]);
+
+  const handleOpenMenuEditor = () => {
+    if (!isAdmin) return;
+    const normalized = normalizeSidebarMenuConfig(menuConfig);
+    setDraftMenuOrder(normalized.order);
+    setDraftHiddenIds(normalized.hiddenIds);
+    setDraftLabelOverrides(normalized.labelOverrides);
+    setDraftCustomTabs(normalized.customTabs);
+    setNewCustomTabName('');
+    setEditingMenuTabId(null);
+    setEditingMenuTabLabel('');
+    setMenuFeedback(null);
+    setDraggedMenuId(null);
+    setDragOverMenuId(null);
+    setMenuEditorOpen(true);
+  };
+
+  const getDraftTabIcon = (tabId: SidebarMenuTabId): typeof Home => {
+    switch (tabId) {
+      case 'dashboard':
+        return Home;
+      case 'subjects':
+        return BookOpen;
+      case 'examination':
+        return ClipboardCheck;
+      case 'my_result':
+        return Award;
+      case 'holidays':
+        return Calendar;
+      case 'announcements':
+        return Bell;
+      case 'svv':
+        return GraduationCap;
+      case 'queries':
+        return MessageSquare;
+      case 'license':
+        return ShieldCheck;
+      case 'profile':
+        return User;
+      default:
+        return FileText;
+    }
+  };
+
+  const getDraftTabLabel = (tabId: SidebarMenuTabId): string => {
+    const tempConfig: SidebarMenuConfig = {
+      order: draftMenuOrder,
+      hiddenIds: draftHiddenIds,
+      labelOverrides: draftLabelOverrides,
+      customTabs: draftCustomTabs,
+    };
+    return resolveSidebarTabLabel(tempConfig, tabId);
+  };
+
+  const handleAddDraftCustomTab = (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isAdmin) return;
+    const trimmed = newCustomTabName.trim();
+    if (!trimmed) {
+      setMenuFeedback({ type: 'error', text: 'Please enter a tab name.' });
+      return;
+    }
+    const newId = createCustomMenuTabId(trimmed);
+    const nextTab: CustomSidebarTab = {
+      id: newId,
+      label: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    setDraftCustomTabs((prev) => [...prev, nextTab]);
+    setDraftMenuOrder((prev) => {
+      const profileIdx = prev.indexOf('profile');
+      if (profileIdx >= 0) {
+        const next = [...prev];
+        next.splice(profileIdx, 0, newId);
+        return next;
+      }
+      return [...prev, newId];
+    });
+    setNewCustomTabName('');
+    setMenuFeedback({
+      type: 'success',
+      text: `Tab "${trimmed}" added. Click "Save Menu" to publish.`,
+    });
+  };
+
+  const handleStartRenameDraftTab = (tabId: SidebarMenuTabId) => {
+    setEditingMenuTabId(tabId);
+    setEditingMenuTabLabel(getDraftTabLabel(tabId));
+    setMenuFeedback(null);
+  };
+
+  const handleCommitRenameDraftTab = () => {
+    if (!editingMenuTabId) return;
+    const trimmed = editingMenuTabLabel.trim();
+    if (!trimmed) {
+      setMenuFeedback({ type: 'error', text: 'Tab name cannot be empty.' });
+      return;
+    }
+    const targetId = editingMenuTabId;
+    setDraftLabelOverrides((prev) => ({ ...prev, [targetId]: trimmed }));
+    if (isCustomMenuId(targetId)) {
+      setDraftCustomTabs((prev) =>
+        prev.map((t) => (t.id === targetId ? { ...t, label: trimmed } : t))
+      );
+    }
+    setEditingMenuTabId(null);
+    setEditingMenuTabLabel('');
+    setMenuFeedback(null);
+  };
+
+  const handleDeleteCustomDraftTab = (tabId: CustomMenuTabId) => {
+    setDraftCustomTabs((prev) => prev.filter((t) => t.id !== tabId));
+    setDraftMenuOrder((prev) => prev.filter((id) => id !== tabId));
+    setDraftHiddenIds((prev) => prev.filter((id) => id !== tabId));
+    setDraftLabelOverrides((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    if (editingMenuTabId === tabId) {
+      setEditingMenuTabId(null);
+      setEditingMenuTabLabel('');
+    }
+    setMenuFeedback(null);
+  };
+
+  const handleMoveDraftMenu = (id: SidebarMenuTabId, direction: -1 | 1) => {
+    setDraftMenuOrder((prev) => {
+      const idx = prev.indexOf(id);
+      if (idx < 0) return prev;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const handleDropDraftMenu = (targetId: SidebarMenuTabId) => {
+    if (!draggedMenuId || draggedMenuId === targetId) {
+      setDraggedMenuId(null);
+      setDragOverMenuId(null);
+      return;
+    }
+    setDraftMenuOrder((prev) => {
+      const fromIdx = prev.indexOf(draggedMenuId);
+      const toIdx = prev.indexOf(targetId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+    setDraggedMenuId(null);
+    setDragOverMenuId(null);
+  };
+
+  const handleToggleDraftMenuHidden = (id: SidebarMenuTabId) => {
+    setDraftHiddenIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleResetDraftMenu = () => {
+    setDraftMenuOrder([
+      ...DEFAULT_MENU_ORDER,
+      ...draftCustomTabs.map((t) => t.id),
+    ]);
+    setDraftHiddenIds([]);
+    setDraftLabelOverrides({});
+    setEditingMenuTabId(null);
+    setEditingMenuTabLabel('');
+    setMenuFeedback(null);
+  };
+
+  const handleSaveMenuOrder = async () => {
+    if (!isAdmin) return;
+    let nextLabelOverrides = { ...draftLabelOverrides };
+    let nextCustomTabs = [...draftCustomTabs];
+    if (editingMenuTabId && editingMenuTabLabel.trim()) {
+      const trimmed = editingMenuTabLabel.trim();
+      const targetId = editingMenuTabId;
+      nextLabelOverrides[targetId] = trimmed;
+      if (isCustomMenuId(targetId)) {
+        nextCustomTabs = nextCustomTabs.map((t) =>
+          t.id === targetId ? { ...t, label: trimmed } : t
+        );
+      }
+      setEditingMenuTabId(null);
+      setEditingMenuTabLabel('');
+    }
+
+    const previousCustomIds = (menuConfig.customTabs || []).map((t) => t.id);
+    const remainingCustomSet = new Set(nextCustomTabs.map((t) => t.id));
+    const removedCustomIds = previousCustomIds.filter((id) => !remainingCustomSet.has(id));
+
+    setMenuSaving(true);
+    setMenuFeedback(null);
+    const res = await saveSidebarMenuConfig({
+      order: draftMenuOrder,
+      hiddenIds: draftHiddenIds,
+      labelOverrides: nextLabelOverrides,
+      customTabs: nextCustomTabs,
+    });
+    setMenuSaving(false);
+    setMenuConfig(res.config);
+    if (removedCustomIds.length > 0) {
+      void deleteAllContentForTabs(removedCustomIds);
+    }
+    if (res.ok) {
+      setMenuFeedback({
+        type: 'success',
+        text: 'Menu changes saved and synced to all students.',
+      });
+      window.setTimeout(() => {
+        setMenuEditorOpen(false);
+      }, 400);
+    } else {
+      setMenuFeedback({
+        type: 'error',
+        text: res.error || 'Saved locally, but server sync failed.',
+      });
+    }
+  };
+
+  const sidebarContent = (
+    <div className="h-full flex flex-col justify-between p-3.5 xl:p-4 bg-white dark:bg-[#10173D] text-[#0F172A] dark:text-white border-r border-[#E2E8F0] dark:border-[#232D61]">
+      {/* Top Logo + Scrollable Nav */}
+      <div className="flex-1 min-h-0 flex flex-col">
+        <div className="flex items-center justify-between px-1.5 pb-3 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-sm"
+              style={{
+                background: 'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+              }}
+            >
+              <GraduationCap className="w-5 h-5 text-white" />
+            </div>
+            <div className="leading-tight">
+              <div className="text-[14px] font-extrabold tracking-tight text-[#0F172A] dark:text-white">
+                FYJC
+              </div>
+              <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                Study Hub
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation menu"
+            className="lg:hidden p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:text-slate-300 dark:hover:text-white"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Exact Menu Items */}
+        <nav aria-label="Dashboard Navigation" className="space-y-1 flex-1 min-h-0 overflow-y-auto pr-0.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const isTabLocked =
+              !isAdmin &&
+              !isApprovedStudent &&
+              item.id !== 'dashboard' &&
+              item.id !== 'license' &&
+              !(item.id === 'profile' && !isProfileCompleted);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectNav(item.id)}
+                aria-disabled={isTabLocked}
+                title={
+                  isTabLocked
+                    ? 'Available after profile completion and Admin approval'
+                    : undefined
+                }
+                className={`w-full flex items-center justify-between px-3 py-2 xl:py-2 rounded-xl text-[13px] font-semibold transition-all whitespace-nowrap ${
+                  isActive
+                    ? 'text-white shadow-[0_6px_18px_rgba(124,58,237,0.35)] cursor-pointer'
+                    : isTabLocked
+                    ? 'text-[#94A3B8] dark:text-slate-500 cursor-not-allowed opacity-70'
+                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 cursor-pointer'
+                }`}
+                style={
+                  isActive
+                    ? {
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }
+                    : undefined
+                }
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className={`w-[17px] h-[17px] shrink-0 ${
+                      isActive
+                        ? 'text-white'
+                        : isTabLocked
+                        ? 'text-[#94A3B8] dark:text-slate-500'
+                        : 'text-[#475569] dark:text-slate-300'
+                    }`}
+                  />
+                  <span>{item.label}</span>
+                </span>
+                {isTabLocked ? (
+                  <Lock className="w-3.5 h-3.5 text-[#94A3B8] dark:text-slate-500 shrink-0" />
+                ) : item.badge !== undefined ? (
+                  <span className="w-4 h-4 rounded-full bg-[#EF4444] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Admin-Only Manage Menu & Tabs + Bottom Logout */}
+      <div className="pt-2 space-y-1.5">
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              handleOpenMenuEditor();
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] bg-purple-50/90 dark:bg-[#7C3AED]/15 border border-purple-200 dark:border-[#7C3AED]/35 hover:bg-purple-100/80 dark:hover:bg-[#7C3AED]/25 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span>Edit Menu & Tabs</span>
+            </span>
+            {menuConfig.hiddenIds.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#7C3AED] text-white tabular-nums">
+                {menuConfig.hiddenIds.length} hidden
+              </span>
+            ) : (
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+            )}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-semibold text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 transition-colors cursor-pointer border-t border-[#E2E8F0] dark:border-[#232D61] pt-3"
+        >
+          <LogOut className="w-[17px] h-[17px] text-[#475569] dark:text-slate-300" />
+          <span>Logout</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const bellUnreadCount = isBlockedStudent
+    ? 0
+    : isAdmin
+    ? pendingAnnouncements.length
+    : unreadApprovedAnnouncements.length;
+
+  return (
+    <div className="min-h-screen w-full lg:h-screen lg:w-screen lg:overflow-hidden flex bg-[#F5F7FA] dark:bg-[#090E2B] text-[#0F172A] dark:text-white transition-colors">
+      {/* Desktop Left Sidebar with Smooth Minimize / Expand Toggle */}
+      <aside
+        aria-hidden={sidebarCollapsed}
+        className={`hidden lg:block h-full shrink-0 relative transition-all duration-300 ease-in-out ${
+          sidebarCollapsed
+            ? 'w-0 overflow-hidden pointer-events-none'
+            : 'w-[225px] xl:w-[244px]'
+        }`}
+      >
+        <div
+          className={`w-[225px] xl:w-[244px] h-full relative transition-transform duration-300 ease-in-out ${
+            sidebarCollapsed ? '-translate-x-full' : 'translate-x-0'
+          }`}
+        >
+          {sidebarContent}
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              aria-label="Minimize sidebar"
+              title="Minimize sidebar"
+              className="hidden lg:flex items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-30 cursor-pointer transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Desktop Floating Expand Arrow on Left Edge */}
+      {sidebarCollapsed && (
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          aria-label="Expand sidebar"
+          title="Expand sidebar"
+          className="hidden lg:flex fixed left-0 top-1/2 -translate-y-1/2 z-40 items-center justify-center w-7 h-12 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#7C3AED] dark:text-[#C4B5FD] shadow-lg hover:w-8 transition-all cursor-pointer"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* Mobile / Tablet Collapsible Drawer Sidebar with Slide Animation */}
+      <div
+        aria-hidden={!mobileMenuOpen}
+        className={`fixed inset-0 z-50 lg:hidden flex transition-opacity duration-300 ease-in-out ${
+          mobileMenuOpen
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          className="fixed inset-0 bg-black/50"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+        <aside
+          className={`relative z-10 w-[250px] max-w-[80vw] h-full transition-transform duration-300 ease-in-out ${
+            mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {sidebarContent}
+          {mobileMenuOpen && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Minimize sidebar"
+              title="Minimize sidebar"
+              className="flex lg:hidden items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-20 cursor-pointer transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+        </aside>
+      </div>
+
+      {/* Mobile / Tablet Floating Expand Arrow on Left Edge */}
+      {!mobileMenuOpen && (
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          aria-label="Expand sidebar"
+          title="Expand sidebar"
+          className="flex lg:hidden fixed left-0 top-1/2 -translate-y-1/2 z-40 items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#7C3AED] dark:text-[#C4B5FD] shadow-lg hover:w-7 transition-all cursor-pointer"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex flex-col min-w-0 lg:h-full px-3 pt-1.5 pb-2.5 lg:px-4 lg:pt-1.5 lg:pb-3 xl:px-5 xl:pt-2 xl:pb-3 gap-1.5 xl:gap-2">
+        {/* Top Bar */}
+        <header className="h-[30px] xl:h-[34px] shrink-0 flex items-center justify-between gap-2.5">
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden p-1.5 rounded-lg bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#232D61] text-[#0F172A] dark:text-white"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Bell Icon (Hidden for Blocked Student; Golden + Shake Animation on Unread) */}
+            {!isBlockedStudent && (
+              <button
+                type="button"
+                onClick={() => handleSelectNav('announcements')}
+                aria-label="Announcements"
+                className="relative p-1.5 rounded-full bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#253066] text-[#D97706] dark:text-[#FBBF24] hover:bg-slate-50 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <Bell
+                  className={`w-[14px] h-[14px] text-[#D97706] fill-[#FBBF24]/30 dark:text-[#FBBF24] dark:fill-[#FBBF24]/25 ${
+                    bellUnreadCount > 0 ? 'animate-bell-shake' : ''
+                  }`}
+                />
+                {bellUnreadCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#EF4444] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                    {bellUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Profile Cluster */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((prev) => !prev)}
+                className="flex items-center gap-1.5 cursor-pointer rounded-full py-0.5 px-1 hover:bg-white/80 dark:hover:bg-white/5 transition-colors"
+              >
+                <div className="w-6 h-6 xl:w-7 xl:h-7 rounded-full bg-[#2563EB] text-white font-bold text-[11px] xl:text-[12px] flex items-center justify-center shrink-0">
+                  {avatarInitial}
+                </div>
+                <div className="hidden sm:block text-left leading-tight">
+                  <div className="text-[11.5px] xl:text-[12px] font-bold text-[#0F172A] dark:text-white whitespace-nowrap">
+                    {displayName}
+                  </div>
+                  {topBarSubtitle && (
+                    <div className="text-[10px] font-medium text-[#64748B] dark:text-slate-300 whitespace-nowrap tabular-nums">
+                      {topBarSubtitle}
+                    </div>
+                  )}
+                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-300 hidden sm:block" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#253066] shadow-lg py-1 z-30">
+                  {!isAdmin && (isBlockedStudent || isApprovedStudent || !isProfileCompleted) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        handleSelectNav('profile');
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                    >
+                      My Profile
+                    </button>
+                  )}
+                  {!isBlockedStudent && (isAdmin || isApprovedStudent) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        handleSelectNav('rules');
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                    >
+                      Rules &amp; Regulations
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onLogout();
+                    }}
+                    className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#EF4444] hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                  >
+                    Logout
+                  </button>
+                </div>
+              )}
+            </div>
+
+          </div>
+        </header>
+
+        {/* Main Workspace Content (Full Width) */}
+        <div className="flex-1 min-h-0 flex flex-col gap-2 xl:gap-2.5">
+            {isBlockedStudent && activeTab !== 'license' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    My Profile
+                  </h2>
+                  {student && isProfileSaved && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Profile Saved &amp; Locked</span>
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-600 text-white border border-red-700 px-4 py-3 text-[13.5px] font-bold flex items-center gap-2.5 shadow-md shrink-0"
+                >
+                  <ShieldBan className="w-5 h-5 shrink-0" />
+                  <span>Your Account is Blocked. Please contact Admin.</span>
+                </div>
+
+                {student && (
+                  <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                        Student Name
+                      </span>
+                      <span className="font-bold text-[#0F172A] dark:text-white">
+                        {[student.first_name, student.surname].filter(Boolean).join(' ') ||
+                          student.full_name ||
+                          '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                        Email
+                      </span>
+                      <span className="font-semibold text-[#0F172A] dark:text-white">
+                        {student.email}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                        Division
+                      </span>
+                      <span className="font-semibold text-[#0F172A] dark:text-white">
+                        {student.division || student.class_name || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                        Roll Number
+                      </span>
+                      <span className="font-semibold text-[#0F172A] dark:text-white tabular-nums">
+                        {student.roll_no || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                        Mobile Number
+                      </span>
+                      <span className="font-semibold text-[#0F172A] dark:text-white tabular-nums">
+                        {student.phone || '—'}
+                      </span>
+                    </div>
+                    {student.subject_stream && (
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 block">
+                          Subject
+                        </span>
+                        <span className="font-semibold text-[#0F172A] dark:text-white">
+                          {student.subject_stream}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            ) : isAdmin && activeTab === 'dashboard' ? (
+              <>
+                <div
+                  className="relative rounded-2xl overflow-hidden shrink-0 px-4 py-2.5 lg:px-5 lg:py-2.5 xl:py-3 flex flex-wrap items-center justify-between gap-3 text-white shadow-sm"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #1E1B4B 0%, #3730A3 48%, #6D28D9 100%)',
+                  }}
+                >
+                  <div className="relative z-10 flex-1 min-w-[220px] pr-2">
+                    <h1 className="text-[19px] sm:text-[21px] lg:text-[21px] xl:text-[24px] font-extrabold tracking-tight leading-tight text-white">
+                      Hello, <span className="text-[#C4B5FD]">{firstName}!</span>
+                    </h1>
+                    <p className="mt-0.5 text-[11.5px] xl:text-[13px] font-medium text-indigo-100 leading-snug">
+                      Super Admin Portal — Manage all registered students live.
+                    </p>
+                  </div>
+
+                  {/* Admin Global Theme Setting (Controls Day / Night Mode for all Students live) */}
+                  <div
+                    aria-label="Theme Setting"
+                    className="relative z-10 flex flex-col items-end gap-1 shrink-0"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-white/10 border border-white/20 px-2.5 py-1.5 backdrop-blur-sm">
+                      <span className="text-[11px] font-bold text-indigo-100 mr-1 whitespace-nowrap">
+                        Theme Setting:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGlobalTheme('dark');
+                          setThemeFeedback(null);
+                        }}
+                        aria-pressed={draftGlobalTheme === 'dark'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
+                          draftGlobalTheme === 'dark'
+                            ? 'bg-[#0F172A] text-white shadow-sm ring-1 ring-[#C4B5FD]/60'
+                            : 'text-indigo-100 hover:bg-white/10'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
+                        <span>Night Mode</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGlobalTheme('light');
+                          setThemeFeedback(null);
+                        }}
+                        aria-pressed={draftGlobalTheme === 'light'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
+                          draftGlobalTheme === 'light'
+                            ? 'bg-white text-[#0F172A] shadow-sm'
+                            : 'text-indigo-100 hover:bg-white/10'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5 text-[#F59E0B]" />
+                        <span>Day Mode</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveGlobalTheme()}
+                        disabled={themeSaving}
+                        className="ml-0.5 inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-extrabold text-white bg-[#10B981] hover:bg-[#059669] shadow-sm cursor-pointer disabled:opacity-60"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{themeSaving ? 'Saving...' : 'Save'}</span>
+                      </button>
+                    </div>
+                    {themeFeedback && (
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                          themeFeedback.type === 'success'
+                            ? 'bg-emerald-500/25 text-emerald-100'
+                            : 'bg-red-500/30 text-red-100'
+                        }`}
+                      >
+                        {themeFeedback.text}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <section
+                  aria-label="Manage Students"
+                  className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-3.5 xl:p-4 flex flex-col gap-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)] overflow-hidden"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div className="flex items-center gap-2.5">
+                      <Users className="w-4 h-4 xl:w-5 xl:h-5 text-[#7C3AED] shrink-0" />
+                      <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                        Manage Students ({filteredStudents.length})
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="search"
+                          value={studentSearch}
+                          onChange={(e) => setStudentSearch(e.target.value)}
+                          placeholder="Search name, email, mobile, status..."
+                          aria-label="Search students"
+                          className="h-8 pl-8 pr-3 rounded-full bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white w-52 sm:w-64 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !auditLogsOpen;
+                          setAuditLogsOpen(next);
+                          if (next) void loadAuditLogs();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/60 cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5 text-[#7C3AED]" />
+                        <span>{auditLogsOpen ? 'Hide Audit Log' : 'Audit Log'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleExportStudentsExcel()}
+                        disabled={filteredStudents.length === 0 || exportingStudentsExcel}
+                        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #059669 0%, #10B981 100%)',
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {exportingStudentsExcel ? 'Preparing Excel...' : 'Download Excel'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {studentsError && !studentsError.toLowerCase().includes('permission denied') && (
+                    <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-2 text-[12px] font-medium text-red-700 dark:text-red-300 shrink-0">
+                      {studentsError}
+                    </div>
+                  )}
+
+                  {studentsFeedback && (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
+                      {studentsFeedback}
+                    </div>
+                  )}
+
+                  {auditLogsOpen && (
+                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-2 max-h-44 overflow-y-auto shrink-0">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] font-bold text-[#0F172A] dark:text-white">
+                          Recent Admin Activity Log
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void loadAuditLogs()}
+                          className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                        >
+                          Refresh
+                        </button>
+                      </div>
+                      {auditLogsLoading ? (
+                        <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
+                          Loading audit logs...
+                        </div>
+                      ) : auditLogs.length === 0 ? (
+                        <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
+                          No admin actions recorded yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {auditLogs.slice(0, 25).map((log) => (
+                            <div
+                              key={log.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold uppercase text-[#7C3AED] mr-1.5">
+                                  [{log.action}]
+                                </span>
+                                <span className="font-semibold text-[#0F172A] dark:text-white">
+                                  {log.targetStudentName}
+                                </span>
+                                <span className="text-[#64748B] dark:text-slate-300 ml-1.5">
+                                  — {log.details}
+                                </span>
+                              </div>
+                              <span className="text-[#64748B] dark:text-slate-400 tabular-nums shrink-0">
+                                {log.adminEmail} •{' '}
+                                {new Date(log.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-h-0 overflow-auto rounded-xl border border-[#E2E8F0] dark:border-[#253066]">
+                    {studentsLoading ? (
+                      <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        Loading students...
+                      </div>
+                    ) : filteredStudents.length === 0 ? (
+                      <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        No students found
+                      </div>
+                    ) : (
+                      <table className="w-full min-w-[780px] text-left border-collapse">
+                        <thead className="sticky top-0 z-10 bg-[#F5F7FA] dark:bg-[#161F4D] border-b border-[#E2E8F0] dark:border-[#253066]">
+                          <tr className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-300">
+                            <th className="py-2.5 px-3">Student Name</th>
+                            <th className="py-2.5 px-3">Email / Mobile</th>
+                            <th className="py-2.5 px-3">Registered Date</th>
+                            <th className="py-2.5 px-3">Status</th>
+                            <th className="py-2.5 px-3 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
+                          {filteredStudents.map((item) => {
+                            const rowKey = String(item.id ?? item.email);
+                            const isRemoving = deletingKey === rowKey;
+                            const isEditingStudent = editingStudentId === rowKey;
+                            const isUnlocking = unlockingStudentId === rowKey;
+                            const isApproving = approvingStudentId === rowKey;
+                            const isRejecting = rejectingStudentId === rowKey;
+                            const isBlocking = blockingStudentId === rowKey;
+                            const isBlocked = isStudentBlockedInStore(
+                              blockedStudentsStore,
+                              item.id,
+                              item.email,
+                              item.is_blocked
+                            );
+                            const approvalState = (item.approval_status || 'pending').toLowerCase();
+                            const studentDisplayFullName =
+                              [item.first_name, item.surname].filter(Boolean).join(' ') ||
+                              item.full_name ||
+                              'New Student';
+                            const regDate = item.created_at
+                              ? new Date(item.created_at).toLocaleDateString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                })
+                              : '—';
+
+                            return (
+                              <Fragment key={rowKey}>
+                                <tr
+                                  className="hover:bg-[#F8FAFC] dark:hover:bg-[#161F4D]/60 transition-colors"
+                                >
+                                  <td className="py-2.5 px-3 align-middle">
+                                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                                      {studentDisplayFullName}
+                                    </div>
+                                    <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                      {[
+                                        item.division || item.class_name
+                                          ? `Div ${item.division || item.class_name}`
+                                          : null,
+                                        item.roll_no ? `Roll ${item.roll_no}` : null,
+                                        item.subject_stream || null,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' • ') || 'Profile details pending'}
+                                    </div>
+                                  </td>
+
+                                  <td className="py-2.5 px-3 align-middle">
+                                    <div className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200 break-all">
+                                      {item.email}
+                                    </div>
+                                    <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                                      {item.phone || 'Mobile not added'}
+                                    </div>
+                                  </td>
+
+                                  <td className="py-2.5 px-3 align-middle text-[12px] font-medium text-[#475569] dark:text-slate-300 tabular-nums whitespace-nowrap">
+                                    {regDate}
+                                  </td>
+
+                                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
+                                    {isBlocked ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11px] font-extrabold text-red-700 dark:text-red-300">
+                                        Blocked
+                                      </span>
+                                    ) : approvalState === 'rejected' ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11px] font-extrabold text-red-700 dark:text-red-300">
+                                        Rejected
+                                      </span>
+                                    ) : approvalState === 'approved' ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                                        Approved
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-300">
+                                        Pending Approval
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  <td className="py-2.5 px-3 align-middle">
+                                    {isAdmin && (
+                                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                        {approvalState !== 'approved' && !isBlocked && (
+                                          <button
+                                            type="button"
+                                            disabled={isApproving}
+                                            onClick={() => void handleApproveStudent(item)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isApproving ? 'Approving...' : 'Approve'}</span>
+                                          </button>
+                                        )}
+
+                                        {approvalState !== 'rejected' && !isBlocked && (
+                                          <button
+                                            type="button"
+                                            disabled={isRejecting}
+                                            onClick={() => void handleRejectStudent(item)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          >
+                                            <XCircle className="w-3.5 h-3.5" />
+                                            <span>{isRejecting ? 'Rejecting...' : 'Reject'}</span>
+                                          </button>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isEditingStudent) {
+                                              setEditingStudentId(null);
+                                            } else {
+                                              const parts = (item.full_name || '').trim().split(/\s+/);
+                                              setEditingStudentId(rowKey);
+                                              setAdminEditFirstName(item.first_name || parts[0] || '');
+                                              setAdminEditSurname(
+                                                item.surname || parts.slice(1).join(' ') || ''
+                                              );
+                                              setAdminEditClass(
+                                                getNormalizedDivision(item.division || item.class_name) || 'A'
+                                              );
+                                              setAdminEditBatch(getNormalizedBatch(item.batch) || '');
+                                              setAdminEditRollNo(item.roll_no || '');
+                                              setAdminEditPhone(item.phone || '');
+                                              setAdminEditSubjectStream(item.subject_stream || '');
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                        >
+                                          <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                          <span>{isEditingStudent ? 'Close' : 'Edit'}</span>
+                                        </button>
+
+                                        {isBlocked ? (
+                                          <button
+                                            type="button"
+                                            disabled={isBlocking}
+                                            onClick={() =>
+                                              setConfirmBlockAction({ student: item, mode: 'unblock' })
+                                            }
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          >
+                                            <ShieldCheck className="w-3.5 h-3.5" />
+                                            <span>Unblock</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={isBlocking}
+                                            onClick={() =>
+                                              setConfirmBlockAction({ student: item, mode: 'block' })
+                                            }
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          >
+                                            <ShieldBan className="w-3.5 h-3.5" />
+                                            <span>Block</span>
+                                          </button>
+                                        )}
+
+                                        {item.profile_locked && (
+                                          <button
+                                            type="button"
+                                            disabled={isUnlocking}
+                                            onClick={() => void handleUnlockStudent(item)}
+                                            title="Unlock Profile"
+                                            className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#2563EB] dark:text-[#60A5FA] cursor-pointer disabled:opacity-45"
+                                          >
+                                            <Unlock className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+
+                                        {isSuperAdmin && (
+                                          <button
+                                            type="button"
+                                            disabled={isRemoving}
+                                            onClick={() => setConfirmDeleteStudent(item)}
+                                            title="Delete Student"
+                                            className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#DC2626] cursor-pointer disabled:opacity-45"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+
+                                {isAdmin && isEditingStudent && (
+                                  <tr key={`${rowKey}-edit`} className="bg-[#F5F7FA] dark:bg-[#161F4D]">
+                                    <td colSpan={5} className="p-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                        <input
+                                          type="text"
+                                          value={adminEditFirstName}
+                                          onChange={(e) => setAdminEditFirstName(e.target.value)}
+                                          placeholder="Student Name"
+                                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={adminEditSurname}
+                                          onChange={(e) => setAdminEditSurname(e.target.value)}
+                                          placeholder="Student Surname"
+                                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        />
+                                        <input
+                                          type="tel"
+                                          value={adminEditPhone}
+                                          onChange={(e) => setAdminEditPhone(e.target.value)}
+                                          placeholder="Mobile Number"
+                                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={adminEditSubjectStream}
+                                          onChange={(e) => setAdminEditSubjectStream(e.target.value)}
+                                          placeholder="Subject (e.g. Commerce / IT / Maths)"
+                                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        />
+                                        <select
+                                          value={adminEditClass}
+                                          onChange={(e) => setAdminEditClass(e.target.value)}
+                                          aria-label="Division"
+                                          className="sm:col-span-1 h-8 px-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        >
+                                          <option value="">Div</option>
+                                          {PROFILE_DIVISIONS.map((div) => (
+                                            <option key={div} value={div}>
+                                              {div}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          value={adminEditBatch}
+                                          onChange={(e) => setAdminEditBatch(e.target.value)}
+                                          aria-label="Batch"
+                                          className="sm:col-span-1 h-8 px-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        >
+                                          <option value="">Batch</option>
+                                          {PROFILE_BATCHES.map((batchOption) => (
+                                            <option key={batchOption} value={batchOption}>
+                                              {batchOption}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <input
+                                          type="text"
+                                          value={adminEditRollNo}
+                                          onChange={(e) => setAdminEditRollNo(e.target.value)}
+                                          placeholder="Roll No"
+                                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                        />
+                                        <div className="sm:col-span-12 flex justify-end gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingStudentId(null)}
+                                            className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                          >
+                                            Cancel
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={adminStudentSaving}
+                                            onClick={() => handleSaveAdminStudentEdit(item)}
+                                            className="h-8 px-4 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                            style={{
+                                              background:
+                                                'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                                            }}
+                                          >
+                                            {adminStudentSaving ? 'Saving...' : 'Save Changes'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </section>
+              </>
+            ) : activeTab === 'dashboard' && !isAdmin && !isApprovedStudent ? (
+              <>
+                <section
+                  aria-label="Account Verification Status"
+                  className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-6 xl:p-8 flex items-center justify-center shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                >
+                  <div className="max-w-lg w-full text-center space-y-5">
+                    {!isProfileCompleted ? (
+                      <>
+                        <h2 className="text-[20px] sm:text-[22px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                          Profile Completion Required
+                        </h2>
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectNav('profile')}
+                            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-bold text-white shadow-[0_8px_20px_rgba(124,58,237,0.35)] hover:brightness-105 cursor-pointer"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }}
+                          >
+                            <span>Complete Profile</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : isRejectedStudent ? (
+                      <>
+                        <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center border bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-600 dark:text-red-400">
+                          <XCircle className="w-7 h-7" />
+                        </div>
+                        <h2 className="text-[19px] sm:text-[21px] font-extrabold text-[#B91C1C] dark:text-red-300 leading-snug">
+                          Profile Approval Rejected
+                        </h2>
+                        <p className="text-[13.5px] font-medium text-[#475569] dark:text-slate-300 leading-relaxed">
+                          Your profile request has been rejected by the Admin. Please contact your Admin for assistance.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="w-7 h-7" />
+                        </div>
+                        <h2 className="text-[20px] sm:text-[22px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                          Profile Completed Successfully
+                        </h2>
+                        <p className="text-[13.5px] font-medium text-[#475569] dark:text-slate-300 leading-relaxed">
+                          Your access will be activated once your profile is approved by Nayan Savla.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </section>
+              </>
+            ) : activeTab === 'dashboard' ? (
+              <>
+                {/* TOP BANNER (Compact) */}
+                <div
+                  className="relative rounded-2xl overflow-hidden shrink-0 px-4 py-1.5 lg:px-5 lg:py-1.5 xl:py-2 flex items-center justify-between gap-3 text-white shadow-sm"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #1E1B4B 0%, #3730A3 48%, #6D28D9 100%)',
+                  }}
+                >
+                  <div className="relative z-10 flex-1 min-w-0 pr-2">
+                    <h1 className="text-[17px] sm:text-[18px] lg:text-[19px] xl:text-[21px] font-extrabold tracking-tight leading-tight text-white">
+                      Hello,{' '}
+                      <span className="text-[#C4B5FD]">{firstName}!</span>{' '}
+                      <span aria-hidden="true">&#x1F44B;</span>
+                    </h1>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <p className="text-[11px] xl:text-[12px] font-medium text-indigo-100 leading-snug">
+                        Welcome back to your study hub.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('subjects')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] xl:text-[11.5px] font-bold text-white shadow-[0_6px_16px_rgba(124,58,237,0.45)] hover:brightness-110 transition-all cursor-pointer whitespace-nowrap"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <span>Explore Subjects</span>
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Right Side of Banner: Graduation Cap on Books + College Building */}
+                  <div className="hidden sm:block relative h-[48px] lg:h-[52px] xl:h-[58px] w-[140px] md:w-[160px] lg:w-[175px] xl:w-[210px] shrink-0 rounded-xl overflow-hidden">
+                    {!bannerImgError ? (
+                      <img
+                        src={BANNER_IMAGE}
+                        alt="Graduation cap on books and college building"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() => setBannerImgError(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-indigo-900/60">
+                        <GraduationCap className="w-8 h-8 text-white/80" />
+                      </div>
+                    )}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#3730A3] to-transparent"
+                    />
+                  </div>
+                </div>
+
+                {/* YOUR SUBJECTS SECTION - 4x2 Grid */}
+                <section
+                  aria-label="Your Subjects"
+                  className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-2.5 sm:p-3 xl:p-3.5 flex flex-col justify-between shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                >
+                  <div className="flex items-center justify-between gap-3 mb-2 shrink-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <BookOpen className="w-4 h-4 xl:w-5 xl:h-5 text-[#7C3AED] shrink-0" />
+                      <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                        Your Subjects
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('subjects')}
+                      className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>View All</span>
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:grid-rows-2 auto-rows-fr items-stretch gap-2 xl:gap-2.5 flex-1 min-h-0">
+                    {filteredSubjects.map((subject) => {
+                      const isYellow = subject.id === 'physical-education';
+                      const isLongName = subject.name.length >= 19;
+                      return (
+                        <button
+                          key={subject.id}
+                          type="button"
+                          onClick={() => handleOpenSubject(subject.id)}
+                          className={`group relative h-full w-full rounded-xl px-2.5 py-2.5 xl:px-3 xl:py-3 flex items-center gap-2 xl:gap-2.5 text-left shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer min-h-[72px] overflow-hidden ${
+                            isYellow ? 'text-[#0F172A]' : 'text-white'
+                          }`}
+                          style={{ background: subject.gradient }}
+                        >
+                          <SubjectCardLogo iconKey={subject.iconKey} size="md" />
+                          <span
+                            className={`font-extrabold leading-tight whitespace-nowrap ${
+                              isLongName
+                                ? 'text-[14px] sm:text-[14.5px] lg:text-[12px] xl:text-[13.5px] 2xl:text-[15.5px] tracking-[-0.02em]'
+                                : 'text-[15px] sm:text-[15.5px] lg:text-[13px] xl:text-[15px] 2xl:text-[17px] tracking-[-0.01em]'
+                            } ${isYellow ? 'text-[#0F172A]' : 'text-white'}`}
+                          >
+                            {subject.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* LATEST ANNOUNCEMENTS */}
+                <section
+                  aria-label="Latest Announcements"
+                  className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-3.5 xl:p-4 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                >
+                  <div className="flex items-center justify-between gap-3 mb-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Megaphone className="w-4 h-4 xl:w-5 xl:h-5 text-[#F97316] shrink-0" />
+                      <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                        Latest Announcements
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('announcements')}
+                      className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>View All</span>
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] relative overflow-hidden">
+                    {!isAdmin && isApprovedStudent && (
+                      <div className="px-3.5 py-2.5 bg-emerald-50/80 dark:bg-emerald-950/35 flex items-center gap-2.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="text-[12.5px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                            Profile Approved!
+                          </span>{' '}
+                          <span className="text-[12px] font-medium text-[#0F172A] dark:text-slate-200">
+                            Your access has been successfully activated
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    {!isAdmin && !isApprovedStudent ? (
+                      <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                        Only approved students can view announcements.
+                      </div>
+                    ) : approvedAnnouncements.length === 0 ? (
+                      <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                        No announcements yet.
+                      </div>
+                    ) : (
+                      approvedAnnouncements.slice(0, 3).map((item) => {
+                        const isUnread =
+                          !isAdmin &&
+                          isApprovedStudent &&
+                          !readAnnouncementIds.includes(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleNavigateFromAnnouncement(item)}
+                            className="w-full text-left flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-white/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              {isUnread && (
+                                <span
+                                  aria-label="Unread"
+                                  className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"
+                                />
+                              )}
+                              <RichTextDisplay
+                                value={item.message}
+                                inline
+                                className="text-[12.5px] xl:text-[13px] font-semibold text-[#0F172A] dark:text-white leading-snug break-words"
+                              />
+                            </span>
+                            <ArrowRight className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              </>
+            ) : activeTab === 'evs_project' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('subjects')}
+                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                    aria-label="Back to My Subjects"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    EVS Project
+                  </h2>
+                </div>
+
+                {/* EVS Tabs: Students see single "EVS Project - Information" tab; Admins manage Instructions & Upload File / PDF */}
+                {isAdmin ? (
+                  <div
+                    role="tablist"
+                    aria-label="EVS Project tabs"
+                    className="grid grid-cols-2 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+                  >
+                    {[
+                      { id: 'instructions' as const, label: 'Instructions' },
+                      { id: 'files' as const, label: 'Upload File / PDF' },
+                    ].map((tab) => {
+                      const isActive = evsTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setEvsTab(tab.id);
+                            setEvsFeedback(null);
+                            setEvsFilesVisibleCount(EVS_PDF_PAGE_SIZE);
+                          }}
+                          className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                            isActive
+                              ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                              : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                          }`}
+                          style={
+                            isActive
+                              ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                              : undefined
+                          }
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    role="tablist"
+                    aria-label="EVS Project tabs"
+                    className="grid grid-cols-1 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={true}
+                      className="px-3 py-2 rounded-lg text-[12.5px] font-bold text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)] text-center"
+                      style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                    >
+                      EVS Project - Information
+                    </button>
+                  </div>
+                )}
+
+                {evsFeedback && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2 text-[12px] font-medium border shrink-0 ${
+                      evsFeedback.type === 'error'
+                        ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {evsFeedback.text}
+                  </div>
+                )}
+
+                {!isAdmin || evsTab === 'instructions' ? (
+                  <div className="space-y-3">
+                    {isAdmin && (
+                      <form
+                        onSubmit={handleSaveEvsInstruction}
+                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                      >
+                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                          {editingEvsId ? 'Edit EVS Instruction' : 'Add EVS Instruction / PDF'}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <input
+                            type="text"
+                            value={evsTitle}
+                            onChange={(e) => setEvsTitle(e.target.value)}
+                            placeholder="Instruction Heading (Optional)"
+                            className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                          />
+                          <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                            <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                            <span className="truncate">
+                              {evsInstructionFile?.name || 'Upload PDF / File (Optional)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                              onChange={async (e) => {
+                                const picked = e.target.files?.[0] || null;
+                                setEvsFeedback(null);
+                                if (
+                                  picked &&
+                                  (picked.type === 'application/pdf' ||
+                                    picked.name.toLowerCase().endsWith('.pdf'))
+                                ) {
+                                  const v = await validatePdfFile(picked);
+                                  if (!v.valid) {
+                                    setEvsFeedback({
+                                      type: 'error',
+                                      text: v.error || 'Invalid PDF file.',
+                                    });
+                                    e.target.value = '';
+                                    return;
+                                  }
+                                }
+                                setEvsInstructionFile(picked);
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+                        <RichTextEditor
+                          value={evsContent}
+                          onChange={setEvsContent}
+                          placeholder="Write detailed EVS project guidelines (Optional)..."
+                          minRows={3}
+                        />
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {evsInstructionFile &&
+                            (evsInstructionFile.type === 'application/pdf' ||
+                              evsInstructionFile.name.toLowerCase().endsWith('.pdf')) && (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
+                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Preview PDF</span>
+                              </button>
+                            )}
+                          {evsInstructionFile && (
+                            <button
+                              type="button"
+                              onClick={() => setEvsInstructionFile(null)}
+                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              Clear File
+                            </button>
+                          )}
+                          {editingEvsId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingEvsId(null);
+                                setEvsTitle('');
+                                setEvsContent('');
+                                setEvsInstructionFile(null);
+                              }}
+                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={evsSaving}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{evsSaving ? 'Saving...' : editingEvsId ? 'Update' : 'Publish'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {evsLoading && evsInstructionItems.length === 0 ? (
+                      <div className="space-y-2.5 animate-pulse" aria-label="Loading EVS instructions">
+                        {[0, 1].map((idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                          >
+                            <div className="h-4 w-1/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                            <div className="h-3 w-full rounded bg-slate-200 dark:bg-[#232D61]" />
+                            <div className="h-3 w-4/5 rounded bg-slate-200 dark:bg-[#232D61]" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : evsInstructionItems.length === 0 ? (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        No EVS Project instructions added yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {evsInstructionItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                {item.title}
+                              </div>
+                              {isAdmin && (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingEvsId(item.id);
+                                      setEvsTitle(item.title);
+                                      setEvsContent(item.content);
+                                      setEvsInstructionFile(null);
+                                    }}
+                                    className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                    aria-label="Edit instruction"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingEvsId === item.id}
+                                    onClick={() => handleDeleteEvsItem(item)}
+                                    className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                    aria-label="Delete instruction"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {item.content && (
+                              <RichTextDisplay
+                                value={item.content}
+                                className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
+                              />
+                            )}
+                            {item.file_path && (
+                              <div className="pt-1 flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenHubFile(
+                                      item.file_path as string,
+                                      item.display_title || item.title,
+                                      item.storage_bucket
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>{item.file_name || 'View Attachment'}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {isAdmin && (
+                      <form
+                        onSubmit={handleUploadEvsFile}
+                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                      >
+                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                          Upload EVS Project File / Text
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <input
+                            type="text"
+                            value={evsFileTitle}
+                            onChange={(e) => setEvsFileTitle(e.target.value)}
+                            placeholder="Document Title (Optional)"
+                            className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                          />
+                          <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                            <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                            <span className="truncate">{evsFile?.name || 'Choose File / PDF (Optional)'}</span>
+                            <input
+                              type="file"
+                              accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                              onChange={async (e) => {
+                                const picked = e.target.files?.[0] || null;
+                                setEvsFeedback(null);
+                                if (
+                                  picked &&
+                                  (picked.type === 'application/pdf' ||
+                                    picked.name.toLowerCase().endsWith('.pdf'))
+                                ) {
+                                  const v = await validatePdfFile(picked);
+                                  if (!v.valid) {
+                                    setEvsFeedback({
+                                      type: 'error',
+                                      text: v.error || 'Invalid PDF file.',
+                                    });
+                                    e.target.value = '';
+                                    return;
+                                  }
+                                }
+                                setEvsFile(picked);
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+                        <RichTextEditor
+                          value={evsFileNotes}
+                          onChange={setEvsFileNotes}
+                          placeholder="Optional text / instructions..."
+                          minRows={2}
+                        />
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {evsFile &&
+                            (evsFile.type === 'application/pdf' ||
+                              evsFile.name.toLowerCase().endsWith('.pdf')) && (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewLocalHubFile(evsFile)}
+                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Preview PDF</span>
+                              </button>
+                            )}
+                          {evsFile && (
+                            <button
+                              type="button"
+                              onClick={() => setEvsFile(null)}
+                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              Clear File
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={evsSaving}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{evsSaving ? 'Saving...' : 'Publish'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {evsLoading && evsFileItems.length === 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse" aria-label="Loading EVS files">
+                        {[0, 1, 2].map((idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-2xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-3"
+                          >
+                            <div className="h-[220px] rounded-xl bg-white dark:bg-[#10173D]" />
+                            <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                            <div className="h-8 w-full rounded-xl bg-slate-200 dark:bg-[#232D61]" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : evsFileItems.length === 0 ? (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        No EVS Project files uploaded yet.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {evsFileItems.slice(0, evsFilesVisibleCount).map((item) => (
+                            <MemoEvsPdfCard
+                              key={item.id}
+                              item={item}
+                              isAdmin={isAdmin}
+                              deleting={deletingEvsId === item.id}
+                              onOpenHubFile={handleOpenHubFile}
+                              onEdit={handleOpenEditEvsFile}
+                              onDelete={handleDeleteEvsItem}
+                            />
+                          ))}
+                        </div>
+                        {evsFileItems.length > evsFilesVisibleCount && (
+                          <div className="flex justify-center pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
+                              }
+                              className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                            >
+                              Load More PDFs ({evsFileItems.length - evsFilesVisibleCount} remaining)
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </section>
+            ) : activeTab === 'examination' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('dashboard')}
+                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                    aria-label="Back to Dashboard"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    {resolveSidebarTabLabel(menuConfig, 'examination')}
+                  </h2>
+                </div>
+
+                {/* 2 Tabs: 2nd Unit Test Time Table | Annual Exam Time Table */}
+                <div
+                  role="tablist"
+                  aria-label="Examination tabs"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+                >
+                  {[
+                    { id: 'unit_test_2' as const, label: '2nd Unit Test Time Table' },
+                    { id: 'annual_exam' as const, label: 'Annual Exam Time Table' },
+                  ].map((tab) => {
+                    const isActive = examTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => {
+                          setExamTab(tab.id);
+                          setEditingExamId(null);
+                          setExamTitle('');
+                          setExamNotes('');
+                          setExamFile(null);
+                          setExamFeedback(null);
+                        }}
+                        className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                          isActive
+                            ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                            : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                        }`}
+                        style={
+                          isActive
+                            ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                            : undefined
+                        }
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {examFeedback && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2 text-[12px] font-medium border shrink-0 ${
+                      examFeedback.type === 'error'
+                        ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {examFeedback.text}
+                  </div>
+                )}
+
+                {isAdmin && (
+                  <form
+                    onSubmit={handleSaveExamTimetable}
+                    className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5 shrink-0"
+                  >
+                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                      {editingExamId
+                        ? 'Edit Time Table Details'
+                        : examTab === 'unit_test_2'
+                        ? 'Publish 2nd Unit Test Time Table (Text &/or PDF)'
+                        : 'Publish Annual Exam Time Table (Text &/or PDF)'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <input
+                        type="text"
+                        value={examTitle}
+                        onChange={(e) => setExamTitle(e.target.value)}
+                        placeholder="Title (Optional, e.g. FYJC Commerce Time Table)"
+                        className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                      />
+                      <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                        <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                        <span className="truncate">
+                          {examFile?.name ||
+                            (editingExamId ? 'Replace / Add PDF (Optional)' : 'Choose PDF (Optional)')}
+                        </span>
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          onChange={async (e) => {
+                            const picked = e.target.files?.[0] || null;
+                            setExamFeedback(null);
+                            if (picked) {
+                              const v = await validatePdfFile(picked);
+                              if (!v.valid) {
+                                setExamFeedback({
+                                  type: 'error',
+                                  text: v.error || 'Invalid PDF file.',
+                                });
+                                e.target.value = '';
+                                return;
+                              }
+                            }
+                            setExamFile(picked);
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    <RichTextEditor
+                      value={examNotes}
+                      onChange={setExamNotes}
+                      placeholder="Write Time Table schedule, reporting instructions, or notes (Optional)..."
+                      minRows={3}
+                    />
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {examFile && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewLocalHubFile(examFile)}
+                            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Preview PDF</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExamFile(null)}
+                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          >
+                            Clear PDF
+                          </button>
+                        </>
+                      )}
+                      {editingExamId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingExamId(null);
+                            setExamTitle('');
+                            setExamNotes('');
+                            setExamFile(null);
+                          }}
+                          className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={examSaving}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                        style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {examSaving ? 'Saving...' : editingExamId ? 'Update' : 'Publish'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {(() => {
+                  const tabTimetables = examTimetables.filter((i) => i.exam_type === examTab);
+                  const pdfTimetables = tabTimetables.filter((i) => Boolean(i.file_path));
+                  const textTimetables = tabTimetables.filter(
+                    (i) => !i.file_path || Boolean(stripRichText(i.notes))
+                  );
+
+                  if (examLoading && tabTimetables.length === 0) {
+                    return (
+                      <div className="space-y-2.5 animate-pulse" aria-label="Loading time tables">
+                        {[0, 1].map((idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-3 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="flex items-center gap-3 flex-1">
+                              <div className="w-9 h-9 rounded-xl bg-white dark:bg-[#10173D]" />
+                              <div className="space-y-1.5 flex-1">
+                                <div className="h-3.5 w-1/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                                <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-[#232D61]" />
+                              </div>
+                            </div>
+                            <div className="h-8 w-20 rounded-lg bg-slate-200 dark:bg-[#232D61]" />
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }
+
+                  if (tabTimetables.length === 0) {
+                    return (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        {examTab === 'unit_test_2'
+                          ? '2nd Unit Test Time Table will appear here once published.'
+                          : 'Annual Exam Time Table will appear here once published.'}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-4">
+                      {pdfTimetables.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {pdfTimetables.map((item) => (
+                            <MemoExamTimetablePdfCard
+                              key={item.id}
+                              item={item}
+                              isAdmin={isAdmin}
+                              deleting={deletingExamId === item.id}
+                              onOpenHubFile={handleOpenHubFile}
+                              onEdit={handleStartEditExamTimetable}
+                              onDelete={handleDeleteExamTimetable}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {textTimetables.length > 0 && (
+                        <div className="space-y-2.5">
+                          {textTimetables.map((item) => (
+                            <div
+                              key={`${item.id}-text`}
+                              className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                  {item.display_title || stripPdfExtension(item.title)}
+                                </div>
+                                {isAdmin && !item.file_path && (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStartEditExamTimetable(item)}
+                                      className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                      aria-label="Edit time table"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingExamId === item.id}
+                                      onClick={() => handleDeleteExamTimetable(item)}
+                                      className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                      aria-label="Delete time table"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              {item.notes && (
+                                <RichTextDisplay
+                                  value={item.notes}
+                                  className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+            ) : activeTab === 'my_result' ? (
+              isAdmin ? (
+                <Suspense fallback={<DashboardSubViewFallback />}>
+                  <SuperAdminView
+                    embeddedInDashboard
+                    authenticatedAdmin={admin}
+                    onBack={() => handleSelectNav('dashboard')}
+                  />
+                </Suspense>
+              ) : (
+                <Suspense fallback={<DashboardSubViewFallback />}>
+                  <StudentResultView
+                    embeddedInDashboard
+                    profileOverride={
+                      student ? buildStudentProfilePayload(student) : undefined
+                    }
+                    onBack={() => handleSelectNav('dashboard')}
+                  />
+                </Suspense>
+              )
+            ) : activeTab === 'subjects' ? (
+              activeSubject ? (
+                <Suspense fallback={<DashboardSubViewFallback />}>
+                  <SubjectDetailView
+                    subject={activeSubject}
+                    isAdmin={isAdmin}
+                    isSuperAdmin={isSuperAdmin}
+                    adminIdentifier={isAdmin ? admin?.email || String(admin?.id || '') : undefined}
+                    onBack={() => setSelectedSubjectId(null)}
+                    onGoToDashboard={() => handleSelectNav('dashboard')}
+                    onStartBoardExam={handleStartBoardExam}
+                    onOpenExamAdmin={isAdmin ? handleOpenExamAdmin : undefined}
+                    onActivity={() => {
+                      if (student && onStudentChange) {
+                        void syncStudentActivity(student, {
+                          completedChapters,
+                          totalChapters,
+                        }).then(onStudentChange);
+                      }
+                    }}
+                  />
+                </Suspense>
+              ) : (
+                <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('dashboard')}
+                        className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white hover:opacity-80 cursor-pointer"
+                        aria-label="Back"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                        Your Subjects
+                      </h2>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    {filteredSubjects.map((subject) => {
+                      const isYellow = subject.id === 'physical-education';
+                      return (
+                        <button
+                          key={subject.id}
+                          type="button"
+                          onClick={() => handleOpenSubject(subject.id)}
+                          className={`group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden ${
+                            isYellow ? 'text-[#0F172A]' : 'text-white'
+                          }`}
+                          style={{ background: subject.gradient }}
+                        >
+                          <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
+                          <span
+                            className={`text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight ${
+                              isYellow ? 'text-[#0F172A]' : 'text-white'
+                            }`}
+                          >
+                            {subject.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('evs_project')}
+                      className="group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden text-white"
+                      style={{
+                        background:
+                          'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                      }}
+                    >
+                      <SubjectLogo iconKey="evs" size="sm" />
+                      <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
+                        EVS Project
+                      </span>
+                    </button>
+                  </div>
+                </section>
+              )
+            ) : isCustomMenuId(activeTab) ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <CustomTabContentView
+                  tabId={activeTab}
+                  tabTitle={resolveSidebarTabLabel(menuConfig, activeTab as SidebarMenuTabId)}
+                  isAdmin={isAdmin}
+                  onBack={() => handleSelectNav('dashboard')}
+                  onOpenPdf={(filePath, title, bucket) =>
+                    handleOpenHubFile(filePath, title, bucket)
+                  }
+                />
+              </Suspense>
+            ) : activeTab === 'announcements' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('dashboard')}
+                      className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                      aria-label="Back to Dashboard"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                      {isAdmin ? 'Announcements & Saved Drafts' : 'Announcements'}
+                    </h2>
+                    {!isAdmin && unreadApprovedAnnouncements.length > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EF4444] text-white tabular-nums">
+                        {unreadApprovedAnnouncements.length} New
+                      </span>
+                    )}
+                  </div>
+
+                  {isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowDraftsSection((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      <span>Saved Drafts ({contentDrafts.length})</span>
+                    </button>
+                  ) : (
+                    isApprovedStudent &&
+                    unreadApprovedAnnouncements.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllAnnouncementsAsRead}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#7C3AED]/50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Mark all as read</span>
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {isAdmin ? (
+                  <>
+                    {announcementFeedback && (
+                      <div
+                        className={`rounded-xl px-3.5 py-2 text-[12.5px] font-medium border ${
+                          announcementFeedback.type === 'error'
+                            ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                            : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {announcementFeedback.text}
+                      </div>
+                    )}
+
+                    {/* Admin Announcement Composer Box */}
+                    <form
+                      onSubmit={handlePublishDirectAnnouncement}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                    >
+                      <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white flex items-center gap-2">
+                        <Megaphone className="w-4 h-4 text-[#7C3AED]" />
+                        <span>Write Announcement</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={newAnnouncementTitle}
+                        onChange={(e) => setNewAnnouncementTitle(e.target.value)}
+                        placeholder="Title (Optional)"
+                        className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                      />
+                      <RichTextEditor
+                        value={newAnnouncementText}
+                        onChange={setNewAnnouncementText}
+                        placeholder="Write announcement message for students (shows immediately in Student Dashboard popup)..."
+                        minRows={3}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-slate-200 hover:border-[#7C3AED]/50 cursor-pointer max-w-[260px]">
+                            <Paperclip className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                            <span className="truncate">
+                              {newAnnouncementFile?.name || 'Add Attachment (Optional)'}
+                            </span>
+                            <input
+                              type="file"
+                              onChange={(e) =>
+                                setNewAnnouncementFile(e.target.files?.[0] || null)
+                              }
+                              className="sr-only"
+                            />
+                          </label>
+                          {newAnnouncementFile && (
+                            <button
+                              type="button"
+                              onClick={() => setNewAnnouncementFile(null)}
+                              aria-label="Remove attachment"
+                              className="p-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] hover:text-[#EF4444] cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={publishingAnnouncement}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{publishingAnnouncement ? 'Publishing...' : 'PUBLISH'}</span>
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Saved Drafts (Admins Only) */}
+                    {showDraftsSection && (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Bookmark className="w-4 h-4 text-[#7C3AED]" />
+                            <h3 className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                              Saved Drafts ({contentDrafts.length})
+                            </h3>
+                          </div>
+                          <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-300">
+                            Visible to Admins only until published
+                          </span>
+                        </div>
+
+                        {draftFeedback && (
+                          <div
+                            className={`rounded-xl px-3 py-2 text-[12px] font-medium border ${
+                              draftFeedback.type === 'error'
+                                ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                                : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {draftFeedback.text}
+                          </div>
+                        )}
+
+                        {draftsLoading ? (
+                          <p className="text-[12.5px] text-[#64748B] dark:text-slate-300">
+                            Loading saved drafts...
+                          </p>
+                        ) : contentDrafts.length === 0 ? (
+                          <p className="text-[12.5px] text-[#64748B] dark:text-slate-300">
+                            No saved drafts yet. When you choose &ldquo;Save As Draft&rdquo; in any upload dialog, it will appear here.
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {contentDrafts.map((draft) => {
+                              const isBusy = draftActionId === draft.id;
+                              const isEditingThis = editingDraftId === draft.id;
+                              const meta = draft.metadata || {};
+                              const fileName =
+                                typeof meta.file_name === 'string' ? meta.file_name : '';
+
+                              return (
+                                <div
+                                  key={draft.id}
+                                  className="rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] p-3 space-y-2"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD]">
+                                        {draft.section_label}
+                                      </span>
+                                      {draft.subject_name && (
+                                        <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200">
+                                          {draft.subject_name}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[11px] font-bold text-[#B45309] dark:text-[#FBBF24]">
+                                      Draft (Hidden from Students)
+                                    </span>
+                                  </div>
+
+                                  {isEditingThis ? (
+                                    <div className="space-y-2">
+                                      <input
+                                        type="text"
+                                        value={draftEditTitle}
+                                        onChange={(e) => setDraftEditTitle(e.target.value)}
+                                        placeholder="Draft title..."
+                                        className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                                      />
+                                      <RichTextEditor
+                                        value={draftEditContent}
+                                        onChange={setDraftEditContent}
+                                        placeholder="Draft content or notes..."
+                                        minRows={2}
+                                      />
+                                      <RichTextEditor
+                                        value={draftEditAnnouncement}
+                                        onChange={setDraftEditAnnouncement}
+                                        placeholder="Planned announcement message for students..."
+                                        minRows={2}
+                                      />
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleSaveDraftEdit(draft.id)}
+                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                          style={{
+                                            background:
+                                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                          }}
+                                        >
+                                          Save Draft
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => setEditingDraftId(null)}
+                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white">
+                                        {draft.title}
+                                      </div>
+                                      {draft.content && (
+                                        <RichTextDisplay
+                                          value={draft.content}
+                                          className="text-[12.5px] text-[#475569] dark:text-slate-300"
+                                        />
+                                      )}
+                                      {fileName && (
+                                        <div className="flex items-center gap-1.5 text-[11.5px] text-[#64748B] dark:text-slate-300">
+                                          <FileText className="w-3.5 h-3.5 text-[#7C3AED]" />
+                                          <span className="truncate">{fileName}</span>
+                                        </div>
+                                      )}
+                                      {draft.announcement_message && (
+                                        <div className="text-[11.5px] text-[#64748B] dark:text-slate-300 flex flex-wrap items-baseline gap-1">
+                                          <span>Planned announcement:</span>
+                                          <RichTextDisplay value={draft.announcement_message} />
+                                        </div>
+                                      )}
+                                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleStartPublishDraft(draft)}
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                          style={{
+                                            background:
+                                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                          }}
+                                        >
+                                          <Send className="w-3 h-3" />
+                                          <span>Publish Now</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => {
+                                            setEditingDraftId(draft.id);
+                                            setDraftEditTitle(draft.title);
+                                            setDraftEditContent(draft.content);
+                                            setDraftEditAnnouncement(draft.announcement_message);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                          <span>Edit</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleDiscardDraft(draft)}
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Discard</span>
+                                        </button>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {announcementsLoading ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        Loading announcements...
+                      </p>
+                    ) : pendingAnnouncements.length === 0 ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        No pending announcements.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {pendingAnnouncements.map((item) => {
+                          const isBusy = announcementActionId === item.id;
+                          return (
+                            <div
+                              key={item.id}
+                              className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD]">
+                                  {item.section_name}
+                                </span>
+                                <span className="text-[11px] font-semibold text-[#B45309] dark:text-[#FBBF24]">
+                                  Pending
+                                </span>
+                              </div>
+                              <RichTextEditor
+                                value={pendingDrafts[item.id] ?? item.message}
+                                onChange={(val) =>
+                                  setPendingDrafts((prev) => ({
+                                    ...prev,
+                                    [item.id]: val,
+                                  }))
+                                }
+                                placeholder="Type announcement line to show students..."
+                                minRows={2}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleApproveAnnouncement(item)}
+                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                  style={{
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }}
+                                >
+                                  PUBLISH
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRejectAnnouncement(item.id)}
+                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-60"
+                                >
+                                  REJECT
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleDeleteAnnouncement(item)}
+                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-60"
+                                >
+                                  DELETE
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {managedAnnouncements.length > 0 && (
+                      <div className="pt-2 space-y-2.5">
+                        <h3 className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                          Announcements List
+                        </h3>
+                        <div className="space-y-2.5">
+                          {managedAnnouncements.map((item) => {
+                            const isBusy = announcementActionId === item.id;
+                            const isEditingThis = editingAnnouncementId === item.id;
+                            const isRevoked = item.status === 'rejected';
+                            return (
+                              <div
+                                key={item.id}
+                                className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD]">
+                                      {item.section_name || 'Announcement'}
+                                    </span>
+                                    {item.subject_name && (
+                                      <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-slate-200">
+                                        {item.subject_name}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`text-[11px] font-bold ${
+                                      isRevoked
+                                        ? 'text-[#EF4444]'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    {isRevoked ? 'Unpublished (Hidden)' : 'Published'}
+                                  </span>
+                                </div>
+
+                                {isEditingThis ? (
+                                  <div className="space-y-2">
+                                    <RichTextEditor
+                                      value={editAnnouncementText}
+                                      onChange={setEditAnnouncementText}
+                                      placeholder="Edit announcement message..."
+                                      minRows={2}
+                                    />
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-slate-200 cursor-pointer max-w-[240px]">
+                                        <Paperclip className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                                        <span className="truncate">
+                                          {editAnnouncementFile?.name ||
+                                            (item.attachment_path && !removeEditAnnouncementFile
+                                              ? `Replace: ${item.attachment_name || 'Attachment'}`
+                                              : 'Add Attachment (Optional)')}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          onChange={(e) => {
+                                            setEditAnnouncementFile(e.target.files?.[0] || null);
+                                            setRemoveEditAnnouncementFile(false);
+                                          }}
+                                          className="sr-only"
+                                        />
+                                      </label>
+                                      {item.attachment_path && !removeEditAnnouncementFile && !editAnnouncementFile && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setRemoveEditAnnouncementFile(true)}
+                                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer"
+                                        >
+                                          Remove Attachment
+                                        </button>
+                                      )}
+                                      {editAnnouncementFile && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditAnnouncementFile(null)}
+                                          className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] cursor-pointer"
+                                        >
+                                          Clear File
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          handleSaveEditedAnnouncement(item)
+                                        }
+                                        className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                        style={{
+                                          background:
+                                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                        }}
+                                      >
+                                        SAVE
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setEditingAnnouncementId(null);
+                                          setEditAnnouncementText('');
+                                          setEditAnnouncementFile(null);
+                                          setRemoveEditAnnouncementFile(false);
+                                        }}
+                                        className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                      >
+                                        CANCEL
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    {item.title && item.title !== item.message && (
+                                      <div className="text-[12px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                        {item.title}
+                                      </div>
+                                    )}
+                                    <RichTextDisplay
+                                      value={item.message}
+                                      className="text-[13.5px] font-semibold text-[#0F172A] dark:text-white"
+                                    />
+                                    {item.attachment_path && (
+                                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#475569] dark:text-slate-300">
+                                          <Paperclip className="w-3.5 h-3.5 text-[#7C3AED]" />
+                                          <span className="truncate max-w-[240px]">
+                                            {item.attachment_name || 'Attachment'}
+                                          </span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleOpenHubFile(
+                                              item.attachment_path!,
+                                              item.attachment_name || 'Attachment',
+                                              item.attachment_bucket
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                                        >
+                                          <Eye className="w-3 h-3 text-[#7C3AED]" />
+                                          <span>View</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            downloadHubFile(
+                                              item.attachment_path!,
+                                              item.attachment_name || 'Attachment',
+                                              item.attachment_bucket
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Download</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+
+                                {!isEditingThis && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        isRevoked
+                                          ? handleApproveAgainAnnouncement(item)
+                                          : handleRevokeAnnouncement(item.id)
+                                      }
+                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-45"
+                                      style={{
+                                        background: isRevoked
+                                          ? 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)'
+                                          : 'linear-gradient(90deg, #059669 0%, #10B981 100%)',
+                                      }}
+                                    >
+                                      {isRevoked ? 'PUBLISH' : 'PUBLISHED (HIDE)'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setEditingAnnouncementId(item.id);
+                                        setEditAnnouncementText(item.message);
+                                        setEditAnnouncementFile(null);
+                                        setRemoveEditAnnouncementFile(false);
+                                      }}
+                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-60"
+                                    >
+                                      EDIT
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDeleteAnnouncement(item)}
+                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-45"
+                                    >
+                                      DELETE
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : !isApprovedStudent ? (
+                  <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                    Only approved students can view announcements.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 px-4 py-3 flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                          Profile Approved!
+                        </div>
+                        <div className="text-[12.5px] font-medium text-[#0F172A] dark:text-slate-200">
+                          Your access has been successfully activated
+                        </div>
+                      </div>
+                    </div>
+
+                    {announcementsLoading ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        Loading announcements...
+                      </p>
+                    ) : approvedAnnouncements.length === 0 ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        No announcements yet.
+                      </p>
+                    ) : (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] overflow-hidden">
+                        {approvedAnnouncements.map((item) => {
+                      const isUnread = !readAnnouncementIds.includes(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`w-full px-4 py-3 space-y-2 transition-colors ${
+                            isUnread ? 'bg-[#7C3AED]/[0.05] dark:bg-[#7C3AED]/[0.12]' : ''
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleNavigateFromAnnouncement(item)}
+                            className="w-full text-left flex items-center justify-between gap-3 hover:opacity-90 cursor-pointer"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isUnread && (
+                                  <span
+                                    aria-label="Unread announcement"
+                                    className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"
+                                  />
+                                )}
+                                {item.section_name && (
+                                  <span className="inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD]">
+                                    {item.section_name}
+                                  </span>
+                                )}
+                                {item.subject_name && (
+                                  <span className="inline-block px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-slate-200">
+                                    {item.subject_name}
+                                  </span>
+                                )}
+                              </div>
+                              <RichTextDisplay
+                                value={item.message}
+                                className="text-[13.5px] font-semibold text-[#0F172A] dark:text-white break-words"
+                              />
+                              {item.title && item.title !== item.message && (
+                                <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
+                                  {item.title}
+                                </div>
+                              )}
+                            </div>
+                            <ArrowRight className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                          </button>
+
+                          {item.attachment_path && (
+                            <div className="flex flex-wrap items-center gap-2 pl-0.5">
+                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#475569] dark:text-slate-300">
+                                <Paperclip className="w-3.5 h-3.5 text-[#7C3AED]" />
+                                <span className="truncate max-w-[240px]">
+                                  {item.attachment_name || 'Attachment'}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenHubFile(
+                                    item.attachment_path!,
+                                    item.attachment_name || 'Attachment',
+                                    item.attachment_bucket
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3 text-[#7C3AED]" />
+                                <span>View Attachment</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadHubFile(
+                                    item.attachment_path!,
+                                    item.attachment_name || 'Attachment',
+                                    item.attachment_bucket
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Download</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            ) : activeTab === 'svv' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('dashboard')}
+                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                    aria-label="Back to Dashboard"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    Somaiya SVV Login
+                  </h2>
+                </div>
+                <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-[#7C3AED]/15 text-[#7C3AED] flex items-center justify-center shrink-0">
+                      <GraduationCap className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="text-[15px] font-bold text-[#0F172A] dark:text-white">
+                        Student SVV Login
+                      </div>
+                      <div className="text-[12.5px] text-[#64748B] dark:text-slate-300">
+                        Open Official Portal
+                      </div>
+                    </div>
+                  </div>
+                  <a
+                    href="https://myaccount.somaiya.edu/#/login"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-bold text-white shrink-0"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <span>Open Official Portal</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                </div>
+              </section>
+            ) : activeTab === 'queries' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-hidden">
+                <div className="flex items-center justify-between gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('dashboard')}
+                      className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer border border-[#E2E8F0]/70 dark:border-[#253066]"
+                      aria-label="Back to Dashboard"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                      {isAdmin ? 'Ask Nayan — Student Chats' : 'Ask Nayan'}
+                    </h2>
+                  </div>
+                </div>
+
+                {queryFeedback && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2 text-[12px] font-medium border shrink-0 ${
+                      queryFeedback.type === 'error'
+                        ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {queryFeedback.text}
+                  </div>
+                )}
+
+                {isAdmin && !isSuperAdmin ? (
+                  <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                    Student queries are visible only to Super Admin (Nayan).
+                  </div>
+                ) : isSuperAdmin ? (
+                  (() => {
+                    const groupedByStudent = new Map<string, StudentQueryRecord[]>();
+                    for (const q of privateQueries) {
+                      const arr = groupedByStudent.get(q.student_id) || [];
+                      arr.push(q);
+                      groupedByStudent.set(q.student_id, arr);
+                    }
+
+                    const normalizedSearch = querySearch.trim().toLowerCase();
+                    const allThreadStudentIds = Array.from(groupedByStudent.keys()).sort((a, b) => {
+                      const listA = groupedByStudent.get(a) || [];
+                      const listB = groupedByStudent.get(b) || [];
+                      const latestA = Math.max(
+                        ...listA.map((item) => new Date(item.replied_at || item.created_at).getTime())
+                      );
+                      const latestB = Math.max(
+                        ...listB.map((item) => new Date(item.replied_at || item.created_at).getTime())
+                      );
+                      return latestB - latestA;
+                    });
+
+                    const filteredStudentIds = normalizedSearch
+                      ? allThreadStudentIds.filter((sid) => {
+                          const sProfile = studentNameMap.get(sid);
+                          const list = groupedByStudent.get(sid) || [];
+                          const hay = [
+                            sProfile?.full_name || 'Student',
+                            sProfile?.email || '',
+                            sProfile?.division || '',
+                            sProfile?.roll_no || '',
+                            ...list.map((m) => `${m.subject} ${m.message} ${m.admin_reply}`),
+                          ]
+                            .join(' ')
+                            .toLowerCase();
+                          return hay.includes(normalizedSearch);
+                        })
+                      : allThreadStudentIds;
+
+                    const activeThreadStudentId =
+                      selectedQueryStudentId && groupedByStudent.has(selectedQueryStudentId)
+                        ? selectedQueryStudentId
+                        : filteredStudentIds[0] || allThreadStudentIds[0] || null;
+
+                    const activeThreadRaw = activeThreadStudentId
+                      ? groupedByStudent.get(activeThreadStudentId) || []
+                      : [];
+                    const activeThread = [...activeThreadRaw].sort(
+                      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                    );
+                    const activeStudentProfile = activeThreadStudentId
+                      ? studentNameMap.get(activeThreadStudentId)
+                      : undefined;
+
+                    const defaultTargetQuery =
+                      [...activeThread].reverse().find((item) => !item.admin_reply.trim()) ||
+                      activeThread[activeThread.length - 1] ||
+                      null;
+                    const resolvedTargetQuery =
+                      (activeReplyQueryId &&
+                        activeThread.find((item) => item.id === activeReplyQueryId)) ||
+                      defaultTargetQuery;
+
+                    if (queriesLoading) {
+                      return (
+                        <div className="py-10 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                          Loading student chats...
+                        </div>
+                      );
+                    }
+
+                    if (allThreadStudentIds.length === 0) {
+                      return (
+                        <div className="rounded-2xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-10 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300 shadow-[0_10px_25px_-12px_rgba(15,23,42,0.18)]">
+                          No student messages received yet.
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 flex-1 min-h-0">
+                        {/* Left Side: Students & Latest Messages */}
+                        <div className="md:col-span-5 lg:col-span-4 flex flex-col min-h-[240px] md:min-h-0 rounded-2xl bg-gradient-to-b from-[#F8FAFC] to-[#EEF2F7] dark:from-[#161F4D] dark:to-[#0F173B] border border-[#E2E8F0] dark:border-[#2B3775] shadow-[0_14px_30px_-14px_rgba(15,23,42,0.25),inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[0_16px_32px_-14px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden">
+                          <div className="p-3 border-b border-[#E2E8F0] dark:border-[#27336D] space-y-2 shrink-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12.5px] font-bold text-[#0F172A] dark:text-white">
+                                Students ({allThreadStudentIds.length})
+                              </span>
+                              {unrepliedQueriesCount > 0 && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#EF4444] text-white text-[10px] font-bold shadow-sm">
+                                  {unrepliedQueriesCount} Pending
+                                </span>
+                              )}
+                            </div>
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={querySearch}
+                                onChange={(e) => setQuerySearch(e.target.value)}
+                                placeholder="Search student or message..."
+                                className="w-full h-8.5 pl-8 pr-3 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white shadow-inner"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+                            {filteredStudentIds.length === 0 ? (
+                              <div className="py-6 text-center text-[12px] text-[#64748B] dark:text-slate-300">
+                                No matching student chats.
+                              </div>
+                            ) : (
+                              filteredStudentIds.map((sid) => {
+                                const list = groupedByStudent.get(sid) || [];
+                                const chronological = [...list].sort(
+                                  (a, b) =>
+                                    new Date(a.created_at).getTime() -
+                                    new Date(b.created_at).getTime()
+                                );
+                                const latestItem = chronological[chronological.length - 1];
+                                const sProfile = studentNameMap.get(sid);
+                                const pendingCount = list.filter(
+                                  (item) => !item.admin_reply.trim()
+                                ).length;
+                                const isSelected = sid === activeThreadStudentId;
+                                const studentInitials = (sProfile?.full_name || 'S')
+                                  .split(/\s+/)
+                                  .slice(0, 2)
+                                  .map((p) => p[0]?.toUpperCase() || '')
+                                  .join('');
+
+                                return (
+                                  <button
+                                    key={sid}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedQueryStudentId(sid);
+                                      setActiveReplyQueryId(null);
+                                    }}
+                                    className={`w-full rounded-xl p-2.5 text-left border transition-all cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-white dark:bg-[#1E2A63] border-[#7C3AED] shadow-[0_10px_22px_-10px_rgba(124,58,237,0.45),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[0_10px_22px_-10px_rgba(124,58,237,0.55),inset_0_1px_0_rgba(255,255,255,0.12)] -translate-y-[1px]'
+                                        : 'bg-white/80 dark:bg-[#11183C]/85 border-[#E2E8F0] dark:border-[#253066] shadow-[0_4px_12px_-6px_rgba(15,23,42,0.15)] hover:border-[#7C3AED]/50'
+                                    }`}
+                                  >
+                                    <div className="flex items-start gap-2.5">
+                                      <div
+                                        className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center text-[11.5px] font-bold text-white shadow-[0_6px_12px_-4px_rgba(124,58,237,0.55)]"
+                                        style={{
+                                          background:
+                                            'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                        }}
+                                      >
+                                        {studentInitials || 'ST'}
+                                      </div>
+                                      <div className="flex-1 min-w-0">
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[13px] font-bold text-[#0F172A] dark:text-white truncate">
+                                            {sProfile?.full_name || 'Student'}
+                                          </span>
+                                          {pendingCount > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded-full bg-[#EF4444] text-white text-[9.5px] font-bold shrink-0">
+                                              {pendingCount} New
+                                            </span>
+                                          )}
+                                        </div>
+                                        {(sProfile?.division || sProfile?.roll_no) && (
+                                          <div className="text-[10.5px] font-medium text-[#7C3AED] dark:text-[#C4B5FD] truncate">
+                                            {[
+                                              sProfile?.division ? `Div ${sProfile.division}` : '',
+                                              sProfile?.roll_no
+                                                ? `Roll ${sProfile.roll_no}`
+                                                : '',
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' • ')}
+                                          </div>
+                                        )}
+                                        <p className="text-[11.5px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
+                                          {latestItem?.message || 'No messages'}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right Side: Selected Student Full Chat & Replies */}
+                        <div className="md:col-span-7 lg:col-span-8 flex flex-col min-h-[380px] md:min-h-0 rounded-2xl bg-gradient-to-b from-[#F8FAFC] via-[#F1F5F9] to-[#EAEFF6] dark:from-[#151E4A] dark:via-[#11183C] dark:to-[#0C1230] border border-[#E2E8F0] dark:border-[#2B3775] shadow-[0_18px_36px_-16px_rgba(15,23,42,0.28),inset_0_1px_0_rgba(255,255,255,0.8)] dark:shadow-[0_18px_36px_-14px_rgba(2,6,23,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden">
+                          {/* Chat Header */}
+                          <div className="px-4 py-3 bg-white/90 dark:bg-[#161F4D]/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-[#27336D] flex items-center justify-between gap-2 shrink-0">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center text-[12px] font-bold text-white shadow-[0_6px_14px_-4px_rgba(124,58,237,0.55)]"
+                                style={{
+                                  background:
+                                    'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                }}
+                              >
+                                {(activeStudentProfile?.full_name || 'S')
+                                  .split(/\s+/)
+                                  .slice(0, 2)
+                                  .map((p) => p[0]?.toUpperCase() || '')
+                                  .join('') || 'ST'}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white truncate">
+                                  {activeStudentProfile?.full_name || 'Student'}
+                                </div>
+                                <div className="text-[11px] text-[#64748B] dark:text-slate-300 truncate">
+                                  {[
+                                    activeStudentProfile?.division
+                                      ? `Div ${activeStudentProfile.division}`
+                                      : '',
+                                    activeStudentProfile?.roll_no
+                                      ? `Roll ${activeStudentProfile.roll_no}`
+                                      : '',
+                                    activeStudentProfile?.email || '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' • ') || `${activeThread.length} message(s)`}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="px-2.5 py-1 rounded-full bg-[#7C3AED]/12 text-[#7C3AED] dark:text-[#C4B5FD] text-[11px] font-bold shrink-0">
+                              {activeThread.length}{' '}
+                              {activeThread.length === 1 ? 'Message' : 'Messages'}
+                            </span>
+                          </div>
+
+                          {/* Chronological 2-Side Chat Bubbles */}
+                          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
+                            {activeThread.map((q) => {
+                              const hasReply = Boolean(q.admin_reply.trim());
+                              const isTarget = resolvedTargetQuery?.id === q.id;
+                              return (
+                                <div key={q.id} className="space-y-2.5">
+                                  {/* Student Message (Left Side) */}
+                                  <div className="flex justify-start">
+                                    <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-[11px] font-bold text-[#0F172A] dark:text-white">
+                                            {activeStudentProfile?.full_name || 'Student'}
+                                          </span>
+                                          {q.subject && q.subject !== 'General' && (
+                                            <span className="px-2 py-0.5 rounded-full bg-[#7C3AED]/12 text-[#7C3AED] dark:text-[#C4B5FD] text-[10px] font-bold">
+                                              {q.subject}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
+                                        {q.message}
+                                      </p>
+                                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setActiveReplyQueryId(q.id);
+                                            if (hasReply && !adminReplyInputs[q.id]) {
+                                              setAdminReplyInputs((prev) => ({
+                                                ...prev,
+                                                [q.id]: q.admin_reply,
+                                              }));
+                                            }
+                                          }}
+                                          className={`text-[10.5px] font-bold cursor-pointer transition-colors ${
+                                            isTarget
+                                              ? 'text-[#7C3AED] dark:text-[#C4B5FD]'
+                                              : 'text-[#64748B] dark:text-slate-300 hover:text-[#7C3AED]'
+                                          }`}
+                                        >
+                                          {hasReply ? 'Edit Reply' : isTarget ? 'Replying Below' : 'Reply'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Nayan's Reply (Right Side) */}
+                                  {hasReply && (
+                                    <div className="flex justify-end">
+                                      <div
+                                        className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1"
+                                        style={{
+                                          background:
+                                            'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                        }}
+                                      >
+                                        <div className="flex items-center justify-between gap-3">
+                                          <span className="text-[11px] font-bold text-white/95">
+                                            Nayan (You)
+                                          </span>
+                                        </div>
+                                        <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
+                                          {q.admin_reply}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Bottom Reply Composer */}
+                          {resolvedTargetQuery && (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSendAdminReply(resolvedTargetQuery.id);
+                              }}
+                              className="p-3 bg-white/95 dark:bg-[#161F4D]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#27336D] space-y-2 shrink-0"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-[#64748B] dark:text-slate-300 truncate">
+                                  {resolvedTargetQuery.admin_reply.trim()
+                                    ? 'Updating reply to: '
+                                    : 'Replying to: '}
+                                  <strong className="text-[#0F172A] dark:text-white">
+                                    "{resolvedTargetQuery.message}"
+                                  </strong>
+                                </span>
+                                {activeReplyQueryId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveReplyQueryId(null)}
+                                    className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] shrink-0 cursor-pointer hover:underline"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={adminReplyInputs[resolvedTargetQuery.id] ?? ''}
+                                  onChange={(e) =>
+                                    setAdminReplyInputs((prev) => ({
+                                      ...prev,
+                                      [resolvedTargetQuery.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={`Reply to ${activeStudentProfile?.full_name || 'student'}...`}
+                                  className="flex-1 h-10 px-3.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white shadow-inner"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={replySubmittingId === resolvedTargetQuery.id}
+                                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform"
+                                  style={{
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }}
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>
+                                    {replySubmittingId === resolvedTargetQuery.id
+                                      ? 'Sending...'
+                                      : 'Send'}
+                                  </span>
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  (() => {
+                    const studentChronological = [...privateQueries].sort(
+                      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                    );
+
+                    return (
+                      <div className="flex-1 min-h-0 flex flex-col rounded-2xl bg-gradient-to-b from-[#F8FAFC] via-[#F1F5F9] to-[#EAEFF6] dark:from-[#151E4A] dark:via-[#11183C] dark:to-[#0C1230] border border-[#E2E8F0] dark:border-[#2B3775] shadow-[0_18px_36px_-16px_rgba(15,23,42,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[0_18px_36px_-14px_rgba(2,6,23,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden">
+                        {/* Chat Top Bar with Nayan */}
+                        <div className="px-4 py-3 bg-white/90 dark:bg-[#161F4D]/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-[#27336D] flex items-center justify-between gap-2 shrink-0">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-[13px] font-bold text-white shadow-[0_6px_14px_-4px_rgba(124,58,237,0.55)]"
+                              style={{
+                                background:
+                                  'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                              }}
+                            >
+                              NS
+                            </div>
+                            <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                              Nayan
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Student WhatsApp-Style Chat Thread */}
+                        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
+                          {queriesLoading ? (
+                            <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                              Loading your messages...
+                            </div>
+                          ) : studentChronological.length === 0 ? (
+                            <div className="rounded-2xl bg-white/80 dark:bg-[#161F4D]/80 border border-[#E2E8F0] dark:border-[#253066] py-10 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300 shadow-[0_8px_20px_-12px_rgba(15,23,42,0.18)]">
+                              No messages yet. Send your first message to Nayan below.
+                            </div>
+                          ) : (
+                            studentChronological.map((q) => {
+                              const status = getStudentQueryStatus(q);
+                              const hasReply = Boolean(q.admin_reply.trim());
+                              return (
+                                <div key={q.id} className="space-y-2.5">
+                                  {/* Student's Own Message (Right Side) */}
+                                  <div className="flex justify-end">
+                                    <div
+                                      className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1"
+                                      style={{
+                                        background:
+                                          'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                      }}
+                                    >
+                                      {q.subject && q.subject !== 'General' && (
+                                        <span className="inline-block px-2 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold">
+                                          {q.subject}
+                                        </span>
+                                      )}
+                                      <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
+                                        {q.message}
+                                      </p>
+                                      <div className="flex items-center justify-end gap-2 text-[10px] text-white/80">
+                                        <span className="font-semibold">{status}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Nayan's Reply (Left Side) */}
+                                  {hasReply && (
+                                    <div className="flex justify-start">
+                                      <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1">
+                                        <div className="flex items-center justify-between gap-3">
+                                          <span className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                            Nayan
+                                          </span>
+                                          {!q.reply_seen_at && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleDismissReplyNotification(q.id)
+                                              }
+                                              className="text-[10.5px] font-bold text-[#7C3AED] hover:underline cursor-pointer"
+                                            >
+                                              Mark Read
+                                            </button>
+                                          )}
+                                        </div>
+                                        <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
+                                          {q.admin_reply}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {/* Student Bottom Composer */}
+                        <form
+                          onSubmit={handleSubmitQuery}
+                          className="p-3 bg-white/95 dark:bg-[#161F4D]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#27336D] shrink-0"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <input
+                              type="text"
+                              value={querySubjectInput}
+                              onChange={(e) => setQuerySubjectInput(e.target.value)}
+                              placeholder="Topic (Optional)"
+                              className="sm:col-span-3 h-10 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white shadow-inner"
+                            />
+                            <div className="sm:col-span-9 flex gap-2">
+                              <input
+                                type="text"
+                                value={queryInput}
+                                onChange={(e) => setQueryInput(e.target.value)}
+                                placeholder="Type your message to Nayan..."
+                                className="flex-1 h-10 px-3.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white shadow-inner"
+                              />
+                              <button
+                                type="submit"
+                                disabled={querySending}
+                                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform"
+                                style={{
+                                  background:
+                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                }}
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>{querySending ? 'Sending...' : 'Send'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      </div>
+                    );
+                  })()
+                )}
+              </section>
+            ) : activeTab === 'holidays' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('dashboard')}
+                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                    aria-label="Back to Dashboard"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    Holiday List
+                  </h2>
+                </div>
+
+                {isAdmin && (
+                  <form
+                    onSubmit={handleSubmitHoliday}
+                    className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                  >
+                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                      {editingHolidayId ? 'Edit Holiday' : 'Add Holiday'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <input
+                        type="text"
+                        value={holidayDateInput}
+                        onChange={(e) => setHolidayDateInput(e.target.value)}
+                        placeholder="Date (e.g. 25.12.2026)"
+                        className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={holidayDayInput}
+                        onChange={(e) => setHolidayDayInput(e.target.value)}
+                        placeholder="Day (e.g. Friday)"
+                        className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={holidayNameInput}
+                        onChange={(e) => setHolidayNameInput(e.target.value)}
+                        placeholder="Holiday Name"
+                        className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={holidaySubmitting}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {holidaySubmitting
+                            ? 'Saving...'
+                            : editingHolidayId
+                            ? 'Update Holiday'
+                            : 'Add Holiday'}
+                        </span>
+                      </button>
+                      {editingHolidayId && (
+                        <button
+                          type="button"
+                          onClick={handleCancelEditHoliday}
+                          className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      {holidayFeedback && (
+                        <span
+                          className={`text-[12px] font-medium ${
+                            holidayFeedback.type === 'error'
+                              ? 'text-red-600 dark:text-red-300'
+                              : 'text-emerald-600 dark:text-emerald-300'
+                          }`}
+                        >
+                          {holidayFeedback.text}
+                        </span>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {!isAdmin && !isApprovedStudent ? (
+                  <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                    Only approved students can view the Holiday List.
+                  </p>
+                ) : (
+                  <>
+                    {holidaysLoading ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        Loading holidays...
+                      </p>
+                    ) : holidays.length === 0 ? (
+                      <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        No holidays added yet.
+                      </p>
+                    ) : (
+                      <div className="rounded-xl border border-[#E2E8F0] dark:border-[#253066] overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-[#F5F7FA] dark:bg-[#161F4D] border-b border-[#E2E8F0] dark:border-[#253066] text-[12px] font-bold text-[#0F172A] dark:text-white">
+                              <th className="px-3.5 py-2.5 whitespace-nowrap">
+                                Date
+                              </th>
+                              <th className="px-3.5 py-2.5 whitespace-nowrap">
+                                Day
+                              </th>
+                              <th className="px-3.5 py-2.5">Holiday Name</th>
+                              {isAdmin && (
+                                <th className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                                  Actions
+                                </th>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253066] text-[13px]">
+                            {holidays.map((item) => {
+                              const isWithdrawn = Boolean(item.is_withdrawn || item.status === 'withdrawn');
+                              return (
+                                <tr
+                                  key={item.id}
+                                  className={`bg-white dark:bg-[#11183C] hover:bg-[#F5F7FA]/70 dark:hover:bg-[#161F4D]/60 transition-colors ${
+                                    isWithdrawn ? 'opacity-65' : ''
+                                  }`}
+                                >
+                                  <td className="px-3.5 py-2.5 font-semibold text-[#0F172A] dark:text-white whitespace-nowrap tabular-nums">
+                                    {item.date}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-[#475569] dark:text-slate-300 whitespace-nowrap">
+                                    {item.day}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 font-bold text-[#0F172A] dark:text-white">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={isWithdrawn ? 'line-through' : ''}>
+                                        {item.holiday_name}
+                                      </span>
+                                      {isAdmin && isWithdrawn && (
+                                        <span className="inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+                                          Withdrawn
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  {isAdmin && (
+                                    <td className="px-3.5 py-2.5 whitespace-nowrap text-right">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleStartEditHoliday(item)
+                                          }
+                                          className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                          aria-label="Edit holiday"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                        {isWithdrawn ? (
+                                          <button
+                                            type="button"
+                                            disabled={restoringHolidayId === item.id}
+                                            onClick={() => handleRestoreHoliday(item.id)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+                                            aria-label="Restore holiday"
+                                          >
+                                            <RotateCcw className="w-3 h-3" />
+                                            <span>
+                                              {restoringHolidayId === item.id ? 'Restoring...' : 'Restore'}
+                                            </span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={deletingHolidayId === item.id}
+                                            onClick={() =>
+                                              setConfirmWithdrawHoliday(item)
+                                            }
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+                                            aria-label="Withdraw holiday"
+                                          >
+                                            <span>Withdraw</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            ) : activeTab === 'rules' ? (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('dashboard')}
+                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                    aria-label="Back to Dashboard"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                    Rules &amp; Regulations
+                  </h2>
+                </div>
+
+                {isAdmin && (
+                  <form
+                    onSubmit={handleSubmitRule}
+                    className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                  >
+                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                      {editingRuleId ? 'Edit Rule' : 'Add New Rule'}
+                    </div>
+                    <input
+                      type="text"
+                      value={ruleTitle}
+                      onChange={(e) => setRuleTitle(e.target.value)}
+                      placeholder="Rule title"
+                      className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                    />
+                    <RichTextEditor
+                      value={ruleContent}
+                      onChange={setRuleContent}
+                      placeholder="Rule content / details"
+                      minRows={2}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={ruleSubmitting}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {ruleSubmitting
+                            ? 'Saving...'
+                            : editingRuleId
+                            ? 'Update Rule'
+                            : 'Add Rule'}
+                        </span>
+                      </button>
+                      {editingRuleId && (
+                        <button
+                          type="button"
+                          onClick={handleCancelEditRule}
+                          className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      {ruleFeedback && (
+                        <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
+                          {ruleFeedback}
+                        </span>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {rulesLoading ? (
+                  <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                    Loading rules...
+                  </p>
+                ) : rulesError || rules.length === 0 ? (
+                  <p className="text-[13px] text-[#64748B] dark:text-slate-300">
+                    No Rules Added Yet
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {rules.map((rule, idx) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white">
+                            {idx + 1}. {rule.title}
+                          </div>
+                          {rule.description && (
+                            <RichTextDisplay
+                              value={rule.description}
+                              className="mt-1 text-[12.5px] text-[#64748B] dark:text-slate-300 leading-relaxed"
+                            />
+                          )}
+                        </div>
+                        {isAdmin && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditRule(rule)}
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                              aria-label="Edit rule"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingRuleId === rule.id}
+                              onClick={() => handleDeleteRule(rule.id)}
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
+                              aria-label="Delete rule"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : activeTab === 'license' ? (
+              isAdmin ? (
+                <Suspense fallback={<DashboardSubViewFallback />}>
+                  <AdminLicensePanel
+                    onBackToDashboard={() => handleSelectNav('dashboard')}
+                    onSyncStudentStatus={() => {
+                      void fetchAllStudents().then((r) => {
+                        if (r.ok) setAllStudents(r.students);
+                      });
+                      void fetchBlockedStudents().then((b) => {
+                        setBlockedStudentsStore(b.store);
+                      });
+                    }}
+                  />
+                </Suspense>
+              ) : (
+                <section className="flex-1 min-h-0 rounded-2xl bg-[#050914] border border-blue-950/60 p-4 xl:p-5 flex flex-col overflow-y-auto">
+                  <div className="text-xs font-medium text-slate-400 shrink-0">
+                    FYJC Study Hub / License
+                  </div>
+                  <div className="flex-1 flex items-center justify-center">
+                    {studentLicenseLoading ? (
+                      <div className="w-7 h-7 rounded-full border-3 border-blue-400 border-t-transparent animate-spin" />
+                    ) : (
+                      <LicenseTab student={studentLicense} />
+                    )}
+                  </div>
+                </section>
+              )
+            ) : (
+              <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-3.5 xl:p-4 flex flex-col justify-between gap-2.5 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('dashboard')}
+                      className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+                      aria-label="Back to Dashboard"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+                      My Profile
+                    </h2>
+                  </div>
+
+                  {student && isProfileSaved && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Profile Saved &amp; Locked</span>
+                    </span>
+                  )}
+                </div>
+
+                {student && (
+                  <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5">
+                    {/* Always-Visible Red / Orange Bold Instruction Box */}
+                    <div
+                      role="note"
+                      aria-label="Important Profile Instruction"
+                      className="rounded-xl bg-red-50 dark:bg-red-950/35 border-2 border-[#EA580C]/70 dark:border-[#F97316]/60 px-3.5 py-2.5 text-[12px] xl:text-[12.5px] font-bold text-[#B91C1C] dark:text-[#FDBA74] leading-snug flex items-start gap-2.5 shrink-0"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-[#FB923C] shrink-0 mt-0.5" />
+                      <p>
+                        IMPORTANT INSTRUCTION: Please Fill All Details Carefully And Correctly. Check Your Name, Surname, Division, Roll Number, And Mobile Number Properly Before Saving. Once You Click Save, You Will NOT Be Able To Change It Again. This Data Will Be Used For Your Result, Attendance, And All Official Records.
+                      </p>
+                    </div>
+
+                    {/* Mandatory 5-Field Profile Form */}
+                    <form
+                      onSubmit={handleSaveProfileDetails}
+                      noValidate
+                      className="flex-1 min-h-0 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 xl:p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {/* 1. Student Name */}
+                        <div onClick={handleLockedProfileAttempt}>
+                          <label
+                            htmlFor="profile-student-name"
+                            className="block text-[12px] font-bold text-[#0F172A] dark:text-slate-200 mb-1"
+                          >
+                            Student Name <span className="text-[#EF4444]">*</span>
+                          </label>
+                          <input
+                            id="profile-student-name"
+                            type="text"
+                            required
+                            value={editFirstName}
+                            onChange={(e) => {
+                              if (isProfileSaved) {
+                                handleLockedProfileAttempt();
+                                return;
+                              }
+                              setEditFirstName(e.target.value);
+                              if (profileError) setProfileError(null);
+                            }}
+                            readOnly={isProfileSaved || profileSaving}
+                            aria-readonly={isProfileSaved}
+                            placeholder="Enter student name"
+                            className={`w-full h-9 px-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#7C3AED] ${
+                              isProfileSaved
+                                ? 'bg-slate-200/80 dark:bg-[#0D1333] border-[#CBD5E1] dark:border-[#232D61] text-[#64748B] dark:text-slate-400 cursor-not-allowed'
+                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                            }`}
+                          />
+                        </div>
+
+                        {/* 2. Student Surname */}
+                        <div onClick={handleLockedProfileAttempt}>
+                          <label
+                            htmlFor="profile-student-surname"
+                            className="block text-[12px] font-bold text-[#0F172A] dark:text-slate-200 mb-1"
+                          >
+                            Student Surname <span className="text-[#EF4444]">*</span>
+                          </label>
+                          <input
+                            id="profile-student-surname"
+                            type="text"
+                            required
+                            value={editSurname}
+                            onChange={(e) => {
+                              if (isProfileSaved) {
+                                handleLockedProfileAttempt();
+                                return;
+                              }
+                              setEditSurname(e.target.value);
+                              if (profileError) setProfileError(null);
+                            }}
+                            readOnly={isProfileSaved || profileSaving}
+                            aria-readonly={isProfileSaved}
+                            placeholder="Enter student surname"
+                            className={`w-full h-9 px-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#7C3AED] ${
+                              isProfileSaved
+                                ? 'bg-slate-200/80 dark:bg-[#0D1333] border-[#CBD5E1] dark:border-[#232D61] text-[#64748B] dark:text-slate-400 cursor-not-allowed'
+                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                            }`}
+                          />
+                        </div>
+
+                        {/* 3. Division */}
+                        <div onClick={handleLockedProfileAttempt}>
+                          <label
+                            htmlFor="profile-division"
+                            className="block text-[12px] font-bold text-[#0F172A] dark:text-slate-200 mb-1"
+                          >
+                            Division <span className="text-[#EF4444]">*</span>
+                          </label>
+                          <select
+                            id="profile-division"
+                            required
+                            value={editDivision}
+                            onChange={(e) => {
+                              if (isProfileSaved) {
+                                handleLockedProfileAttempt();
+                                return;
+                              }
+                              setEditDivision(e.target.value);
+                              if (profileError) setProfileError(null);
+                            }}
+                            disabled={isProfileSaved || profileSaving}
+                            aria-readonly={isProfileSaved}
+                            className={`w-full h-9 px-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#7C3AED] ${
+                              isProfileSaved
+                                ? 'bg-slate-200/80 dark:bg-[#0D1333] border-[#CBD5E1] dark:border-[#232D61] text-[#64748B] dark:text-slate-400 cursor-not-allowed'
+                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                            }`}
+                          >
+                            <option value="">Select Division</option>
+                            {PROFILE_DIVISIONS.map((div) => (
+                              <option key={div} value={div}>
+                                {div}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* 4. Roll Number */}
+                        <div onClick={handleLockedProfileAttempt}>
+                          <label
+                            htmlFor="profile-roll-number"
+                            className="block text-[12px] font-bold text-[#0F172A] dark:text-slate-200 mb-1"
+                          >
+                            Roll Number <span className="text-[#EF4444]">*</span>
+                          </label>
+                          <input
+                            id="profile-roll-number"
+                            type="text"
+                            required
+                            value={editRollNo}
+                            onChange={(e) => {
+                              if (isProfileSaved) {
+                                handleLockedProfileAttempt();
+                                return;
+                              }
+                              setEditRollNo(e.target.value);
+                              if (profileError) setProfileError(null);
+                            }}
+                            readOnly={isProfileSaved || profileSaving}
+                            aria-readonly={isProfileSaved}
+                            placeholder="Enter Roll Number"
+                            className={`w-full h-9 px-3 rounded-lg border text-[13px] tabular-nums transition-colors focus:outline-none focus:ring-2 focus:ring-[#7C3AED] ${
+                              isProfileSaved
+                                ? 'bg-slate-200/80 dark:bg-[#0D1333] border-[#CBD5E1] dark:border-[#232D61] text-[#64748B] dark:text-slate-400 cursor-not-allowed'
+                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                            }`}
+                          />
+                        </div>
+
+                        {/* 5. Mobile Number */}
+                        <div onClick={handleLockedProfileAttempt}>
+                          <label
+                            htmlFor="profile-phone-number"
+                            className="block text-[12px] font-bold text-[#0F172A] dark:text-slate-200 mb-1"
+                          >
+                            Mobile Number <span className="text-[#EF4444]">*</span>
+                          </label>
+                          <input
+                            id="profile-phone-number"
+                            type="tel"
+                            inputMode="numeric"
+                            maxLength={10}
+                            required
+                            value={editPhone}
+                            onChange={(e) => {
+                              if (isProfileSaved) {
+                                handleLockedProfileAttempt();
+                                return;
+                              }
+                              setEditPhone(e.target.value);
+                              if (profileError) setProfileError(null);
+                            }}
+                            readOnly={isProfileSaved || profileSaving}
+                            aria-readonly={isProfileSaved}
+                            placeholder="Enter 10 Digit Mobile Number"
+                            className={`w-full h-9 px-3 rounded-lg border text-[13px] tabular-nums transition-colors focus:outline-none focus:ring-2 focus:ring-[#7C3AED] ${
+                              isProfileSaved
+                                ? 'bg-slate-200/80 dark:bg-[#0D1333] border-[#CBD5E1] dark:border-[#232D61] text-[#64748B] dark:text-slate-400 cursor-not-allowed'
+                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      {profileError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-2 text-[12px] font-bold text-red-700 dark:text-red-300"
+                        >
+                          {profileError}
+                        </div>
+                      )}
+
+                      {/* Save Button & One-Time Save Lock Status */}
+                      <div className="flex flex-col gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#253066]">
+                        {!isProfileSaved ? (
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="submit"
+                              disabled={profileSaving}
+                              className="px-6 py-2 rounded-full text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-[0_6px_16px_rgba(124,58,237,0.3)] hover:brightness-105 transition-all"
+                              style={{
+                                background:
+                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }}
+                            >
+                              {profileSaving ? 'Saving...' : 'Save'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <p className="text-[12.5px] font-bold text-[#0F172A] dark:text-slate-200">
+                              Your Profile Is Already Saved. You Cannot Change It Again. For Any Correction, Please Contact Admin.
+                            </p>
+                            <div onClick={handleLockedProfileAttempt} className="shrink-0">
+                              <button
+                                type="button"
+                                disabled
+                                className="px-5 py-2 rounded-full text-[12.5px] font-bold text-white bg-slate-400 dark:bg-slate-700 opacity-60 cursor-not-allowed"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {isAdmin && admin && (
+                  <div className="flex-1 min-h-0 flex flex-col gap-3">
+                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-2">
+                      <div className="text-[15px] font-bold text-[#0F172A] dark:text-white">
+                        {admin.name}
+                      </div>
+                      <div className="text-[13px] text-[#64748B] dark:text-slate-300">
+                        {admin.email}
+                      </div>
+                      <div className="inline-block px-2.5 py-0.5 rounded-full bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD] text-[11.5px] font-bold">
+                        {isSuperAdmin ? 'Super Admin' : 'Admin'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('rules')}
+                      className="self-start inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Manage Rules &amp; Regulations</span>
+                    </button>
+                  </div>
+                )}
+              </section>
+            )}
+        </div>
+      </div>
+
+      {/* Instant Student Live Announcement Popup */}
+      {liveAnnouncementPopup && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New Announcement"
+            className="popup-3d-glass fixed top-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl p-4 space-y-2.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => handleNavigateFromAnnouncement(liveAnnouncementPopup)}
+                className="flex items-center gap-2.5 text-left cursor-pointer flex-1 min-w-0"
+              >
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md"
+                  style={{ background: 'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  <Megaphone className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-extrabold text-[#0F172A] dark:text-white">
+                    New Announcement
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] truncate">
+                    {liveAnnouncementPopup.section_name || 'Study Hub Update'}
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLiveAnnouncementPopup(null)}
+                aria-label="Dismiss announcement popup"
+                className="p-1 rounded-lg bg-white/70 dark:bg-white/10 text-[#64748B] dark:text-slate-300 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {liveAnnouncementPopup.title &&
+              liveAnnouncementPopup.title !== liveAnnouncementPopup.message && (
+                <div className="text-[12px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                  {liveAnnouncementPopup.title}
+                </div>
+              )}
+            <RichTextDisplay
+              value={liveAnnouncementPopup.message}
+              className="text-[12.5px] font-medium text-[#0F172A] dark:text-slate-100 line-clamp-3"
+            />
+            {liveAnnouncementPopup.attachment_path && (
+              <div className="flex items-center gap-2 text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {liveAnnouncementPopup.attachment_name || 'Attachment included'}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setLiveAnnouncementPopup(null)}
+                className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigateFromAnnouncement(liveAnnouncementPopup)}
+                className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+                style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+              >
+                View
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Private Reply Popup Notification ("Admin Replied to Your Query") */}
+      {unseenReplyQuery && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin Replied to Your Query"
+          className="popup-3d-glass fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl p-4 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div
+                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md"
+                style={{ background: 'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)' }}
+              >
+                <MessageSquare className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-[14px] font-extrabold text-[#0F172A] dark:text-white">
+                  Admin Replied to Your Query
+                </div>
+                <div className="text-[11px] font-medium text-[#64748B] dark:text-slate-300">
+                  From Nayan (Super Admin)
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleDismissReplyNotification(unseenReplyQuery.id)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-lg bg-white/70 dark:bg-white/10 text-[#64748B] dark:text-slate-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-[12.5px] text-[#0F172A] dark:text-slate-100 line-clamp-2">
+            {unseenReplyQuery.admin_reply}
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => handleDismissReplyNotification(unseenReplyQuery.id)}
+              className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenReplyNotification(unseenReplyQuery.id)}
+              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+            >
+              View Reply
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Instant Student Query Popup Notification */}
+      {unseenAdminQuery && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="New Student Query"
+          className="popup-3d-glass fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl p-4 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div
+                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md"
+                style={{ background: 'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)' }}
+              >
+                <MessageSquare className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-[14px] font-extrabold text-[#0F172A] dark:text-white">
+                  New Student Query
+                </div>
+                <div className="text-[11px] font-medium text-[#64748B] dark:text-slate-300">
+                  From {studentNameMap.get(unseenAdminQuery.student_id)?.full_name || 'Student'}
+                  {unseenAdminQuery.subject ? ` • ${unseenAdminQuery.subject}` : ''}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleDismissAdminQueryNotification(unseenAdminQuery.id, false)}
+              aria-label="Dismiss student query notification"
+              className="p-1 rounded-lg bg-white/70 dark:bg-white/10 text-[#64748B] dark:text-slate-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-[12.5px] text-[#0F172A] dark:text-slate-100 line-clamp-2">
+            {unseenAdminQuery.message}
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => handleDismissAdminQueryNotification(unseenAdminQuery.id, false)}
+              className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenAdminQueryNotification(unseenAdminQuery)}
+              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+            >
+              View Query
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Holiday Withdraw Confirmation Popup */}
+      {confirmWithdrawHoliday && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Are You Sure You Want To Withdraw This Holiday?"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-3.5">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-center shrink-0 text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-[14.5px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                  Are You Sure You Want To Withdraw This Holiday?
+                </h3>
+                <p className="text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                  {confirmWithdrawHoliday.holiday_name} ({confirmWithdrawHoliday.date}) will be hidden from students and can be restored anytime.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingHolidayId === confirmWithdrawHoliday.id}
+                onClick={() => setConfirmWithdrawHoliday(null)}
+                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingHolidayId === confirmWithdrawHoliday.id}
+                onClick={async () => {
+                  const target = confirmWithdrawHoliday;
+                  await handleWithdrawHoliday(target.id);
+                  setConfirmWithdrawHoliday(null);
+                }}
+                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-amber-600 hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+              >
+                {deletingHolidayId === confirmWithdrawHoliday.id ? 'Withdrawing...' : 'Withdraw'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Publish Universal Confirmation Modal */}
+      {pendingPublish && (
+        <Suspense fallback={null}>
+          <UniversalPublishModal
+            open={Boolean(pendingPublish)}
+            preview={pendingPublish?.preview || null}
+            defaultAnnouncementMessage={pendingPublish?.defaultMessage || ''}
+            onPublishWithAnnouncement={(msg) => executePendingPublish(msg)}
+            onPublishWithoutAnnouncement={() => executePendingPublish()}
+            onSaveAsDraft={
+              pendingPublish?.kind === 'from_draft'
+                ? undefined
+                : (msg) => executeSavePendingAsDraft(msg)
+            }
+            onClose={() => setPendingPublish(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* In-App Hub File / PDF Viewer Modal (95% Viewport + Fallback, Zero New Tab) */}
+      {viewingHubFile && (
+        <Suspense fallback={null}>
+          <PdfViewerModal
+            title={viewingHubFile.title}
+            url={viewingHubFile.url}
+            isAdmin={isAdmin}
+            onRetryUrl={viewingHubFile.onRetryUrl}
+            onClose={() => setViewingHubFile(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* Admin Edit EVS Project PDF Title / File Modal */}
+      {isAdmin && editingEvsFileItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit EVS Project PDF"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        >
+          <form
+            onSubmit={handleSaveEvsFileEdit}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-bold text-[#0F172A] dark:text-white">
+                Edit EVS Project Title / PDF
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingEvsFileItem(null);
+                  setEditEvsNewFile(null);
+                }}
+                aria-label="Close edit modal"
+                className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#64748B] dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                Title (Project / Exam Name & Marks)
+              </label>
+              <input
+                type="text"
+                value={editEvsFileTitle}
+                onChange={(e) => setEditEvsFileTitle(e.target.value)}
+                placeholder="e.g. EVS Project Topics, 50 Marks Guideline"
+                className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                Replace PDF / File (Optional)
+              </label>
+              <label className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                <Upload className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                <span className="truncate">
+                  {editEvsNewFile ? editEvsNewFile.name : 'Keep existing file or choose new file'}
+                </span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                  onChange={(e) => setEditEvsNewFile(e.target.files?.[0] || null)}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingEvsFileItem(null);
+                  setEditEvsNewFile(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEvsFileEdit}
+                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                {savingEvsFileEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Profile Completion Required Popup Modal */}
+      {!isAdmin &&
+        student &&
+        !isProfileCompleted &&
+        completeProfilePopupOpen &&
+        activeTab !== 'profile' && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Profile Completion Required"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-6 space-y-5 text-center">
+              <h3 className="text-[18px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                Profile Completion Required
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompleteProfilePopupOpen(false);
+                  handleSelectNav('profile');
+                }}
+                className="w-full py-2.5 rounded-full text-[13.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                Complete Profile
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Admin Block / Unblock Student Confirmation Modal */}
+      {confirmBlockAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            confirmBlockAction.mode === 'block'
+              ? 'Confirm Block Student'
+              : 'Confirm Unblock Student'
+          }
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                  confirmBlockAction.mode === 'block'
+                    ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-600 dark:text-red-400'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {confirmBlockAction.mode === 'block' ? (
+                  <ShieldBan className="w-4 h-4" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-[15px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                  {confirmBlockAction.mode === 'block'
+                    ? 'Block Student Account?'
+                    : 'Unblock Student Account?'}
+                </h3>
+                <p className="text-[12.5px] font-medium text-[#64748B] dark:text-slate-300 leading-relaxed">
+                  {confirmBlockAction.mode === 'block'
+                    ? `Are you sure you want to Block ${
+                        [
+                          confirmBlockAction.student.first_name,
+                          confirmBlockAction.student.surname,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') ||
+                        confirmBlockAction.student.full_name ||
+                        confirmBlockAction.student.email
+                      }? Blocked student will not be able to access content.`
+                    : `Are you sure you want to Unblock ${
+                        [
+                          confirmBlockAction.student.first_name,
+                          confirmBlockAction.student.surname,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') ||
+                        confirmBlockAction.student.full_name ||
+                        confirmBlockAction.student.email
+                      }?`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={
+                  blockingStudentId ===
+                  String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                }
+                onClick={() => setConfirmBlockAction(null)}
+                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  blockingStudentId ===
+                  String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                }
+                onClick={() => {
+                  if (confirmBlockAction.mode === 'block') {
+                    void handleBlockStudent(confirmBlockAction.student);
+                  } else {
+                    void handleUnblockStudent(confirmBlockAction.student);
+                  }
+                }}
+                className={`px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-50 ${
+                  confirmBlockAction.mode === 'block'
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                    : 'bg-[#16A34A] hover:bg-[#15803D]'
+                }`}
+              >
+                {blockingStudentId ===
+                String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                  ? 'Please wait...'
+                  : confirmBlockAction.mode === 'block'
+                  ? 'Yes, Block'
+                  : 'Yes, Unblock'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Delete Student Confirmation Modal */}
+      {confirmDeleteStudent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Delete Student"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 flex items-center justify-center shrink-0 text-red-600 dark:text-red-400">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-[15px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                  Delete Student Account?
+                </h3>
+                <p className="text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                  Are you sure you want to delete{' '}
+                  <span className="font-bold text-[#0F172A] dark:text-white">
+                    {confirmDeleteStudent.full_name || confirmDeleteStudent.email}
+                  </span>
+                  ? This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
+                onClick={() => setConfirmDeleteStudent(null)}
+                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
+                onClick={() => handleDeleteStudent(confirmDeleteStudent)}
+                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50"
+              >
+                {deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)
+                  ? 'Deleting...'
+                  : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Profile Saved Success Popup */}
+      {profileSuccessModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save and Secured"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4 text-center">
+            <div className="w-12 h-12 mx-auto rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-[15.5px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                Save and Secured
+              </h3>
+              <p className="text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                Your details are now permanently saved and locked.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setProfileSuccessModalOpen(false);
+                setActiveTab('dashboard');
+              }}
+              className="w-full py-2 rounded-full text-[13px] font-bold text-white cursor-pointer hover:brightness-105"
+              style={{
+                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+              }}
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Student Profile Approved Announcement Popup */}
+      {!isAdmin && isApprovedStudent && profileApprovedPopupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Profile Approved!"
+          className="popup-3d-glass fixed top-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border-emerald-400/60 dark:border-emerald-500/50 p-4 space-y-2.5"
+        >
+          <div className="flex items-start gap-2.5">
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-white shadow-md"
+              style={{ background: 'linear-gradient(135deg, #10B981 0%, #059669 100%)' }}
+            >
+              <Megaphone className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[14.5px] font-extrabold text-[#0F172A] dark:text-white">
+                Profile Approved!
+              </div>
+              <p className="text-[12.5px] font-medium text-[#475569] dark:text-slate-200 mt-0.5">
+                Your access has been successfully activated
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined' && profileApprovedStorageKey) {
+                  try {
+                    window.localStorage.setItem(profileApprovedStorageKey, '1');
+                  } catch {
+                    // ignore storage errors
+                  }
+                }
+                setProfileApprovedPopupOpen(false);
+              }}
+              className="px-4 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Live Result Update Notification Toast */}
+      {isAdmin && liveResultNotifPopup && activeTab !== 'my_result' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="popup-3d-glass fixed bottom-4 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl border-amber-400/70 dark:border-amber-400/50 p-4 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 shadow-sm">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                  Marks Updated Notification
+                </p>
+                <p className="text-[12.5px] font-bold text-[#0F172A] dark:text-white leading-snug mt-0.5">
+                  {liveResultNotifPopup.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss result notification"
+              onClick={() => {
+                const target = liveResultNotifPopup;
+                setLiveResultNotifPopup(null);
+                if (target) void markResultNotificationsReadOnServer(null, target.id);
+              }}
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-slate-500 dark:text-slate-300">
+              {liveResultNotifPopup.updatedAt}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const target = liveResultNotifPopup;
+                setLiveResultNotifPopup(null);
+                if (target) void markResultNotificationsReadOnServer(null, target.id);
+                handleSelectNav('my_result');
+              }}
+              className="px-3 py-1 rounded-lg bg-[#0A1633] text-white text-[11.5px] font-bold hover:bg-[#132554] cursor-pointer shadow-sm"
+            >
+              View in My Result
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen MSBSHSE IT Online Exam Simulator Overlay */}
+      {boardExamFlow && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#f8fafc] text-slate-900">
+          {boardExamSubmitError && (
+            <div className="bg-red-700 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between">
+              <span>{boardExamSubmitError}</span>
+              <button
+                type="button"
+                onClick={() => setBoardExamSubmitError(null)}
+                className="underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          <Suspense fallback={<DashboardSubViewFallback />}>
+            {boardExamFlow.step === 'login' && (
+              <ExamLoginScreen
+                paper={boardExamFlow.paper}
+                autoSeatNo={examAutoSeatNo}
+                studentName={examStudentName}
+                onVerifyInvigilatorCode={async (code) => {
+                  try {
+                    const res = await fetch('/api/student/verify-invigilator', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        paperId: boardExamFlow.paper.paperId,
+                        invigilatorCode: code,
+                      }),
+                    });
+                    return res.ok;
+                  } catch {
+                    return false;
+                  }
+                }}
+                onLoginSuccess={(session) => {
+                  const saved = getSavedProgress(
+                    boardExamFlow.paper.paperId,
+                    session.seatNo
+                  );
+                  setBoardExamFlow((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          step: 'instructions',
+                          session,
+                          progress: saved,
+                        }
+                      : null
+                  );
+                }}
+                onExit={() => setBoardExamFlow(null)}
+              />
+            )}
+
+            {boardExamFlow.step === 'instructions' && boardExamFlow.session && (
+              <ExamInstructionsScreen
+                paper={boardExamFlow.paper}
+                session={boardExamFlow.session}
+                savedProgress={boardExamFlow.progress}
+                onStartExam={() =>
+                  setBoardExamFlow((prev) =>
+                    prev ? { ...prev, step: 'active' } : null
+                  )
+                }
+                onBackToLogin={() => setBoardExamFlow(null)}
+              />
+            )}
+
+            {boardExamFlow.step === 'active' && boardExamFlow.session && (
+              <ExamInterface
+                paper={boardExamFlow.paper}
+                session={boardExamFlow.session}
+                studentName={examStudentName}
+                initialProgress={boardExamFlow.progress}
+                onVerifyFinishPassword={async (pwd) => {
+                  try {
+                    const res = await fetch('/api/student/verify-finish', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        paperId: boardExamFlow.paper.paperId,
+                        finishPassword: pwd,
+                      }),
+                    });
+                    return res.ok;
+                  } catch {
+                    return false;
+                  }
+                }}
+                onSubmitExamToServer={async (answers, timeTakenSeconds) => {
+                  const activePaper = boardExamFlow.paper;
+                  const activeSession = boardExamFlow.session;
+                  if (!activeSession) {
+                    throw new Error('Exam session not active.');
+                  }
+                  setBoardExamSubmitError(null);
+                  const res = await fetch('/api/student/submissions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      paperId: activePaper.paperId,
+                      seatNo: activeSession.seatNo,
+                      studentName: examStudentName,
+                      rollNumber: examRollDigits,
+                      stream: activeSession.stream,
+                      answers,
+                      timeTakenSeconds,
+                    }),
+                  });
+                  const data = (await res.json()) as {
+                    result?: ExamAttemptResult;
+                    error?: string;
+                  };
+                  if (!res.ok || !data.result) {
+                    const errMsg =
+                      data.error || 'Unable to submit exam right now. Please try again.';
+                    setBoardExamSubmitError(errMsg);
+                    throw new Error(errMsg);
+                  }
+                  return data.result;
+                }}
+                onFinishExam={(result) =>
+                  setBoardExamFlow((prev) =>
+                    prev ? { ...prev, step: 'result', result } : null
+                  )
+                }
+              />
+            )}
+
+            {boardExamFlow.step === 'result' && boardExamFlow.result && (
+              <ExamResultScreen
+                paper={boardExamFlow.paper}
+                result={boardExamFlow.result}
+                onBackToDashboard={() => setBoardExamFlow(null)}
+              />
+            )}
+          </Suspense>
+        </div>
+      )}
+      {/* Admin-Only Edit Menu & Tabs Modal */}
+      {isAdmin && menuEditorOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Menu & Tabs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 flex flex-col gap-3.5 max-h-[88vh]">
+            <div className="flex items-start justify-between gap-2 shrink-0">
+              <div>
+                <h3 className="text-[16px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                  Edit Menu & Tabs
+                </h3>
+                <p className="text-[12px] text-[#64748B] dark:text-slate-300 mt-0.5">
+                  Add new tabs, rename any tab, drag or use arrows to reorder, and toggle visibility for students.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenuEditorOpen(false)}
+                aria-label="Close Edit Menu & Tabs"
+                className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#64748B] dark:text-slate-300 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Admin-Only Add New Tab Bar */}
+            <form
+              onSubmit={handleAddDraftCustomTab}
+              className="flex items-center gap-2 shrink-0"
+            >
+              <input
+                type="text"
+                value={newCustomTabName}
+                onChange={(e) => setNewCustomTabName(e.target.value)}
+                placeholder="New tab name (e.g. Notices, Practical)"
+                className="flex-1 h-9 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 h-9 px-3.5 rounded-xl text-[12px] font-bold text-white shrink-0 cursor-pointer hover:brightness-105"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Tab</span>
+              </button>
+            </form>
+
+            {menuFeedback && (
+              <div
+                className={`rounded-xl px-3 py-2 text-[12px] font-medium border shrink-0 ${
+                  menuFeedback.type === 'error'
+                    ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {menuFeedback.text}
+              </div>
+            )}
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
+              {draftMenuOrder.map((tabId, index) => {
+                const Icon = getDraftTabIcon(tabId);
+                const label = getDraftTabLabel(tabId);
+                const isCustom = isCustomMenuId(tabId);
+                const isEditingRow = editingMenuTabId === tabId;
+                const isHidden = draftHiddenIds.includes(tabId);
+                const isDragging = draggedMenuId === tabId;
+                const isDragTarget = dragOverMenuId === tabId && draggedMenuId !== tabId;
+                return (
+                  <div
+                    key={tabId}
+                    draggable={!isEditingRow}
+                    onDragStart={() => {
+                      if (isEditingRow) return;
+                      setDraggedMenuId(tabId);
+                      setDragOverMenuId(tabId);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverMenuId !== tabId) {
+                        setDragOverMenuId(tabId);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropDraftMenu(tabId);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedMenuId(null);
+                      setDragOverMenuId(null);
+                    }}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all select-none ${
+                      isEditingRow ? '' : 'cursor-grab active:cursor-grabbing'
+                    } ${
+                      isDragTarget
+                        ? 'border-[#7C3AED] bg-purple-50 dark:bg-[#7C3AED]/20 shadow-sm'
+                        : isDragging
+                        ? 'opacity-50 border-dashed border-[#7C3AED] bg-[#F5F7FA] dark:bg-[#161F4D]'
+                        : isHidden
+                        ? 'bg-slate-100/80 dark:bg-[#0D1333] border-[#E2E8F0] dark:border-[#232D61] opacity-70'
+                        : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#253066]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <GripVertical className="w-4 h-4 text-[#94A3B8] dark:text-slate-400 shrink-0" />
+                      <Icon className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" />
+                      {isEditingRow ? (
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <input
+                            type="text"
+                            value={editingMenuTabLabel}
+                            onChange={(e) => setEditingMenuTabLabel(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleCommitRenameDraftTab();
+                              } else if (e.key === 'Escape') {
+                                setEditingMenuTabId(null);
+                                setEditingMenuTabLabel('');
+                              }
+                            }}
+                            autoFocus
+                            className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#7C3AED] text-[12.5px] font-semibold text-[#0F172A] dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleCommitRenameDraftTab}
+                            aria-label="Confirm tab name"
+                            className="p-1 rounded-lg bg-emerald-600 text-white cursor-pointer shrink-0"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMenuTabId(null);
+                              setEditingMenuTabLabel('');
+                            }}
+                            aria-label="Cancel rename"
+                            className="p-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span
+                          className={`text-[13px] font-bold truncate ${
+                            isHidden
+                              ? 'line-through text-[#64748B] dark:text-slate-400'
+                              : 'text-[#0F172A] dark:text-white'
+                          }`}
+                        >
+                          {label}
+                        </span>
+                      )}
+                    </div>
+
+                    {!isEditingRow && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartRenameDraftTab(tabId)}
+                          aria-label={`Rename ${label}`}
+                          title="Edit Tab Name"
+                          className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => handleMoveDraftMenu(tabId, -1)}
+                          aria-label={`Move ${label} up`}
+                          title="Move Up"
+                          className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === draftMenuOrder.length - 1}
+                          onClick={() => handleMoveDraftMenu(tabId, 1)}
+                          aria-label={`Move ${label} down`}
+                          title="Move Down"
+                          className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDraftMenuHidden(tabId)}
+                          aria-label={isHidden ? `Show ${label}` : `Hide ${label}`}
+                          title={isHidden ? 'Click to Show' : 'Click to Hide'}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                            isHidden
+                              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {isHidden ? (
+                            <>
+                              <EyeOff className="w-3 h-3" />
+                              <span>Hidden</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3 h-3" />
+                              <span>Shown</span>
+                            </>
+                          )}
+                        </button>
+                        {isCustom && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomDraftTab(tabId)}
+                            aria-label={`Delete ${label}`}
+                            title="Delete Custom Tab"
+                            className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#253066] shrink-0">
+              <button
+                type="button"
+                onClick={handleResetDraftMenu}
+                disabled={menuSaving}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Default</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMenuEditorOpen(false)}
+                  disabled={menuSaving}
+                  className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveMenuOrder}
+                  disabled={menuSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{menuSaving ? 'Saving...' : 'Save Menu'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,784 @@
+import { memo, useState, useEffect, useRef, useCallback } from 'react';
+import {
+  X,
+  Loader2,
+  AlertTriangle,
+  ZoomIn,
+  ZoomOut,
+  Download,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  GlobalWorkerOptions,
+  getDocument,
+  type PDFDocumentProxy,
+} from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { stripPdfExtension } from '../lib/subjectResources';
+import { sanitizePdfViewUrl } from '../lib/pdfUtils';
+
+if (typeof window !== 'undefined' && !GlobalWorkerOptions.workerSrc) {
+  GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
+
+interface PdfViewerModalProps {
+  title: string;
+  url: string;
+  isAdmin?: boolean;
+  hideDownload?: boolean;
+  onRetryUrl?: () => Promise<string | null>;
+  onClose: () => void;
+}
+
+interface PdfCanvasPageProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  targetWidth: number;
+  defaultAspectRatio: number;
+  scrollRoot: HTMLDivElement | null;
+  isAdmin: boolean;
+  onRegisterNode?: (pageNumber: number, node: HTMLDivElement | null) => void;
+}
+
+const PdfCanvasPage = memo(function PdfCanvasPage({
+  pdfDoc,
+  pageNumber,
+  targetWidth,
+  defaultAspectRatio,
+  scrollRoot,
+  isAdmin,
+  onRegisterNode,
+}: PdfCanvasPageProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2);
+  const [rendered, setRendered] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
+
+  const setRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      wrapperRef.current = node;
+      onRegisterNode?.(pageNumber, node);
+    },
+    [onRegisterNode, pageNumber]
+  );
+
+  // Windowed lazy observation so 50+ MB multi-page PDFs never exhaust mobile/WebView memory
+  useEffect(() => {
+    const node = wrapperRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setIsNearViewport(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          setIsNearViewport(entry.isIntersecting);
+        }
+      },
+      {
+        root: scrollRoot,
+        rootMargin: '450px 0px',
+      }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scrollRoot]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!isNearViewport) {
+      // Release offscreen canvas bitmap when far out of view
+      setRendered(false);
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: { cancel: () => void } | null = null;
+
+    const renderPage = async () => {
+      setRendered(false);
+      try {
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
+
+        const targetCanvas = canvasRef.current;
+        if (!targetCanvas) return;
+
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        if (unscaledViewport.width > 0 && unscaledViewport.height > 0) {
+          setAspectRatio(unscaledViewport.height / unscaledViewport.width);
+        }
+
+        const safeWidth = Math.max(240, targetWidth);
+        const cssScale = safeWidth / unscaledViewport.width;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        const cssViewport = page.getViewport({ scale: cssScale });
+        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+        targetCanvas.width = Math.max(1, Math.floor(renderViewport.width));
+        targetCanvas.height = Math.max(1, Math.floor(renderViewport.height));
+        targetCanvas.style.width = `${Math.floor(cssViewport.width)}px`;
+        targetCanvas.style.height = `${Math.floor(cssViewport.height)}px`;
+
+        const ctx = targetCanvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+
+        const task = page.render({
+          canvas: targetCanvas,
+          canvasContext: ctx,
+          viewport: renderViewport,
+        });
+        renderTask = task;
+        await task.promise;
+
+        if (!cancelled) {
+          setRendered(true);
+        }
+      } catch {
+        // Ignore cancelled renders on zoom/scroll/unmount
+      }
+    };
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      try {
+        renderTask?.cancel();
+      } catch {
+        // Ignore cancellation errors
+      }
+    };
+  }, [pdfDoc, pageNumber, targetWidth, isNearViewport]);
+
+  const safeWidthPx = Math.max(240, Math.floor(targetWidth));
+  const placeholderHeightPx = Math.max(220, Math.round(safeWidthPx * aspectRatio));
+
+  return (
+    <div
+      ref={setRefs}
+      data-page-number={pageNumber}
+      onContextMenu={(e) => {
+        if (!isAdmin) e.preventDefault();
+      }}
+      className="relative mx-auto bg-white shadow-md rounded-sm overflow-hidden border border-slate-200/80"
+      style={{
+        width: `${safeWidthPx}px`,
+        minHeight: rendered ? undefined : `${placeholderHeightPx}px`,
+      }}
+    >
+      {!rendered && (
+        <div
+          className="w-full flex flex-col items-center justify-center gap-1.5 bg-white text-slate-400 text-[12px]"
+          style={{ height: `${placeholderHeightPx}px` }}
+        >
+          <Loader2 className="w-5 h-5 animate-spin text-[#7C3AED]" />
+          <span>Page {pageNumber}</span>
+        </div>
+      )}
+      <canvas
+        ref={canvasRef}
+        draggable={false}
+        className={`block select-none ${rendered ? 'opacity-100' : 'opacity-0 h-0'} ${
+          !isAdmin ? 'pointer-events-none' : ''
+        }`}
+      />
+    </div>
+  );
+});
+
+export default function PdfViewerModal({
+  title,
+  url,
+  isAdmin = false,
+  hideDownload = false,
+  onRetryUrl,
+  onClose,
+}: PdfViewerModalProps) {
+  const modalBoxRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pageNodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const onRetryUrlRef = useRef(onRetryUrl);
+  onRetryUrlRef.current = onRetryUrl;
+
+  const [activeUrl, setActiveUrl] = useState(url);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+
+  const [containerWidth, setContainerWidth] = useState<number>(800);
+  const [zoomFactor, setZoomFactor] = useState<number>(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState<number>(0);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(1.414);
+  const [isPrintingBlank, setIsPrintingBlank] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    setActiveUrl(url);
+    setCurrentPage(1);
+    setZoomFactor(1);
+    setRetryNonce((prev) => prev + 1);
+  }, [url]);
+
+  const safeTitle = isAdmin ? title : stripPdfExtension(title) || 'Document';
+  const safeDirectUrl = sanitizePdfViewUrl(activeUrl) || '';
+  const isImageFile = /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(safeDirectUrl);
+
+  // Sync fullscreen state when user presses Escape in browser native fullscreen
+  useEffect(() => {
+    const handleFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = modalBoxRef.current;
+    if (!el) {
+      setIsFullscreen((prev) => !prev);
+      return;
+    }
+
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Ignore fullscreen exit failure
+      }
+      setIsFullscreen(false);
+      return;
+    }
+
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+        return;
+      } catch {
+        // Fallback to CSS fullscreen on iOS Safari / restricted WebViews
+      }
+    }
+    setIsFullscreen((prev) => !prev);
+  }, []);
+
+  // Measure viewer container width for crisp responsive PDF page fitting
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    const updateWidth = () => {
+      const available = el.clientWidth;
+      if (available > 0) {
+        const padded = Math.max(260, available - 24);
+        setContainerWidth(Math.min(isFullscreen ? 1040 : 840, padded));
+      }
+    };
+
+    updateWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateWidth);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [isFullscreen]);
+
+  // Student-only strict Print, Save & Right-Click Protection (Blank Page on Print)
+  useEffect(() => {
+    if (isAdmin) return;
+
+    document.body.classList.add('student-pdf-secure-print');
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const hasModifier = e.ctrlKey || e.metaKey;
+
+      if (
+        (hasModifier && (key === 'p' || key === 's' || key === 'u')) ||
+        e.key === 'PrintScreen'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const handleBeforePrint = () => {
+      setIsPrintingBlank(true);
+    };
+
+    const handleAfterPrint = () => {
+      setIsPrintingBlank(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+
+    return () => {
+      document.body.classList.remove('student-pdf-secure-print');
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+    };
+  }, [isAdmin]);
+
+  // Load PDF document in-app via pdfjs-dist with ArrayBuffer & no-worker WebView fallbacks
+  useEffect(() => {
+    let cancelled = false;
+    let activeTask: { destroy: () => Promise<void> } | null = null;
+    let loadedDoc: PDFDocumentProxy | null = null;
+
+    setPdfDoc(null);
+    setNumPages(0);
+    setCurrentPage(1);
+    setLoadError(null);
+
+    if (!safeDirectUrl) {
+      setIsLoading(false);
+      setLoadError('Unable to open PDF. Please try again or contact Admin.');
+      return;
+    }
+
+    if (isImageFile) {
+      setIsLoading(true);
+      return;
+    }
+
+    const loadPdf = async () => {
+      setIsLoading(true);
+
+      const finishDoc = async (
+        doc: PDFDocumentProxy,
+        task: { destroy: () => Promise<void> }
+      ) => {
+        if (cancelled) {
+          void task.destroy();
+          return;
+        }
+        try {
+          const firstPage = await doc.getPage(1);
+          const vp = firstPage.getViewport({ scale: 1 });
+          if (vp.width > 0 && vp.height > 0) {
+            setDefaultAspectRatio(vp.height / vp.width);
+          }
+        } catch {
+          // Keep default A4 ratio
+        }
+        if (cancelled) {
+          void task.destroy();
+          return;
+        }
+        loadedDoc = doc;
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+        setCurrentPage(1);
+        setIsLoading(false);
+      };
+
+      try {
+        const task = getDocument({
+          url: safeDirectUrl,
+          useWorkerFetch: false,
+          disableAutoFetch: false,
+        });
+        activeTask = task;
+        const doc = await task.promise;
+        await finishDoc(doc, task);
+        return;
+      } catch {
+        if (cancelled) return;
+      }
+
+      // Fallback 1: direct binary fetch -> ArrayBuffer with worker
+      let buffer: ArrayBuffer | null = null;
+      try {
+        const response = await fetch(safeDirectUrl);
+        if (!response.ok) {
+          throw new Error('Fetch failed');
+        }
+        buffer = await response.arrayBuffer();
+        if (cancelled) return;
+
+        const dataTask = getDocument({ data: buffer.slice(0) });
+        activeTask = dataTask;
+        const doc = await dataTask.promise;
+        await finishDoc(doc, dataTask);
+        return;
+      } catch {
+        if (cancelled) return;
+      }
+
+      // Fallback 2: main-thread disableWorker mode for strict Android/iOS WebViews
+      if (buffer) {
+        try {
+          const noWorkerTask = getDocument({
+            data: buffer,
+            disableWorker: true,
+          } as Parameters<typeof getDocument>[0]);
+          activeTask = noWorkerTask;
+          const doc = await noWorkerTask.promise;
+          await finishDoc(doc, noWorkerTask);
+          return;
+        } catch {
+          if (cancelled) return;
+        }
+      }
+
+      if (!cancelled) {
+        setIsLoading(false);
+        setLoadError('Unable to open PDF. Please try again or contact Admin.');
+      }
+    };
+
+    void loadPdf();
+
+    return () => {
+      cancelled = true;
+      try {
+        if (loadedDoc) void loadedDoc.cleanup();
+      } catch {
+        // Ignore cleanup errors
+      }
+      try {
+        if (activeTask) void activeTask.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+    };
+  }, [safeDirectUrl, isImageFile, retryNonce]);
+
+  const handleRetry = useCallback(async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setLoadError(null);
+    setIsLoading(true);
+    try {
+      if (onRetryUrlRef.current) {
+        const freshUrl = await onRetryUrlRef.current();
+        if (freshUrl) {
+          setActiveUrl(freshUrl);
+        }
+      }
+    } catch {
+      // Fall through to retry current URL
+    } finally {
+      setRetrying(false);
+      setRetryNonce((prev) => prev + 1);
+    }
+  }, [retrying]);
+
+  const registerPageNode = useCallback(
+    (pageNumber: number, node: HTMLDivElement | null) => {
+      if (node) {
+        pageNodeMapRef.current.set(pageNumber, node);
+      } else {
+        pageNodeMapRef.current.delete(pageNumber);
+      }
+    },
+    []
+  );
+
+  const handleScrollTrackPage = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container || numPages <= 1) return;
+
+    const containerTop = container.getBoundingClientRect().top;
+    const targetOffset = containerTop + container.clientHeight * 0.3;
+
+    let closestPage = currentPage;
+    let smallestDist = Number.POSITIVE_INFINITY;
+
+    pageNodeMapRef.current.forEach((node, pageNum) => {
+      const rect = node.getBoundingClientRect();
+      const dist = Math.abs(rect.top - targetOffset);
+      if (dist < smallestDist) {
+        smallestDist = dist;
+        closestPage = pageNum;
+      }
+    });
+
+    if (closestPage !== currentPage) {
+      setCurrentPage(closestPage);
+    }
+  }, [currentPage, numPages]);
+
+  const jumpToPage = useCallback(
+    (targetPage: number) => {
+      const clamped = Math.max(1, Math.min(numPages, targetPage));
+      setCurrentPage(clamped);
+      const node = pageNodeMapRef.current.get(clamped);
+      if (node) {
+        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+    [numPages]
+  );
+
+  const handleAdminDownload = useCallback(async () => {
+    if (!isAdmin || !safeDirectUrl || downloading) return;
+    setDownloading(true);
+    try {
+      const response = await fetch(safeDirectUrl);
+      if (response.ok) {
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        const baseName = stripPdfExtension(safeTitle) || 'document';
+        link.download = isImageFile ? baseName : `${baseName}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      }
+    } finally {
+      setDownloading(false);
+    }
+  }, [isAdmin, safeDirectUrl, downloading, safeTitle, isImageFile]);
+
+  const targetPageWidth = Math.round(containerWidth * zoomFactor);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={safeTitle}
+      onContextMenu={(e) => {
+        if (!isAdmin) e.preventDefault();
+      }}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 select-none ${
+        isFullscreen ? 'p-0' : 'p-1.5 sm:p-4'
+      } ${!isAdmin ? 'student-secure-print-hide' : ''}`}
+    >
+      <div
+        ref={modalBoxRef}
+        className={`bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl flex flex-col overflow-hidden ${
+          isFullscreen
+            ? 'w-screen h-screen rounded-none max-w-none'
+            : 'w-[96vw] max-w-6xl h-[93vh] sm:h-[95vh] rounded-2xl'
+        }`}
+      >
+        {/* Clean Responsive Toolbar: Title + Page Nav + Zoom + Full Screen + Admin Download + Close */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-[#E2E8F0] dark:border-[#232D61] shrink-0">
+          <div className="min-w-0 flex items-center gap-2 pr-1 max-w-full sm:max-w-[36%]">
+            <div className="text-[13.5px] sm:text-[14px] font-bold text-[#0F172A] dark:text-white truncate">
+              {safeTitle}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0 ml-auto">
+            {!isImageFile && numPages > 0 && (
+              <>
+                {/* Page Navigation */}
+                <div className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B]">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => jumpToPage(currentPage - 1)}
+                    aria-label="Previous page"
+                    className="p-1 rounded hover:bg-white dark:hover:bg-white/10 text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] font-bold text-[#0F172A] dark:text-slate-200 px-1 whitespace-nowrap tabular-nums">
+                    <span className="hidden sm:inline">Page </span>
+                    {currentPage} / {numPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={currentPage >= numPages}
+                    onClick={() => jumpToPage(currentPage + 1)}
+                    aria-label="Next page"
+                    className="p-1 rounded hover:bg-white dark:hover:bg-white/10 text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Zoom Controls (Available on both mobile & desktop) */}
+                <div className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomFactor((prev) =>
+                        Math.max(0.7, Number((prev - 0.15).toFixed(2)))
+                      )
+                    }
+                    aria-label="Zoom out"
+                    className="p-1 rounded hover:bg-white dark:hover:bg-white/10 text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] font-bold text-[#0F172A] dark:text-slate-200 min-w-[34px] text-center tabular-nums">
+                    {Math.round(zoomFactor * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomFactor((prev) =>
+                        Math.min(1.8, Number((prev + 0.15).toFixed(2)))
+                      )
+                    }
+                    aria-label="Zoom in"
+                    className="p-1 rounded hover:bg-white dark:hover:bg-white/10 text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Full Screen Toggle */}
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {isFullscreen ? 'Exit Full' : 'Full Screen'}
+              </span>
+            </button>
+
+            {isAdmin && !hideDownload && safeDirectUrl && (
+              <button
+                type="button"
+                onClick={() => void handleAdminDownload()}
+                disabled={downloading}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {downloading ? 'Saving...' : 'Download'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close file viewer"
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Close</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Canvas / Image Body */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScrollTrackPage}
+          onContextMenu={(e) => {
+            if (!isAdmin) e.preventDefault();
+          }}
+          className="relative w-full flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-slate-100 dark:bg-[#0B102B]"
+        >
+          {isPrintingBlank && !isAdmin ? (
+            <div className="w-full h-full bg-white" />
+          ) : (
+            <>
+              {isLoading && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-white/95 dark:bg-[#11183C]/95 text-[#0F172A] dark:text-white p-4">
+                  <Loader2 className="w-7 h-7 animate-spin text-[#7C3AED]" />
+                  <div className="text-[13.5px] font-semibold">
+                    {isImageFile ? 'Loading Image...' : 'Loading PDF...'}
+                  </div>
+                </div>
+              )}
+
+              {loadError ? (
+                <div className="w-full h-full min-h-[420px] flex flex-col items-center justify-center gap-3 p-6 text-center text-[13.5px] font-medium text-[#64748B] dark:text-slate-300">
+                  <AlertTriangle className="w-7 h-7 text-amber-500" />
+                  <span>{loadError}</span>
+                  <button
+                    type="button"
+                    disabled={retrying}
+                    onClick={() => void handleRetry()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <RotateCcw
+                      className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`}
+                    />
+                    <span>{retrying ? 'Retrying...' : 'Retry'}</span>
+                  </button>
+                </div>
+              ) : isImageFile && safeDirectUrl ? (
+                <div className="w-full min-h-full flex items-center justify-center p-4">
+                  <img
+                    src={safeDirectUrl}
+                    alt={safeTitle}
+                    draggable={false}
+                    onLoad={() => setIsLoading(false)}
+                    onError={() => {
+                      setIsLoading(false);
+                      setLoadError(
+                        'Unable to open PDF. Please try again or contact Admin.'
+                      );
+                    }}
+                    className={`max-w-full max-h-[82vh] object-contain rounded-lg shadow-md select-none ${
+                      !isAdmin ? 'pointer-events-none' : ''
+                    }`}
+                  />
+                </div>
+              ) : pdfDoc && numPages > 0 ? (
+                <div className="py-4 px-2 sm:px-4 space-y-4">
+                  {Array.from({ length: numPages }, (_, idx) => (
+                    <PdfCanvasPage
+                      key={idx + 1}
+                      pdfDoc={pdfDoc}
+                      pageNumber={idx + 1}
+                      targetWidth={targetPageWidth}
+                      defaultAspectRatio={defaultAspectRatio}
+                      scrollRoot={scrollContainerRef.current}
+                      isAdmin={isAdmin}
+                      onRegisterNode={registerPageNode}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

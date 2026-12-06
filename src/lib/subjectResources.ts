@@ -1,0 +1,1704 @@
+import { type SupabaseClient } from '@supabase/supabase-js';
+import { supabase } from './supabase';
+import { sanitizeErrorMessage } from './errorUtils';
+import { isCurrentSessionBlockedStudent } from './blockedStudents';
+import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
+
+export type PaperCategory = 'pyq' | 'sample';
+
+export interface SubjectPaper {
+  id: string;
+  subjectId: string;
+  category: PaperCategory;
+  title: string;
+  year?: string;
+  fileName: string;
+  path: string;
+  bucket: string;
+  createdAt?: string;
+}
+
+export interface McqQuestion {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  // Present only while admin creates/edits a test; never returned to test-takers before submit
+  correctIndex?: 0 | 1 | 2 | 3;
+  explanation?: string;
+}
+
+export interface McqTest {
+  id: string;
+  subjectId: string;
+  title: string;
+  timeLimitMinutes: number;
+  isActive: boolean;
+  questions: McqQuestion[];
+  createdAt: string;
+}
+
+export interface McqQuestionSubmissionResult {
+  chosenIndex: number | null;
+  correctIndex: 0 | 1 | 2 | 3;
+  isCorrect: boolean;
+  explanation?: string;
+}
+
+export interface McqSubmissionResult {
+  correct: number;
+  wrong: number;
+  attempted: number;
+  total: number;
+  percent: number;
+  passed: boolean;
+  timeTakenSeconds: number;
+  attemptedAt?: string;
+  duplicateSuppressed?: boolean;
+  alreadyAttempted?: boolean;
+  questionResults: Record<string, McqQuestionSubmissionResult>;
+}
+
+export interface StudentMcqLockRecord {
+  testKey: string;
+  subjectId: string;
+  testTitle: string;
+  totalQuestions: number;
+  attemptedCount: number;
+  correctCount: number;
+  wrongCount: number;
+  scorePercent: number;
+  passed: boolean;
+  timeTakenSeconds: number;
+  questionResults: Record<string, McqQuestionSubmissionResult>;
+  attempted: boolean;
+  attemptedAt: string;
+}
+
+export interface McqAttemptRecord {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  subjectId: string;
+  testKey: string;
+  testTitle: string;
+  marksObtained: number;
+  totalMarks: number;
+  percent: number;
+  questionResults: Record<string, McqQuestionSubmissionResult>;
+  submittedAt: string;
+}
+
+export interface McqResultRecord {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  division: string;
+  rollNo: string;
+  subjectId: string;
+  testKey: string;
+  testTitle: string;
+  totalQuestions: number;
+  attemptedCount: number;
+  correctCount: number;
+  wrongCount: number;
+  scorePercent: number;
+  passed: boolean;
+  timeTakenSeconds: number;
+  submittedAt: string;
+}
+
+export const MCQ_SUBJECT_OPTIONS = [
+  { id: 'english', label: 'English' },
+  { id: 'economics', label: 'Economics' },
+  { id: 'ocm', label: 'Organisation of Commerce and Management (OCM)' },
+  { id: 'book-keeping', label: 'Book Keeping & Accountancy (B.K.)' },
+  { id: 'sp', label: 'Secretarial Practice (S.P.)' },
+  { id: 'it', label: 'Information Technology (I.T.)' },
+  { id: 'mathematics', label: 'Mathematics' },
+  { id: 'physical-education', label: 'Physical Education' },
+] as const;
+
+export function getMcqSubjectLabel(subjectId: string): string {
+  const norm = normalizeMcqSubjectKey(subjectId);
+  const found = MCQ_SUBJECT_OPTIONS.find((item) => item.id === norm);
+  return found ? found.label : subjectId || 'General';
+}
+
+const DEFAULT_BUCKET = 'fyfc-files';
+const CANDIDATE_BUCKETS = [
+  'fyfc-files',
+  'papers',
+  'subject-pdfs',
+  'study-materials',
+  'pdfs',
+  'fyjc-study-hub',
+  'files',
+  'public',
+];
+
+export function stripPdfExtension(name: string): string {
+  return (name || '').replace(/\.pdf$/i, '').trim();
+}
+
+const MCQ_EVENT = 'fyjc-mcq-tests-changed';
+const PAPERS_EVENT = 'fyjc-subject-papers-changed';
+
+function notifyMcqTestsChange() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MCQ_EVENT));
+  }
+}
+
+export function notifySubjectPapersChange() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PAPERS_EVENT));
+  }
+}
+
+export function subscribeSubjectPapers(onUpdate: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let debounceTimer: number | null = null;
+  const trigger = () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      onUpdate();
+    }, 150);
+  };
+  window.addEventListener(PAPERS_EVENT, trigger);
+  return () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    window.removeEventListener(PAPERS_EVENT, trigger);
+  };
+}
+
+let cachedBucket: string | null = null;
+
+function encodeMeta(meta: { title: string; year?: string }): string {
+  const json = JSON.stringify(meta);
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (const b of bytes) {
+    binary += String.fromCharCode(b);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeMeta(encoded: string): { title?: string; year?: string } | null {
+  try {
+    let base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    while (base64.length % 4 !== 0) base64 += '=';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as { title?: unknown; year?: unknown };
+    return {
+      title: typeof parsed.title === 'string' ? parsed.title : undefined,
+      year: typeof parsed.year === 'string' ? parsed.year : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveStorageBucket(): Promise<{
+  bucket: string | null;
+  error?: string;
+}> {
+  if (!supabase) {
+    return {
+      bucket: null,
+      error: 'File service is currently unavailable.',
+    };
+  }
+
+  if (cachedBucket) {
+    return { bucket: cachedBucket };
+  }
+
+  // 1. Check listBuckets() if permitted (preferring 'papers')
+  const { data: buckets } = await supabase.storage.listBuckets();
+  if (buckets && buckets.length > 0) {
+    for (const candidate of CANDIDATE_BUCKETS) {
+      const found = buckets.find((b) => b.name === candidate || b.id === candidate);
+      if (found) {
+        cachedBucket = found.name;
+        return { bucket: cachedBucket };
+      }
+    }
+  }
+
+  // 2. Probe candidate buckets directly (works even when listBuckets is restricted for anon)
+  for (const candidate of CANDIDATE_BUCKETS) {
+    const { error } = await supabase.storage.from(candidate).list('', { limit: 1 });
+    if (!error) {
+      cachedBucket = candidate;
+      return { bucket: cachedBucket };
+    }
+  }
+
+  // 3. Attempt to create the default public 'papers' bucket
+  const { error: createError } = await supabase.storage.createBucket(DEFAULT_BUCKET, {
+    public: true,
+  });
+  if (!createError) {
+    cachedBucket = DEFAULT_BUCKET;
+    return { bucket: cachedBucket };
+  }
+
+  return {
+    bucket: null,
+    error: 'File storage is currently unavailable. Please contact an administrator.',
+  };
+}
+
+export async function fetchSubjectPapers(
+  subjectId: string,
+  category: PaperCategory
+): Promise<{ ok: boolean; papers: SubjectPaper[]; error?: string }> {
+  if (!supabase) {
+    return { ok: false, papers: [], error: 'File service is currently unavailable.' };
+  }
+
+  if (await isCurrentSessionBlockedStudent()) {
+    return { ok: false, papers: [], error: 'Your Account is Blocked. Please contact Admin.' };
+  }
+
+  const resolved = await resolveStorageBucket();
+  if (!resolved.bucket) {
+    return { ok: false, papers: [], error: resolved.error };
+  }
+
+  const bucketsToRead = Array.from(new Set([resolved.bucket, 'papers']));
+  const folder = `${subjectId}/${category}`;
+  const seenIds = new Set<string>();
+  const papers: SubjectPaper[] = [];
+  let firstError: string | undefined;
+
+  for (const bucketName of bucketsToRead) {
+    const { data, error } = await supabase.storage.from(bucketName).list(folder, {
+      limit: 200,
+      sortBy: { column: 'created_at', order: 'desc' },
+    });
+
+    if (error) {
+      if (!firstError) firstError = error.message;
+      continue;
+    }
+
+    for (const item of data || []) {
+      if (!item.name.toLowerCase().endsWith('.pdf')) continue;
+      const itemPath = `${folder}/${item.name}`;
+      if (seenIds.has(itemPath)) continue;
+      seenIds.add(itemPath);
+
+      const base = item.name.replace(/\.pdf$/i, '');
+      const parts = base.split('__');
+      let title = base.replace(/[_-]+/g, ' ');
+      let year: string | undefined;
+
+      if (parts.length >= 2) {
+        const decoded = decodeMeta(parts[1]);
+        if (decoded?.title) {
+          title = decoded.title;
+          year = decoded.year;
+        }
+      }
+
+      papers.push({
+        id: itemPath,
+        subjectId,
+        category,
+        title: stripPdfExtension(title),
+        year,
+        fileName: `${stripPdfExtension(title).replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
+        path: itemPath,
+        bucket: bucketName,
+        createdAt: item.created_at ?? undefined,
+      });
+    }
+  }
+
+  if (papers.length === 0 && firstError && bucketsToRead.length === 1) {
+    return {
+      ok: false,
+      papers: [],
+      error: sanitizeErrorMessage(firstError, 'Unable to load papers right now.'),
+    };
+  }
+
+  papers.sort((a, b) => {
+    const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+    const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+    return tb - ta;
+  });
+
+  return { ok: true, papers };
+}
+
+export async function uploadSubjectPaper(params: {
+  subjectId: string;
+  category: PaperCategory;
+  title: string;
+  year?: string;
+  file: File;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'File service is currently unavailable.' };
+  }
+
+  const { file, subjectId, category, title, year } = params;
+  const pdfCheck = await validatePdfFile(file);
+  if (!pdfCheck.valid) {
+    return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+  }
+
+  const resolved = await resolveStorageBucket();
+  if (!resolved.bucket) {
+    return { ok: false, error: resolved.error };
+  }
+
+  const cleanTitle =
+    stripPdfExtension(title.trim()) ||
+    stripPdfExtension(file.name) ||
+    'Question Paper';
+
+  const encoded = encodeMeta({
+    title: cleanTitle,
+    year: year?.trim() || undefined,
+  });
+  const path = `${subjectId}/${category}/${Date.now()}__${encoded}.pdf`;
+
+  const { error } = await supabase.storage.from(resolved.bucket).upload(path, file, {
+    contentType: 'application/pdf',
+    upsert: false,
+  });
+
+  if (error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to upload PDF.') };
+  }
+
+  notifySubjectPapersChange();
+  return { ok: true };
+}
+
+export async function publishSubjectPaperFromDraft(params: {
+  subjectId: string;
+  category: PaperCategory;
+  title: string;
+  year?: string;
+  draftPath: string;
+  draftBucket: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'File service is currently unavailable.' };
+  }
+  const encoded = encodeMeta({
+    title: params.title.trim(),
+    year: params.year?.trim() || undefined,
+  });
+  const targetPath = `${params.subjectId}/${params.category}/${Date.now()}__${encoded}.pdf`;
+  const { error: moveError } = await supabase.storage
+    .from(params.draftBucket)
+    .move(params.draftPath, targetPath);
+
+  if (moveError) {
+    const dl = await supabase.storage.from(params.draftBucket).download(params.draftPath);
+    if (dl.error || !dl.data) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(moveError.message, 'Unable to publish draft PDF.'),
+      };
+    }
+    const up = await supabase.storage
+      .from(params.draftBucket)
+      .upload(targetPath, dl.data, { contentType: 'application/pdf', upsert: false });
+    if (up.error) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(up.error.message, 'Unable to publish draft PDF.'),
+      };
+    }
+    await supabase.storage.from(params.draftBucket).remove([params.draftPath]);
+  }
+
+  notifySubjectPapersChange();
+  return { ok: true };
+}
+
+export async function updateSubjectPaper(
+  paper: SubjectPaper,
+  params: { title: string; year?: string; file?: File | null }
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'File service is currently unavailable.' };
+  }
+
+  const cleanTitle =
+    stripPdfExtension(params.title) ||
+    (params.file ? stripPdfExtension(params.file.name) : '') ||
+    stripPdfExtension(paper.fileName) ||
+    stripPdfExtension(paper.title) ||
+    'Question Paper';
+
+  if (params.file) {
+    const pdfCheck = await validatePdfFile(params.file);
+    if (!pdfCheck.valid) {
+      return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+    }
+  }
+
+  const encoded = encodeMeta({
+    title: cleanTitle,
+    year: params.year?.trim() || undefined,
+  });
+  const newPath = `${paper.subjectId}/${paper.category}/${Date.now()}__${encoded}.pdf`;
+
+  if (params.file) {
+    const { error: upError } = await supabase.storage
+      .from(paper.bucket)
+      .upload(newPath, params.file, {
+        contentType: 'application/pdf',
+        upsert: false,
+      });
+
+    if (upError) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(upError.message, 'Unable to update PDF.'),
+      };
+    }
+
+    if (paper.path && paper.path !== newPath) {
+      await supabase.storage.from(paper.bucket).remove([paper.path]);
+    }
+
+    notifySubjectPapersChange();
+    return { ok: true };
+  }
+
+  if (paper.path !== newPath) {
+    const { error: moveError } = await supabase.storage
+      .from(paper.bucket)
+      .move(paper.path, newPath);
+
+    if (moveError) {
+      const dl = await supabase.storage.from(paper.bucket).download(paper.path);
+      if (dl.error || !dl.data) {
+        return {
+          ok: false,
+          error: sanitizeErrorMessage(moveError.message, 'Unable to update paper title.'),
+        };
+      }
+      const up = await supabase.storage
+        .from(paper.bucket)
+        .upload(newPath, dl.data, { contentType: 'application/pdf', upsert: false });
+      if (up.error) {
+        return {
+          ok: false,
+          error: sanitizeErrorMessage(up.error.message, 'Unable to update paper title.'),
+        };
+      }
+      await supabase.storage.from(paper.bucket).remove([paper.path]);
+    }
+  }
+
+  notifySubjectPapersChange();
+  return { ok: true };
+}
+
+export async function deleteSubjectPaper(
+  paper: SubjectPaper
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'File service is currently unavailable.' };
+  }
+
+  const { error } = await supabase.storage
+    .from(paper.bucket)
+    .remove([paper.path]);
+
+  if (error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to delete PDF.') };
+  }
+
+  notifySubjectPapersChange();
+  return { ok: true };
+}
+
+export async function getPaperViewUrl(
+  paper: SubjectPaper,
+  options?: { bypassCache?: boolean }
+): Promise<{ url: string | null; error?: string }> {
+  if (!supabase) {
+    return { url: null, error: 'File service is currently unavailable.' };
+  }
+
+  if (await isCurrentSessionBlockedStudent()) {
+    return { url: null, error: 'Your Account is Blocked. Please contact Admin.' };
+  }
+
+  const resolved = await resolveStorageBucket();
+  return resolveReliableStorageViewUrl({
+    client: supabase,
+    filePath: paper.path,
+    candidateBuckets: [paper.bucket, resolved.bucket || '', ...CANDIDATE_BUCKETS],
+    bypassCache: options?.bypassCache,
+  });
+}
+
+export async function downloadSubjectPaper(
+  paper: SubjectPaper
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'File service is currently unavailable.' };
+  }
+  if (await isCurrentSessionBlockedStudent()) {
+    return { ok: false, error: 'Your Account is Blocked. Please contact Admin.' };
+  }
+
+  const { data, error } = await supabase.storage
+    .from(paper.bucket)
+    .download(paper.path);
+
+  if (!error && data) {
+    const objectUrl = URL.createObjectURL(data);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = paper.fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    return { ok: true };
+  }
+
+  const viewRes = await getPaperViewUrl(paper);
+  if (viewRes.url) {
+    try {
+      const response = await fetch(viewRes.url);
+      if (response.ok) {
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = paper.fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        return { ok: true };
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  return { ok: false, error: error?.message || 'Unable to download PDF.' };
+}
+
+function isMissingTableOrColumnError(message: string, code?: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST204' ||
+    code === '42P01' ||
+    code === '42703' ||
+    lower.includes('schema cache') ||
+    lower.includes('does not exist')
+  );
+}
+
+function isMissingRpcOrTableError(message: string, code?: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST204' ||
+    code === 'PGRST202' ||
+    code === '42P01' ||
+    code === '42883' ||
+    code === '42703' ||
+    lower.includes('schema cache') ||
+    lower.includes('does not exist')
+  );
+}
+
+export function normalizeMcqSubjectKey(subjectId: string): string {
+  const lower = (subjectId || '').trim().toLowerCase();
+  if (
+    lower === 'book-keeping' ||
+    lower === 'book keeping' ||
+    lower === 'bk' ||
+    lower === 'b.k.' ||
+    lower === 'b.k' ||
+    lower === 'book keeping & accountancy'
+  ) {
+    return 'book-keeping';
+  }
+  if (lower === 'economics' || lower === 'eco') return 'economics';
+  if (lower === 'ocm' || lower === 'organisation of commerce & management') return 'ocm';
+  if (lower === 'sp' || lower === 's.p.' || lower === 'secretarial practice') return 'sp';
+  if (lower === 'mathematics' || lower === 'maths' || lower === 'math') return 'mathematics';
+  if (lower === 'english' || lower === 'eng') return 'english';
+  if (lower === 'it' || lower === 'i.t.' || lower === 'i.t' || lower === 'information technology') {
+    return 'it';
+  }
+  if (
+    lower === 'physical-education' ||
+    lower === 'physical education' ||
+    lower === 'pe' ||
+    lower === 'p.e.'
+  ) {
+    return 'physical-education';
+  }
+  return lower;
+}
+
+function parseCorrectIndexValue(raw: unknown, opts?: [string, string, string, string]): 0 | 1 | 2 | 3 | undefined {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 3) {
+    return raw as 0 | 1 | 2 | 3;
+  }
+  if (typeof raw !== 'string') return undefined;
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'A' || upper === 'OPTION A' || upper === '0') return 0;
+  if (upper === 'B' || upper === 'OPTION B' || upper === '1') return 1;
+  if (upper === 'C' || upper === 'OPTION C' || upper === '2') return 2;
+  if (upper === 'D' || upper === 'OPTION D' || upper === '3') return 3;
+  if (opts) {
+    const lower = raw.trim().toLowerCase();
+    const matchIdx = opts.findIndex((o) => o.trim().toLowerCase() === lower);
+    if (matchIdx >= 0 && matchIdx <= 3) return matchIdx as 0 | 1 | 2 | 3;
+  }
+  return undefined;
+}
+
+function groupMcqRows(rawRows: Record<string, unknown>[], subjectId?: string): McqTest[] {
+  const normReq = subjectId ? normalizeMcqSubjectKey(subjectId) : '';
+  const filteredRows = normReq
+    ? rawRows.filter((row) => {
+        const rowSubject =
+          typeof row.subject_id === 'string' ? row.subject_id.trim() : '';
+        return !rowSubject || normalizeMcqSubjectKey(rowSubject) === normReq;
+      })
+    : rawRows;
+
+  if (filteredRows.length === 0) {
+    return [];
+  }
+
+  const groups = new Map<string, McqTest>();
+  let fallbackBatchIndex = 0;
+  let lastBatchTimeMs = 0;
+  let lastBatchKey = '';
+
+  for (let i = 0; i < filteredRows.length; i++) {
+    const row = filteredRows[i];
+    const rowId = String(row.id ?? `mcq-${i}`);
+    const rawQuestion =
+      typeof row.question === 'string'
+        ? row.question
+        : typeof row.question_text === 'string'
+        ? row.question_text
+        : '';
+    const questionText = rawQuestion.trim();
+    if (!questionText) continue;
+
+    const options: [string, string, string, string] = [
+      typeof row.option_a === 'string' ? row.option_a : '',
+      typeof row.option_b === 'string' ? row.option_b : '',
+      typeof row.option_c === 'string' ? row.option_c : '',
+      typeof row.option_d === 'string' ? row.option_d : '',
+    ];
+    const createdAt =
+      typeof row.created_at === 'string'
+        ? row.created_at
+        : new Date().toISOString();
+
+    const rowSubjectNorm =
+      normalizeMcqSubjectKey(
+        typeof row.subject_id === 'string' ? row.subject_id : ''
+      ) ||
+      normReq ||
+      'english';
+    const explicitGroupId =
+      typeof row.test_group_id === 'string' ? row.test_group_id.trim() : '';
+    const explicitTitle =
+      typeof row.test_title === 'string' ? row.test_title.trim() : '';
+    const explicitLimit =
+      typeof row.time_limit_minutes === 'number' &&
+      Number.isFinite(row.time_limit_minutes) &&
+      row.time_limit_minutes > 0
+        ? Math.round(row.time_limit_minutes)
+        : 15;
+    const isActive = row.is_active === false ? false : true;
+    const correctIndex = parseCorrectIndexValue(row.correct_answer, options);
+    const explanation =
+      typeof row.explanation === 'string' ? row.explanation.trim() : '';
+
+    let groupKey = explicitGroupId || explicitTitle;
+    if (!groupKey) {
+      const ts = Date.parse(createdAt);
+      const safeTs = Number.isFinite(ts) ? ts : Date.now();
+      if (!lastBatchKey || Math.abs(lastBatchTimeMs - safeTs) > 5000) {
+        fallbackBatchIndex += 1;
+        lastBatchKey = `batch-${fallbackBatchIndex}`;
+      }
+      lastBatchTimeMs = safeTs;
+      groupKey = lastBatchKey;
+    }
+
+    const mapKey = normReq ? groupKey : `${rowSubjectNorm}::${groupKey}`;
+
+    const questionItem: McqQuestion = {
+      id: rowId,
+      question: questionText,
+      options,
+      ...(correctIndex !== undefined ? { correctIndex } : {}),
+      ...(explanation ? { explanation } : {}),
+    };
+
+    const existing = groups.get(mapKey);
+    if (existing) {
+      existing.questions.push(questionItem);
+      if (!isActive) existing.isActive = false;
+    } else {
+      groups.set(mapKey, {
+        id: groupKey,
+        subjectId: rowSubjectNorm,
+        title: explicitTitle || 'Online MCQ Test',
+        timeLimitMinutes: explicitLimit,
+        isActive,
+        questions: [questionItem],
+        createdAt,
+      });
+    }
+  }
+
+  return Array.from(groups.values());
+}
+
+export async function fetchMcqTests(
+  subjectId: string,
+  clientOrOptions?:
+    | SupabaseClient
+    | null
+    | { clientOverride?: SupabaseClient | null; isAdmin?: boolean }
+): Promise<{ ok: boolean; tests: McqTest[]; error?: string }> {
+  const isOptionsObj =
+    clientOrOptions &&
+    typeof clientOrOptions === 'object' &&
+    ('isAdmin' in clientOrOptions || 'clientOverride' in clientOrOptions);
+
+  const client = isOptionsObj
+    ? clientOrOptions.clientOverride !== undefined
+      ? clientOrOptions.clientOverride
+      : supabase
+    : clientOrOptions !== undefined
+    ? (clientOrOptions as SupabaseClient | null)
+    : supabase;
+
+  const isAdmin = isOptionsObj ? Boolean(clientOrOptions.isAdmin) : false;
+
+  if (!client) {
+    return { ok: true, tests: [] };
+  }
+
+  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+  if (sessionErr || !sessionData?.session?.user) {
+    return { ok: true, tests: [] };
+  }
+
+  const normalizedSubject = subjectId
+    ? normalizeMcqSubjectKey(subjectId) || subjectId
+    : '';
+
+  if (isAdmin) {
+    const adminRpc = await client.rpc('get_admin_mcq_tests', {
+      p_subject_id: normalizedSubject || null,
+    });
+    if (!adminRpc.error) {
+      const rows = (Array.isArray(adminRpc.data) ? adminRpc.data : []) as Record<string, unknown>[];
+      return { ok: true, tests: groupMcqRows(rows, normalizedSubject) };
+    }
+    if (!isMissingRpcOrTableError(adminRpc.error.message, (adminRpc.error as { code?: string }).code)) {
+      if (import.meta.env.DEV) {
+        console.warn('[McqTests] Admin RPC fallback:', adminRpc.error.message);
+      }
+    }
+  }
+
+  const { data, error } = await client.rpc('get_student_mcq_tests', {
+    p_subject_id: normalizedSubject || null,
+  });
+
+  if (error) {
+    if (isMissingRpcOrTableError(error.message, (error as { code?: string }).code)) {
+      const selectCols = isAdmin
+        ? 'id, subject_id, test_group_id, test_title, time_limit_minutes, is_active, question, option_a, option_b, option_c, option_d, correct_answer, created_at'
+        : 'id, subject_id, test_group_id, test_title, time_limit_minutes, is_active, question, option_a, option_b, option_c, option_d, created_at';
+
+      const direct = await client
+        .from('mcq_tests')
+        .select(selectCols)
+        .order('created_at', { ascending: false });
+
+      if (direct.error) {
+        if (import.meta.env.DEV) {
+          console.warn('[McqTests] Direct fallback failed:', direct.error.message);
+        }
+        return { ok: true, tests: [] };
+      }
+      const directRows = (Array.isArray(direct.data) ? direct.data : []) as unknown as Record<string, unknown>[];
+      const filteredActive = isAdmin
+        ? directRows
+        : directRows.filter((r) => r.is_active !== false);
+      return { ok: true, tests: groupMcqRows(filteredActive, normalizedSubject) };
+    }
+    return {
+      ok: false,
+      tests: [],
+      error: sanitizeErrorMessage(error.message, 'Unable to load MCQ tests.'),
+    };
+  }
+
+  const rawRows = (Array.isArray(data) ? data : []) as Record<string, unknown>[];
+  return { ok: true, tests: groupMcqRows(rawRows, normalizedSubject) };
+}
+
+export async function fetchAllMcqTests(options?: {
+  isAdmin?: boolean;
+  clientOverride?: SupabaseClient | null;
+}): Promise<{ ok: boolean; tests: McqTest[]; error?: string }> {
+  return fetchMcqTests('', options);
+}
+
+export async function submitMcqTest(
+  params: {
+    subjectId: string;
+    test: McqTest;
+    selectedAnswers: Record<string, number>;
+    timeTakenSeconds?: number;
+  },
+  clientOverride?: SupabaseClient | null
+): Promise<{ ok: boolean; result?: McqSubmissionResult; error?: string }> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  if (!client) {
+    return { ok: false, error: 'Unable to connect right now. Please refresh and try again.' };
+  }
+
+  const sanitizedAnswers: Record<string, number> = {};
+  for (const q of params.test.questions) {
+    const val = params.selectedAnswers[q.id];
+    if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 3) {
+      sanitizedAnswers[q.id] = val;
+    }
+  }
+
+  const attemptedCount = Object.keys(sanitizedAnswers).length;
+  const timeTakenSeconds = Math.max(0, Math.round(params.timeTakenSeconds ?? 0));
+
+  const uuidRegex =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const questionIds = params.test.questions
+    .map((q) => q.id)
+    .filter((id) => uuidRegex.test(id));
+
+  let { data, error } = await client.rpc('submit_mcq_test', {
+    p_subject_id: params.subjectId,
+    p_test_id: params.test.id,
+    p_answers: sanitizedAnswers,
+    p_question_ids: questionIds.length > 0 ? questionIds : null,
+    p_time_taken_seconds: timeTakenSeconds,
+  });
+
+  // Backward-compatible 4-arg fallback if Phase 8 SQL isn't applied yet
+  if (
+    error &&
+    isMissingRpcOrTableError(error.message, (error as { code?: string }).code)
+  ) {
+    const legacyCall = await client.rpc('submit_mcq_test', {
+      p_subject_id: params.subjectId,
+      p_test_id: params.test.id,
+      p_answers: sanitizedAnswers,
+      p_question_ids: questionIds.length > 0 ? questionIds : null,
+    });
+    data = legacyCall.data;
+    error = legacyCall.error;
+  }
+
+  if (error) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(error.message, 'Unable to submit test right now. Please try again.'),
+    };
+  }
+
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: 'Invalid grading response received.' };
+  }
+
+  const payload = data as Record<string, unknown>;
+  const rawResults =
+    payload.question_results && typeof payload.question_results === 'object'
+      ? (payload.question_results as Record<string, unknown>)
+      : {};
+
+  const questionResults: Record<string, McqQuestionSubmissionResult> = {};
+  for (const [qId, item] of Object.entries(rawResults)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawCorrectIdx = Number(rec.correct_index);
+    const correctIndex: 0 | 1 | 2 | 3 =
+      rawCorrectIdx === 1 || rawCorrectIdx === 2 || rawCorrectIdx === 3
+        ? rawCorrectIdx
+        : 0;
+    const rawChosen = rec.chosen_index;
+    const chosenIndex =
+      typeof rawChosen === 'number' && Number.isInteger(rawChosen)
+        ? rawChosen
+        : null;
+    const serverExplanation =
+      typeof rec.explanation === 'string' && rec.explanation.trim()
+        ? rec.explanation.trim()
+        : undefined;
+    const localExplanation = params.test.questions.find((q) => q.id === qId)?.explanation;
+    questionResults[qId] = {
+      chosenIndex,
+      correctIndex,
+      isCorrect: rec.is_correct === true,
+      explanation: serverExplanation || localExplanation,
+    };
+  }
+
+  const total =
+    typeof payload.total === 'number' && Number.isFinite(payload.total)
+      ? payload.total
+      : params.test.questions.length;
+  const attempted =
+    typeof payload.attempted === 'number' && Number.isFinite(payload.attempted)
+      ? payload.attempted
+      : attemptedCount;
+  const correct =
+    typeof payload.correct === 'number' && Number.isFinite(payload.correct)
+      ? payload.correct
+      : 0;
+  const wrong =
+    typeof payload.wrong === 'number' && Number.isFinite(payload.wrong)
+      ? payload.wrong
+      : Math.max(0, attempted - correct);
+  const percent =
+    typeof payload.percent === 'number' && Number.isFinite(payload.percent)
+      ? payload.percent
+      : total > 0
+      ? Math.round((correct / total) * 100)
+      : 0;
+  const passed =
+    typeof payload.passed === 'boolean' ? payload.passed : percent >= 40;
+  const finalTimeTaken =
+    typeof payload.time_taken_seconds === 'number' &&
+    Number.isFinite(payload.time_taken_seconds)
+      ? payload.time_taken_seconds
+      : timeTakenSeconds;
+
+  notifyMcqTestsChange();
+
+  return {
+    ok: true,
+    result: {
+      correct,
+      wrong,
+      attempted,
+      total,
+      percent,
+      passed,
+      timeTakenSeconds: finalTimeTaken,
+      attemptedAt:
+        typeof payload.attempted_at === 'string' ? payload.attempted_at : undefined,
+      duplicateSuppressed: payload.duplicate_suppressed === true,
+      alreadyAttempted:
+        payload.already_attempted === true || payload.duplicate_suppressed === true,
+      questionResults,
+    },
+  };
+}
+
+export async function createMcqTest(params: {
+  subjectId: string;
+  title: string;
+  timeLimitMinutes: number;
+  questions: McqQuestion[];
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'Database connection is not ready.' };
+  }
+
+  const groupId = `test-${Date.now()}`;
+  const cleanTitle = params.title.trim();
+  const cleanLimit = Math.max(1, Math.round(params.timeLimitMinutes));
+  const normSubject = normalizeMcqSubjectKey(params.subjectId) || params.subjectId;
+  const letters = ['A', 'B', 'C', 'D'] as const;
+
+  const rpcQuestions = params.questions.map((q) => ({
+    question: q.question.trim(),
+    option_a: q.options[0].trim(),
+    option_b: q.options[1].trim(),
+    option_c: q.options[2].trim(),
+    option_d: q.options[3].trim(),
+    correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+    explanation: (q.explanation || '').trim(),
+  }));
+
+  const rpcRes = await supabase.rpc('admin_save_mcq_test', {
+    p_test_group_id: groupId,
+    p_subject_id: normSubject,
+    p_test_title: cleanTitle,
+    p_time_limit_minutes: cleanLimit,
+    p_is_active: true,
+    p_questions: rpcQuestions,
+  });
+
+  if (!rpcRes.error) {
+    notifyMcqTestsChange();
+    return { ok: true };
+  }
+
+  if (!isMissingRpcOrTableError(rpcRes.error.message, (rpcRes.error as { code?: string }).code)) {
+    return { ok: false, error: sanitizeErrorMessage(rpcRes.error.message, 'Unable to save MCQ test.') };
+  }
+
+  // Fallback for pre-Phase-8 databases
+  const fullRows = params.questions.map((q) => ({
+    subject_id: normSubject,
+    test_group_id: groupId,
+    test_title: cleanTitle,
+    time_limit_minutes: cleanLimit,
+    is_active: true,
+    question: q.question.trim(),
+    option_a: q.options[0].trim(),
+    option_b: q.options[1].trim(),
+    option_c: q.options[2].trim(),
+    option_d: q.options[3].trim(),
+    correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+  }));
+
+  const { error } = await supabase.from('mcq_tests').insert(fullRows);
+
+  if (error) {
+    if (isMissingTableOrColumnError(error.message, (error as { code?: string }).code)) {
+      const coreRows = fullRows.map(({ is_active: _omit, ...rest }) => rest);
+      const { error: fallbackError } = await supabase
+        .from('mcq_tests')
+        .insert(coreRows);
+
+      if (fallbackError) {
+        return { ok: false, error: sanitizeErrorMessage(fallbackError.message, 'Unable to save MCQ test.') };
+      }
+
+      notifyMcqTestsChange();
+      return { ok: true };
+    }
+
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to save MCQ test.') };
+  }
+
+  notifyMcqTestsChange();
+  return { ok: true };
+}
+
+export async function updateMcqTest(params: {
+  existingTest: McqTest;
+  subjectId: string;
+  title: string;
+  timeLimitMinutes: number;
+  questions: McqQuestion[];
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'Database connection is not ready.' };
+  }
+
+  const cleanTitle = params.title.trim();
+  const cleanLimit = Math.max(1, Math.round(params.timeLimitMinutes));
+  const normSubject = normalizeMcqSubjectKey(params.subjectId) || params.subjectId;
+  const letters = ['A', 'B', 'C', 'D'] as const;
+  const groupId = params.existingTest.id.startsWith('batch-')
+    ? `test-${Date.now()}`
+    : params.existingTest.id;
+
+  const rpcQuestions = params.questions.map((q) => ({
+    question: q.question.trim(),
+    option_a: q.options[0].trim(),
+    option_b: q.options[1].trim(),
+    option_c: q.options[2].trim(),
+    option_d: q.options[3].trim(),
+    correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+    explanation: (q.explanation || '').trim(),
+  }));
+
+  const rpcRes = await supabase.rpc('admin_save_mcq_test', {
+    p_test_group_id: groupId,
+    p_subject_id: normSubject,
+    p_test_title: cleanTitle,
+    p_time_limit_minutes: cleanLimit,
+    p_is_active: params.existingTest.isActive,
+    p_questions: rpcQuestions,
+  });
+
+  if (!rpcRes.error) {
+    notifyMcqTestsChange();
+    return { ok: true };
+  }
+
+  if (!isMissingRpcOrTableError(rpcRes.error.message, (rpcRes.error as { code?: string }).code)) {
+    return { ok: false, error: sanitizeErrorMessage(rpcRes.error.message, 'Unable to update MCQ test.') };
+  }
+
+  // Fallback for pre-Phase-8 databases
+  const oldIds = params.existingTest.questions.map((q) => q.id).filter(Boolean);
+  if (oldIds.length > 0) {
+    const { error: delErr } = await supabase
+      .from('mcq_tests')
+      .delete()
+      .in('id', oldIds);
+    if (delErr) {
+      return { ok: false, error: sanitizeErrorMessage(delErr.message, 'Unable to update MCQ test.') };
+    }
+  }
+
+  const newRows = params.questions.map((q) => ({
+    subject_id: normSubject,
+    test_group_id: groupId,
+    test_title: cleanTitle,
+    time_limit_minutes: cleanLimit,
+    is_active: params.existingTest.isActive,
+    question: q.question.trim(),
+    option_a: q.options[0].trim(),
+    option_b: q.options[1].trim(),
+    option_c: q.options[2].trim(),
+    option_d: q.options[3].trim(),
+    correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+  }));
+
+  const { error } = await supabase.from('mcq_tests').insert(newRows);
+  if (error) {
+    if (isMissingTableOrColumnError(error.message, (error as { code?: string }).code)) {
+      const fallbackRows = newRows.map(({ is_active: _omit, ...rest }) => rest);
+      const { error: fbErr } = await supabase.from('mcq_tests').insert(fallbackRows);
+      if (fbErr) return { ok: false, error: sanitizeErrorMessage(fbErr.message, 'Unable to update MCQ test.') };
+      notifyMcqTestsChange();
+      return { ok: true };
+    }
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to update MCQ test.') };
+  }
+
+  notifyMcqTestsChange();
+  return { ok: true };
+}
+
+export async function toggleMcqTestActive(
+  test: McqTest,
+  nextActive: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'Database connection is not ready.' };
+  }
+  const ids = test.questions.map((q) => q.id).filter(Boolean);
+  if (ids.length === 0) return { ok: true };
+
+  // Sync mcq_questions if present
+  const qRes = await supabase
+    .from('mcq_questions')
+    .update({ is_active: nextActive })
+    .in('id', ids);
+
+  const { error } = await supabase
+    .from('mcq_tests')
+    .update({ is_active: nextActive })
+    .in('id', ids);
+
+  if (error && qRes.error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to update test status.') };
+  }
+
+  notifyMcqTestsChange();
+  return { ok: true };
+}
+
+export async function deleteMcqTest(
+  test: McqTest
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: false, error: 'Database connection is not ready.' };
+  }
+
+  const ids = test.questions.map((q) => q.id).filter(Boolean);
+
+  const rpcRes = await supabase.rpc('admin_delete_mcq_test', {
+    p_test_group_id: test.id,
+    p_question_ids: ids.length > 0 ? ids : null,
+  });
+
+  if (!rpcRes.error) {
+    notifyMcqTestsChange();
+    return { ok: true };
+  }
+
+  if (!isMissingRpcOrTableError(rpcRes.error.message, (rpcRes.error as { code?: string }).code)) {
+    return { ok: false, error: sanitizeErrorMessage(rpcRes.error.message, 'Unable to delete MCQ test.') };
+  }
+
+  if (ids.length === 0) {
+    return { ok: true };
+  }
+
+  const { error } = await supabase.from('mcq_tests').delete().in('id', ids);
+  if (error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to delete MCQ test.') };
+  }
+
+  notifyMcqTestsChange();
+  return { ok: true };
+}
+
+export function subscribeMcqTests(onUpdate: () => void): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+
+  let debounceTimer: number | null = null;
+  const trigger = () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      onUpdate();
+    }, 150);
+  };
+
+  const channel = client
+    .channel(`mcq-tests-live-${Math.random().toString(36).slice(2)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'mcq_tests' },
+      trigger
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'mcq_questions' },
+      trigger
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'mcq_results' },
+      trigger
+    )
+    .subscribe();
+
+  window.addEventListener(MCQ_EVENT, trigger);
+
+  return () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    window.removeEventListener(MCQ_EVENT, trigger);
+    void client.removeChannel(channel);
+  };
+}
+
+function normalizeQuestionResultsMap(
+  raw: unknown
+): Record<string, McqQuestionSubmissionResult> {
+  const out: Record<string, McqQuestionSubmissionResult> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [qId, item] of Object.entries(raw as Record<string, unknown>)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawCorrectIdx = Number(rec.correct_index);
+    const correctIndex: 0 | 1 | 2 | 3 =
+      rawCorrectIdx === 1 || rawCorrectIdx === 2 || rawCorrectIdx === 3
+        ? rawCorrectIdx
+        : 0;
+    const rawChosen = rec.chosen_index;
+    const chosenIndex =
+      typeof rawChosen === 'number' && Number.isInteger(rawChosen)
+        ? rawChosen
+        : null;
+    out[qId] = {
+      chosenIndex,
+      correctIndex,
+      isCorrect: rec.is_correct === true,
+      explanation:
+        typeof rec.explanation === 'string' && rec.explanation.trim()
+          ? rec.explanation.trim()
+          : undefined,
+    };
+  }
+  return out;
+}
+
+export async function fetchStudentMcqAttempts(
+  subjectId?: string,
+  clientOverride?: SupabaseClient | null
+): Promise<{ ok: boolean; attempts: McqAttemptRecord[]; error?: string }> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  if (!client) {
+    return { ok: true, attempts: [] };
+  }
+
+  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+  if (sessionErr || !sessionData?.session?.user) {
+    return { ok: true, attempts: [] };
+  }
+
+  const { data, error } = await client.rpc('get_student_mcq_attempts', {
+    p_subject_id: subjectId ? subjectId.trim() : null,
+  });
+
+  if (error) {
+    if (isMissingRpcOrTableError(error.message, (error as { code?: string }).code)) {
+      return { ok: true, attempts: [] };
+    }
+    return { ok: false, attempts: [], error: error.message };
+  }
+
+  const rows = (Array.isArray(data) ? data : []) as Record<string, unknown>[];
+  const attempts: McqAttemptRecord[] = rows.map((row) => ({
+    id: String(row.id ?? ''),
+    studentId: String(row.student_id ?? ''),
+    studentName:
+      typeof row.student_name === 'string' && row.student_name.trim()
+        ? row.student_name.trim()
+        : 'Student',
+    studentEmail:
+      typeof row.student_email === 'string' ? row.student_email.trim() : '',
+    subjectId: typeof row.subject_id === 'string' ? row.subject_id.trim() : '',
+    testKey: typeof row.test_key === 'string' ? row.test_key.trim() : '',
+    testTitle:
+      typeof row.test_title === 'string' && row.test_title.trim()
+        ? row.test_title.trim()
+        : 'Online MCQ Test',
+    marksObtained: Number(row.marks_obtained ?? 0),
+    totalMarks: Math.max(1, Number(row.total_marks ?? 1)),
+    percent: Math.max(0, Math.min(100, Number(row.percent ?? 0))),
+    questionResults: normalizeQuestionResultsMap(row.question_results),
+    submittedAt:
+      typeof row.submitted_at === 'string'
+        ? row.submitted_at
+        : new Date().toISOString(),
+  }));
+
+  return { ok: true, attempts };
+}
+
+export async function fetchAllMcqResults(
+  clientOverride?: SupabaseClient | null
+): Promise<{ ok: boolean; results: McqResultRecord[]; error?: string }> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  if (!client) {
+    return { ok: true, results: [] };
+  }
+
+  const rpcRes = await client.rpc('get_admin_mcq_results');
+  if (!rpcRes.error) {
+    const rows = (Array.isArray(rpcRes.data) ? rpcRes.data : []) as Record<string, unknown>[];
+    const results: McqResultRecord[] = rows.map((row) => {
+      const totalQ = Math.max(1, Number(row.total_questions ?? 1));
+      const correctCount = Math.max(0, Number(row.correct_count ?? 0));
+      const attemptedCount = Math.max(0, Number(row.attempted_count ?? 0));
+      const wrongCount = Math.max(0, Number(row.wrong_count ?? 0));
+      const scorePercent = Math.max(0, Math.min(100, Number(row.score_percent ?? 0)));
+      return {
+        id: String(row.id ?? ''),
+        studentId: String(row.student_id ?? ''),
+        studentName:
+          typeof row.student_name === 'string' && row.student_name.trim()
+            ? row.student_name.trim()
+            : 'Student',
+        studentEmail:
+          typeof row.student_email === 'string' ? row.student_email.trim() : '',
+        division:
+          typeof row.division === 'string' && row.division.trim()
+            ? row.division.trim()
+            : '-',
+        rollNo:
+          typeof row.roll_no === 'string' && row.roll_no.trim()
+            ? row.roll_no.trim()
+            : '-',
+        subjectId: typeof row.subject_id === 'string' ? row.subject_id.trim() : '',
+        testKey: typeof row.test_key === 'string' ? row.test_key.trim() : '',
+        testTitle:
+          typeof row.test_title === 'string' && row.test_title.trim()
+            ? row.test_title.trim()
+            : 'Online MCQ Test',
+        totalQuestions: totalQ,
+        attemptedCount,
+        correctCount,
+        wrongCount,
+        scorePercent,
+        passed: row.passed === true || scorePercent >= 40,
+        timeTakenSeconds: Math.max(0, Number(row.time_taken_seconds ?? 0)),
+        submittedAt:
+          typeof row.submitted_at === 'string'
+            ? row.submitted_at
+            : new Date().toISOString(),
+      };
+    });
+
+    if (results.length > 0) {
+      return { ok: true, results };
+    }
+  }
+
+  // Fallback to legacy mcq_test_attempts if mcq_results RPC is empty or not migrated yet
+  const attemptsRes = await fetchStudentMcqAttempts(undefined, client);
+  if (!attemptsRes.ok) {
+    return { ok: false, results: [], error: attemptsRes.error };
+  }
+
+  const mapped: McqResultRecord[] = attemptsRes.attempts.map((a) => ({
+    id: a.id,
+    studentId: a.studentId,
+    studentName: a.studentName,
+    studentEmail: a.studentEmail,
+    division: '-',
+    rollNo: '-',
+    subjectId: a.subjectId,
+    testKey: a.testKey,
+    testTitle: a.testTitle,
+    totalQuestions: a.totalMarks,
+    attemptedCount: a.totalMarks,
+    correctCount: a.marksObtained,
+    wrongCount: Math.max(0, a.totalMarks - a.marksObtained),
+    scorePercent: a.percent,
+    passed: a.percent >= 40,
+    timeTakenSeconds: 0,
+    submittedAt: a.submittedAt,
+  }));
+
+  return { ok: true, results: mapped };
+}
+
+export async function fetchMyMcqAttempts(
+  clientOverride?: SupabaseClient | null
+): Promise<{
+  ok: boolean;
+  attemptsByTestKey: Record<string, StudentMcqLockRecord>;
+  error?: string;
+}> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  if (!client) {
+    return { ok: true, attemptsByTestKey: {} };
+  }
+
+  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+  if (sessionErr || !sessionData?.session?.user) {
+    return { ok: true, attemptsByTestKey: {} };
+  }
+
+  const out: Record<string, StudentMcqLockRecord> = {};
+  const mapRowToLock = (row: Record<string, unknown>): StudentMcqLockRecord => {
+    const totalQuestions = Math.max(1, Number(row.total_questions ?? row.total_marks ?? 1));
+    const correctCount = Math.max(0, Number(row.correct_count ?? row.marks_obtained ?? 0));
+    const attemptedCount = Math.max(0, Number(row.attempted_count ?? totalQuestions));
+    const wrongCount = Math.max(
+      0,
+      Number(row.wrong_count ?? Math.max(0, attemptedCount - correctCount))
+    );
+    const scorePercent = Math.max(
+      0,
+      Math.min(100, Number(row.score_percent ?? row.percent ?? 0))
+    );
+    return {
+      testKey: typeof row.test_key === 'string' ? row.test_key.trim() : '',
+      subjectId: typeof row.subject_id === 'string' ? row.subject_id.trim() : '',
+      testTitle:
+        typeof row.test_title === 'string' && row.test_title.trim()
+          ? row.test_title.trim()
+          : 'Online MCQ Test',
+      totalQuestions,
+      attemptedCount,
+      correctCount,
+      wrongCount,
+      scorePercent,
+      passed: row.passed === true || scorePercent >= 40,
+      timeTakenSeconds: Math.max(0, Number(row.time_taken_seconds ?? 0)),
+      questionResults: normalizeQuestionResultsMap(row.question_results),
+      attempted: row.attempted !== false,
+      attemptedAt:
+        typeof row.attempted_at === 'string'
+          ? row.attempted_at
+          : typeof row.submitted_at === 'string'
+          ? row.submitted_at
+          : new Date().toISOString(),
+    };
+  };
+
+  const rpcRes = await client.rpc('get_my_mcq_attempts');
+  if (!rpcRes.error) {
+    const rows = (Array.isArray(rpcRes.data) ? rpcRes.data : []) as Record<string, unknown>[];
+    for (const row of rows) {
+      const rec = mapRowToLock(row);
+      if (rec.testKey) out[rec.testKey] = rec;
+    }
+    return { ok: true, attemptsByTestKey: out };
+  }
+
+  // Fallback for pre-Phase-9 DB: read mcq_results directly (RLS scopes to auth.uid())
+  const { data: userData } = await client.auth.getUser();
+  const uid = userData?.user?.id;
+  if (uid) {
+    const directRes = await client
+      .from('mcq_results')
+      .select(
+        'test_key, subject_id, test_title, total_questions, attempted_count, correct_count, wrong_count, score_percent, passed, time_taken_seconds, question_results, submitted_at'
+      )
+      .eq('student_id', uid);
+
+    if (!directRes.error && Array.isArray(directRes.data)) {
+      for (const row of directRes.data as unknown as Record<string, unknown>[]) {
+        const rec = mapRowToLock(row);
+        if (rec.testKey && !out[rec.testKey]) {
+          out[rec.testKey] = rec;
+        }
+      }
+    }
+  }
+
+  // Also check legacy mcq_test_attempts via get_student_mcq_attempts
+  const legacyRes = await fetchStudentMcqAttempts(undefined, client);
+  if (legacyRes.ok) {
+    for (const a of legacyRes.attempts) {
+      if (uid && a.studentId && a.studentId !== uid) continue;
+      if (!a.testKey || out[a.testKey]) continue;
+      out[a.testKey] = {
+        testKey: a.testKey,
+        subjectId: a.subjectId,
+        testTitle: a.testTitle,
+        totalQuestions: a.totalMarks,
+        attemptedCount: a.totalMarks,
+        correctCount: a.marksObtained,
+        wrongCount: Math.max(0, a.totalMarks - a.marksObtained),
+        scorePercent: a.percent,
+        passed: a.percent >= 40,
+        timeTakenSeconds: 0,
+        questionResults: a.questionResults,
+        attempted: true,
+        attemptedAt: a.submittedAt,
+      };
+    }
+  }
+
+  return { ok: true, attemptsByTestKey: out };
+}
+
+export async function checkStudentMcqAttempt(
+  testId: string,
+  _subjectId?: string,
+  clientOverride?: SupabaseClient | null
+): Promise<{
+  ok: boolean;
+  attempted: boolean;
+  record?: StudentMcqLockRecord;
+  error?: string;
+}> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  const cleanTestId = testId.trim();
+  if (!client || !cleanTestId) {
+    return { ok: false, attempted: false, error: 'Unable to verify test status right now.' };
+  }
+
+  const rpcRes = await client.rpc('check_student_mcq_attempt', {
+    p_test_id: cleanTestId,
+  });
+
+  if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+    const payload = rpcRes.data as Record<string, unknown>;
+    if (payload.attempted !== true) {
+      return { ok: true, attempted: false };
+    }
+    const totalQuestions = Math.max(1, Number(payload.total ?? 1));
+    const correctCount = Math.max(0, Number(payload.correct ?? 0));
+    const attemptedCount = Math.max(0, Number(payload.attempted_count ?? totalQuestions));
+    const wrongCount = Math.max(
+      0,
+      Number(payload.wrong ?? Math.max(0, attemptedCount - correctCount))
+    );
+    const scorePercent = Math.max(0, Math.min(100, Number(payload.percent ?? 0)));
+    return {
+      ok: true,
+      attempted: true,
+      record: {
+        testKey: cleanTestId,
+        subjectId: typeof payload.subject_id === 'string' ? payload.subject_id : '',
+        testTitle:
+          typeof payload.test_title === 'string' && payload.test_title.trim()
+            ? payload.test_title.trim()
+            : 'Online MCQ Test',
+        totalQuestions,
+        attemptedCount,
+        correctCount,
+        wrongCount,
+        scorePercent,
+        passed: payload.passed === true || scorePercent >= 40,
+        timeTakenSeconds: Math.max(0, Number(payload.time_taken_seconds ?? 0)),
+        questionResults: normalizeQuestionResultsMap(payload.question_results),
+        attempted: true,
+        attemptedAt:
+          typeof payload.attempted_at === 'string'
+            ? payload.attempted_at
+            : new Date().toISOString(),
+      },
+    };
+  }
+
+  if (
+    rpcRes.error &&
+    !isMissingRpcOrTableError(rpcRes.error.message, (rpcRes.error as { code?: string }).code)
+  ) {
+    return {
+      ok: false,
+      attempted: false,
+      error: sanitizeErrorMessage(rpcRes.error.message, 'Unable to verify test status right now.'),
+    };
+  }
+
+  // Fallback for pre-Phase-9 DB
+  const allMine = await fetchMyMcqAttempts(client);
+  if (!allMine.ok) {
+    return { ok: false, attempted: false, error: allMine.error };
+  }
+  const existing = allMine.attemptsByTestKey[cleanTestId];
+  return {
+    ok: true,
+    attempted: Boolean(existing),
+    record: existing,
+  };
+}
+
+export async function resetStudentMcqAttempt(
+  studentId: string,
+  subjectId: string,
+  testKey: string,
+  clientOverride?: SupabaseClient | null
+): Promise<{ ok: boolean; error?: string }> {
+  const client = clientOverride !== undefined ? clientOverride : supabase;
+  if (!client) {
+    return { ok: false, error: 'Database connection is not ready.' };
+  }
+
+  const { error } = await client.rpc('reset_mcq_test_attempt', {
+    p_student_id: studentId,
+    p_subject_id: subjectId,
+    p_test_key: testKey,
+  });
+
+  if (error) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(error.message, 'Unable to reset MCQ attempt right now.'),
+    };
+  }
+
+  notifyMcqTestsChange();
+  return { ok: true };
+}

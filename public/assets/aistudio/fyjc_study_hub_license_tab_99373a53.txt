@@ -1,0 +1,313 @@
+================================================================================
+FYJC STUDY HUB - LICENSE TAB COMPLETE SPECIFICATION & IMPLEMENTATION DATA
+================================================================================
+
+PURPOSE:
+Upload this file into an existing FYJC Study Hub Dashboard project in AI Studio
+to build the exact License Tab, Step-by-Step Approval Flow, AI License Key
+Generation, Super Admin Panel, Audit Log, and Security Hardening without
+changing unrelated dashboard tabs.
+
+--------------------------------------------------------------------------------
+1. LICENSE TAB - MAIN FLOW (STEP BY STEP)
+--------------------------------------------------------------------------------
+Step 1: Student registers account (Full Name, Email, Password >= 8 characters).
+Step 2: Student completes Email Verification (6-digit OTP verification).
+Step 3: Student completes Profile (FYJC Stream + Junior College) and saves.
+Step 4: Immediately upon saving, License Status automatically becomes "AWAITING".
+Step 5: Until Super Admin approves the account, License remains "AWAITING".
+Step 6: Once Super Admin clicks "Approve", an AI-generated License Key is
+        created and License Status becomes "ACTIVATED".
+
+--------------------------------------------------------------------------------
+2. LICENSE TAB - BEFORE APPROVE (AWAITING)
+--------------------------------------------------------------------------------
+License Status : Awaiting
+License Key    : ----
+Valid Till     : ----
+
+Rules:
+- Status color: Yellow / Orange (Amber, bold: text-amber-400 font-bold)
+- Key shows only dashes ("----"); NO license key is generated in DB before approval
+- Valid Till shows only dashes ("----")
+
+--------------------------------------------------------------------------------
+3. LICENSE TAB - AFTER APPROVE (ACTIVATED)
+--------------------------------------------------------------------------------
+License Status : ✓ Activated
+License Key    : A7k9-P2mQ-9Zx4-T8bN (Example)
+Valid Till     : 10 April 2027
+
+Rules:
+- Status color: Green, Bold, with Tick icon (text-emerald-400 font-bold + Check icon)
+- Default Valid Till: 10 April 2027 (editable only by Super Admin)
+- If Rejected or Deactivated by Super Admin:
+  - Status shows "Rejected" or "Deactivated" in Red bold (text-red-400 font-bold)
+  - Rejected clears Key and Valid Till back to "----"
+
+--------------------------------------------------------------------------------
+4. LICENSE KEY FORMAT & GENERATION RULES
+--------------------------------------------------------------------------------
+- Format: XXXX-XXXX-XXXX-XXXX (16 alphanumeric characters + 3 hyphens)
+- Allowed Characters: Capital A-Z, Small a-z, Digits 0-9
+- Excluded Confusing Characters: 0, O, o, 1, l, I
+  (Allowed charset: ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789)
+- Regex Validation:
+  ^[A-HJ-NP-Za-km-z2-9]{4}-[A-HJ-NP-Za-km-z2-9]{4}-[A-HJ-NP-Za-km-z2-9]{4}-[A-HJ-NP-Za-km-z2-9]{4}$
+- Must include at least 1 uppercase, 1 lowercase, and 1 digit
+- Must be 100% unique across all students in the database
+- Generated server-side ONLY upon Super Admin approval via @google/genai
+  (model: "gemini-4-hydrogen", JSON responseSchema { licenseKey: string },
+  cryptographic entropy seed in prompt, server-side regex & uniqueness check)
+- Frozen on ONE single straight line (whitespace-nowrap)
+- Copy / Select / Cut / Long Press / Context Menu blocked:
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  onCopy, onCut, onContextMenu -> e.preventDefault(); draggable={false}
+- NEVER stored in localStorage or sessionStorage
+- Strictly isolated: a student can ONLY fetch/view their own license via
+  authenticated GET /api/student/license (no student ID parameter allowed)
+
+--------------------------------------------------------------------------------
+5. TEXTS THAT MUST NOT APPEAR IN THE LICENSE TAB
+--------------------------------------------------------------------------------
+Do NOT display any of these inside the License Tab or License Card:
+- "Current Verification Status for the student"
+- "Unique 16 Character Verification Key"
+- "Academic Subscription Validity"
+- "Expiry Date" / "Expiration Date"
+- Large "FYJC Study Hub" header inside or above the card
+- Any extra text, extra dates, copy buttons, or student edit buttons
+
+ONLY these 3 left-aligned lines appear inside the License Card:
+Line 1: License Status : Activated   (or Awaiting / Deactivated / Rejected)
+Line 2: License Key    : XXXX-XXXX-XXXX-XXXX   (or ----)
+Line 3: Valid Till     : 10 April 2027   (or ----)
+
+Top breadcrumb bar only shows small text: FYJC Study Hub / License
+
+--------------------------------------------------------------------------------
+6. LICENSE CARD & SHIELD DESIGN (NIGHT MODE DARK BLUE GLASS + 3D SHIELD)
+--------------------------------------------------------------------------------
+- Color Combination: Night Mode Dark Blue / Black canvas (#050914),
+  Dark Blue cards (#081635), White text (#FFFFFF), Light Grey labels (#E2E8F0)
+- Card Size: Compact, centered (w-full max-w-[490px], <= 60% desktop width,
+  generous vertical breathing room py-16 sm:py-24, does not cover full screen)
+- Card Style:
+  - Translucent frosted glass background: bg-[#081635]/72 backdrop-blur-md
+  - Rounded corners: rounded-2xl
+  - Subtle glass rim & 3D shadow/glow:
+    border border-blue-300/30
+    shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_22px_50px_-12px_rgba(3,10,30,0.92),0_0_24px_-8px_rgba(59,130,246,0.28)]
+- Grid Layout inside card:
+  grid grid-cols-[auto_auto_1fr] gap-x-3 gap-y-4 sm:gap-y-5 items-baseline text-left
+- 3D Metallic/Glass Shield Behind Card:
+  - Positioned centered behind the card (z-0 behind z-10 front card)
+  - Extends cleanly beyond top, bottom, and sides of the front card
+  - Dark Blue + Light Blue metallic gradient (#2A58B8 -> #122B64 -> #071330),
+    right-half 3D depth facet, top glass bevel highlight, outer/inner metallic rims
+  - Clean crest checkmark circle at upper crest visible above the front card
+  - Sober, professional, official security-seal look (NOT cartoon, NOT driving license)
+
+--------------------------------------------------------------------------------
+7. EXACT REACT COMPONENT CODE: LicenseTab.tsx
+--------------------------------------------------------------------------------
+import { ClipboardEvent, MouseEvent } from "react";
+import { Check } from "lucide-react";
+import { AuthUser } from "../types";
+
+interface LicenseTabProps {
+  student: AuthUser;
+}
+
+export function LicenseTab({ student }: LicenseTabProps) {
+  const isActivated = student.status === "ACTIVATED";
+  const isAwaiting = student.status === "AWAITING";
+  const isRejected = student.status === "REJECTED";
+
+  const showDashes = isAwaiting || isRejected || !student.licenseKey;
+  const displayKey = showDashes ? "----" : student.licenseKey;
+  const displayValidTill =
+    isAwaiting || isRejected || !student.validTill ? "----" : student.validTill;
+
+  const statusLabel = isActivated
+    ? "Activated"
+    : isAwaiting
+      ? "Awaiting"
+      : isRejected
+        ? "Rejected"
+        : "Deactivated";
+
+  const statusColorClass = isActivated
+    ? "text-emerald-400 font-bold"
+    : isAwaiting
+      ? "text-amber-400 font-bold"
+      : "text-red-400 font-bold";
+
+  const blockCopy = (e: ClipboardEvent<HTMLElement>) => {
+    e.preventDefault();
+  };
+
+  const blockContextMenu = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+  };
+
+  return (
+    <div className="py-16 sm:py-24 px-2 flex items-center justify-center">
+      <div className="relative w-full max-w-[490px] flex items-center justify-center">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute h-72 w-72 sm:h-80 sm:w-80 rounded-full bg-blue-500/18 blur-3xl"
+        />
+
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center z-0"
+        >
+          <svg
+            viewBox="0 0 360 400"
+            className="w-[300px] h-[334px] sm:w-[350px] sm:h-[390px] drop-shadow-[0_24px_48px_rgba(3,10,32,0.92)]"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <defs>
+              <linearGradient id="shieldBodyGrad" x1="40" y1="20" x2="320" y2="380" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#2A58B8" stopOpacity="0.92" />
+                <stop offset="45%" stopColor="#122B64" stopOpacity="0.94" />
+                <stop offset="100%" stopColor="#071330" stopOpacity="0.98" />
+              </linearGradient>
+              <linearGradient id="shieldRightDepth" x1="180" y1="20" x2="320" y2="360" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#06102A" stopOpacity="0.05" />
+                <stop offset="100%" stopColor="#030918" stopOpacity="0.52" />
+              </linearGradient>
+              <linearGradient id="shieldOuterRim" x1="180" y1="12" x2="180" y2="388" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#93C5FD" stopOpacity="0.65" />
+                <stop offset="50%" stopColor="#3B82F6" stopOpacity="0.32" />
+                <stop offset="100%" stopColor="#1E3A8A" stopOpacity="0.55" />
+              </linearGradient>
+              <linearGradient id="shieldInnerRim" x1="180" y1="30" x2="180" y2="366" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#DBEAFE" stopOpacity="0.32" />
+                <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.12" />
+              </linearGradient>
+              <linearGradient id="shieldGloss" x1="80" y1="24" x2="220" y2="190" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M180 16L322 62C326 190 282 308 180 384C78 308 34 190 38 62L180 16Z"
+              fill="url(#shieldBodyGrad)"
+              stroke="url(#shieldOuterRim)"
+              strokeWidth="2.2"
+            />
+            <path
+              d="M180 16L322 62C326 190 282 308 180 384V16Z"
+              fill="url(#shieldRightDepth)"
+            />
+            <path
+              d="M180 18L40 63C38 118 45 168 62 214C102 140 162 96 298 60L180 18Z"
+              fill="url(#shieldGloss)"
+            />
+            <path
+              d="M180 32L305 73C308 188 269 294 180 364C91 294 52 188 55 73L180 32Z"
+              stroke="url(#shieldInnerRim)"
+              strokeWidth="1.25"
+            />
+            <circle cx="180" cy="67" r="18" fill="#071534" fillOpacity="0.72" stroke="#60A5FA" strokeOpacity="0.45" strokeWidth="1.4" />
+            <path d="M172.5 67.5L177.5 72.5L188 61.5" stroke="#BFDBFE" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M180 302V346" stroke="#60A5FA" strokeOpacity="0.28" strokeWidth="1.2" strokeLinecap="round" />
+          </svg>
+        </div>
+
+        <section
+          aria-label="Account License Details"
+          onCopy={blockCopy}
+          onCut={blockCopy}
+          onContextMenu={blockContextMenu}
+          style={{ WebkitUserSelect: "none", userSelect: "none", WebkitTouchCallout: "none" }}
+          className="relative z-10 w-full select-none overflow-hidden rounded-2xl bg-[#081635]/72 backdrop-blur-md border border-blue-300/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_22px_50px_-12px_rgba(3,10,30,0.92),0_0_24px_-8px_rgba(59,130,246,0.28)] px-6 py-7 sm:px-8 sm:py-8"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.08] via-transparent to-blue-400/[0.04]"
+          />
+
+          <div className="relative grid grid-cols-[auto_auto_1fr] gap-x-3 gap-y-4 sm:gap-y-5 items-baseline text-left text-sm sm:text-base">
+            <span className="text-slate-200 font-medium whitespace-nowrap">License Status</span>
+            <span className="text-slate-400 font-medium" aria-hidden="true">:</span>
+            <span role="status" className={`inline-flex items-center gap-1.5 whitespace-nowrap ${statusColorClass}`}>
+              {isActivated && <Check className="h-4 w-4 stroke-[2.75]" aria-hidden="true" />}
+              <span>{statusLabel}</span>
+            </span>
+
+            <span className="text-slate-200 font-medium whitespace-nowrap">License Key</span>
+            <span className="text-slate-400 font-medium" aria-hidden="true">:</span>
+            <span
+              onCopy={blockCopy}
+              onCut={blockCopy}
+              onContextMenu={blockContextMenu}
+              draggable={false}
+              style={{ WebkitUserSelect: "none", userSelect: "none", WebkitTouchCallout: "none" }}
+              className="font-mono tabular-nums whitespace-nowrap text-xs sm:text-[15px] font-semibold tracking-wider text-white select-none"
+            >
+              {displayKey}
+            </span>
+
+            <span className="text-slate-200 font-medium whitespace-nowrap">Valid Till</span>
+            <span className="text-slate-400 font-medium" aria-hidden="true">:</span>
+            <span className="font-semibold text-white tabular-nums whitespace-nowrap">
+              {displayValidTill}
+            </span>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+--------------------------------------------------------------------------------
+8. BACKEND API ENDPOINTS & DATA SCHEMA
+--------------------------------------------------------------------------------
+Student Fields:
+- id, role ("STUDENT" | "SUPER_ADMIN"), rollNo, name, email,
+  passwordHash (scrypt salt:hash, min password length 8),
+  stream ("Science" | "Commerce" | "Arts"), college,
+  emailVerified (boolean), profileCompleted (boolean),
+  licenseKey ("" when AWAITING/REJECTED; "XXXX-XXXX-XXXX-XXXX" when APPROVED),
+  status ("AWAITING" | "ACTIVATED" | "REJECTED" | "DEACTIVATED"),
+  validTill ("" when AWAITING/REJECTED; "10 April 2027" when APPROVED), createdAt
+
+Audit Log Fields:
+- id, adminEmail, action ("APPROVE" | "REJECT" | "DEACTIVATE" | "UPDATE_VALID_TILL"),
+  targetStudentId, targetStudentName, targetStudentEmail, details, timestamp
+
+API Routes:
+- POST /api/auth/register         -> Creates pending student + 6-digit OTP
+- POST /api/auth/verify-email     -> Verifies 6-digit OTP using timingSafeEqual
+- POST /api/auth/complete-profile -> Saves stream/college, sets status = "AWAITING", issues Bearer token
+- POST /api/auth/login            -> Verifies scrypt hash + emailVerified + brute-force lockout (5 fails -> 60s 429)
+- POST /api/auth/logout           -> Revokes Bearer token
+- GET  /api/auth/admin-status     -> Checks whether Super Admin is configured
+- POST /api/auth/admin-setup      -> One-time atomic Super Admin claim when ADMIN_PASSCODE unset
+- GET  /api/student/license       -> Auth required; returns ONLY logged-in user's own license
+- GET  /api/study/data            -> Auth required; returns protected subjects/practice/schedule
+- GET  /api/study/notes/:id       -> Auth required; downloads protected chapter note
+- GET  /api/admin/students        -> Super Admin only (403 for students); returns all students
+- GET  /api/admin/audit-logs      -> Super Admin only (403 for students); returns admin audit log
+- POST /api/admin/students/:id/approve -> Super Admin only; generates unique AI key via Gemini, sets ACTIVATED + "10 April 2027", logs action
+- POST /api/admin/students/:id/reject  -> Super Admin only; sets REJECTED, clears key/validTill, logs action
+- PATCH /api/admin/students/:id   -> Super Admin only; toggles DEACTIVATED/ACTIVATED or updates validTill, logs action
+
+--------------------------------------------------------------------------------
+9. SECURITY HARDENING CHECKLIST
+--------------------------------------------------------------------------------
+- Session tokens held strictly in JS/React memory (zero localStorage/sessionStorage)
+- Cache-Control: no-store, no-cache, must-revalidate, private on all /api routes
+- Logout clears in-memory state + history.replaceState + popstate back-button guard
+- Admin role verified strictly in server DB on every /api/admin/* request
+- Student DOM never renders Super Admin button/tab; /admin URL path blocked for students
+- XSS / HTML injection (<, >, <script, javascript:, on*=) rejected with 400 on all inputs
+- No secrets, API keys, passwords, tokens, or license keys printed to console
+- No Supabase service_role or private keys exposed in frontend code
+
+END OF FILE - FYJC STUDY HUB LICENSE TAB
+================================================================================

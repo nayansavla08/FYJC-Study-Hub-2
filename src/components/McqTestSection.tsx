@@ -1,0 +1,2116 @@
+import { Suspense, useState, useEffect, useRef, useMemo, type FormEvent } from 'react';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+import {
+  ArrowLeft,
+  ClipboardList,
+  Plus,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  Play,
+  Pencil,
+  Trash2,
+  Lock,
+  Home,
+  Eye,
+  Users,
+  AlertTriangle,
+  Award,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
+import type { ExamPaper } from '../types/exam';
+import type {
+  UniversalPublishPreview,
+  UniversalPublishActionResult,
+} from './UniversalPublishModal';
+const UniversalPublishModal = lazyWithRetry(() => import('./UniversalPublishModal'));
+import { saveContentDraft } from '../lib/drafts';
+import {
+  type McqTest,
+  type McqQuestion,
+  type McqSubmissionResult,
+  type McqResultRecord,
+  type StudentMcqLockRecord,
+  MCQ_SUBJECT_OPTIONS,
+  getMcqSubjectLabel,
+  normalizeMcqSubjectKey,
+  fetchMcqTests,
+  fetchAllMcqTests,
+  fetchMyMcqAttempts,
+  checkStudentMcqAttempt,
+  submitMcqTest,
+  createMcqTest,
+  updateMcqTest,
+  toggleMcqTestActive,
+  deleteMcqTest,
+  subscribeMcqTests,
+  fetchAllMcqResults,
+  resetStudentMcqAttempt,
+} from '../lib/subjectResources';
+import { createApprovedAnnouncement } from '../lib/announcements';
+
+interface McqTestSectionProps {
+  mode: 'all' | 'subject';
+  subjectId?: string;
+  subjectName?: string;
+  isAdmin: boolean;
+  isSuperAdmin?: boolean;
+  onBackToDashboard?: () => void;
+  onActivity?: () => void;
+  onStartBoardExam?: (paper: ExamPaper) => void;
+  onOpenExamAdmin?: () => void;
+}
+
+function createEmptyQuestion(): McqQuestion {
+  return {
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    question: '',
+    options: ['', '', '', ''],
+    correctIndex: 0,
+    explanation: '',
+  };
+}
+
+function formatTimer(totalSeconds: number): string {
+  const safe = Math.max(0, totalSeconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatDurationWords(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins === 0) return `${secs}s`;
+  if (secs === 0) return `${mins}m`;
+  return `${mins}m ${secs}s`;
+}
+
+export default function McqTestSection({
+  mode,
+  subjectId,
+  subjectName,
+  isAdmin,
+  isSuperAdmin = false,
+  onBackToDashboard,
+  onActivity,
+  onStartBoardExam,
+  onOpenExamAdmin,
+}: McqTestSectionProps) {
+  const canManage = isAdmin;
+
+  // Data state
+  const [mcqTests, setMcqTests] = useState<McqTest[]>([]);
+  const [boardExams, setBoardExams] = useState<ExamPaper[]>([]);
+  const [boardExamsLoading, setBoardExamsLoading] = useState(false);
+  const [selectedBoardPlacement, setSelectedBoardPlacement] = useState<string>('All');
+  const [mcqLoading, setMcqLoading] = useState(true);
+  const [mcqError, setMcqError] = useState<string | null>(null);
+  const [mcqSuccess, setMcqSuccess] = useState<string | null>(null);
+
+  // Filter / Admin sub-tab state
+  const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
+  const [adminViewTab, setAdminViewTab] = useState<'tests' | 'results'>('tests');
+  const [allResults, setAllResults] = useState<McqResultRecord[]>([]);
+  const [resultsLoading, setResultsLoading] = useState(false);
+  const [resultsSearch, setResultsSearch] = useState('');
+
+  // Admin Test & Question Builder state
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [editingTest, setEditingTest] = useState<McqTest | null>(null);
+  const [formTestTitle, setFormTestTitle] = useState('');
+  const [formSubjectId, setFormSubjectId] = useState<string>(
+    subjectId ? normalizeMcqSubjectKey(subjectId) : 'english'
+  );
+  const [formTimeLimit, setFormTimeLimit] = useState('15');
+  const [formQuestionCount, setFormQuestionCount] = useState('2');
+  const [formQuestions, setFormQuestions] = useState<McqQuestion[]>([
+    createEmptyQuestion(),
+    createEmptyQuestion(),
+  ]);
+  const [savingTest, setSavingTest] = useState(false);
+  const [deletingTestId, setDeletingTestId] = useState<string | null>(null);
+  const [togglingTestId, setTogglingTestId] = useState<string | null>(null);
+  const [resettingAttemptKey, setResettingAttemptKey] = useState<string | null>(null);
+  const [confirmResetRowId, setConfirmResetRowId] = useState<string | null>(null);
+
+  // Universal Pre-Publish Confirmation & Draft Modal on new test creation
+  const [pendingPublish, setPendingPublish] = useState<{
+    subjectId: string;
+    subjectLabel: string;
+    title: string;
+    timeLimitMinutes: number;
+    questions: McqQuestion[];
+    preview: UniversalPublishPreview;
+    defaultAnnouncementMessage: string;
+  } | null>(null);
+
+  // Active Test Player state
+  const [myAttempts, setMyAttempts] = useState<Record<string, StudentMcqLockRecord>>({});
+  const [checkingTestId, setCheckingTestId] = useState<string | null>(null);
+  const [activeTest, setActiveTest] = useState<McqTest | null>(null);
+  const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
+  const [activeQuestionIdx, setActiveQuestionIdx] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [showUnansweredWarning, setShowUnansweredWarning] = useState(false);
+  const [submittingTest, setSubmittingTest] = useState(false);
+  const [testSubmitted, setTestSubmitted] = useState(false);
+  const [submittedResult, setSubmittedResult] = useState<McqSubmissionResult | null>(null);
+  const submitInFlightRef = useRef(false);
+
+  const loadTests = async (showSpinner = true) => {
+    if (showSpinner) setMcqLoading(true);
+    setMcqError(null);
+    const [res, attemptsRes] = await Promise.all([
+      mode === 'subject' && subjectId
+        ? fetchMcqTests(subjectId, { isAdmin: canManage })
+        : fetchAllMcqTests({ isAdmin: canManage }),
+      !canManage ? fetchMyMcqAttempts() : Promise.resolve(null),
+    ]);
+
+    if (res.ok) {
+      setMcqTests(res.tests);
+    } else if (res.error) {
+      setMcqError(res.error);
+    }
+    if (attemptsRes && attemptsRes.ok) {
+      setMyAttempts(attemptsRes.attemptsByTestKey);
+    }
+    setMcqLoading(false);
+  };
+
+  const loadResults = async () => {
+    if (!canManage) return;
+    setResultsLoading(true);
+    const res = await fetchAllMcqResults();
+    if (res.ok) {
+      const filtered =
+        mode === 'subject' && subjectId
+          ? res.results.filter(
+              (r) =>
+                normalizeMcqSubjectKey(r.subjectId) ===
+                normalizeMcqSubjectKey(subjectId)
+            )
+          : res.results;
+      setAllResults(filtered);
+    }
+    setResultsLoading(false);
+  };
+
+  useEffect(() => {
+    setActiveTest(null);
+    setTestSubmitted(false);
+    setSubmittedResult(null);
+    setSubmittingTest(false);
+    setShowUnansweredWarning(false);
+    submitInFlightRef.current = false;
+    setShowBuilder(false);
+    setEditingTest(null);
+    setFormSubjectId(subjectId ? normalizeMcqSubjectKey(subjectId) : 'english');
+    setMcqError(null);
+    setMcqSuccess(null);
+    void loadTests(true);
+    if (canManage) {
+      void loadResults();
+    }
+
+    const unsubscribe = subscribeMcqTests(() => {
+      void loadTests(false);
+      if (canManage) {
+        void loadResults();
+      }
+    });
+    return unsubscribe;
+  }, [mode, subjectId, canManage]);
+
+  // Fetch Published IT Online Board Exam Papers from /api/student/exams
+  useEffect(() => {
+    const isItView =
+      mode === 'all' ||
+      (mode === 'subject' && normalizeMcqSubjectKey(subjectId || '') === 'it');
+    if (!isItView) {
+      setBoardExams([]);
+      return;
+    }
+
+    let active = true;
+    const loadBoardExams = async (showSpinner: boolean) => {
+      if (showSpinner && active) setBoardExamsLoading(true);
+      try {
+        const res = await fetch('/api/student/exams');
+        if (!res.ok) return;
+        const data = (await res.json()) as { exams?: ExamPaper[] };
+        if (active && Array.isArray(data.exams)) {
+          setBoardExams(data.exams);
+        }
+      } catch {
+        // ignore network errors gracefully
+      } finally {
+        if (active) setBoardExamsLoading(false);
+      }
+    };
+
+    void loadBoardExams(true);
+
+    const handleUpdated = () => {
+      void loadBoardExams(false);
+    };
+    window.addEventListener('fyjc-exam-papers-updated', handleUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('fyjc-exam-papers-updated', handleUpdated);
+    };
+  }, [mode, subjectId]);
+
+  // Guard browser Back button after submitting a test so student cannot return to questions
+  useEffect(() => {
+    if (!activeTest || !testSubmitted || canManage) return;
+    const handlePopState = () => {
+      setActiveTest(null);
+      setSelectedAnswers({});
+      setShowUnansweredWarning(false);
+      if (onBackToDashboard) {
+        onBackToDashboard();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeTest, testSubmitted, canManage, onBackToDashboard]);
+
+  // Countdown timer when student is taking a test
+  useEffect(() => {
+    if (!activeTest || testSubmitted || submittingTest) return;
+    if (!canManage && myAttempts[activeTest.id]) return;
+    if (remainingSeconds <= 0) {
+      void executeSubmitTest(true);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRemainingSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeTest, testSubmitted, submittingTest, remainingSeconds, canManage, myAttempts]);
+
+  const toSubmissionResultFromLock = (
+    lockRec: StudentMcqLockRecord
+  ): McqSubmissionResult => ({
+    correct: lockRec.correctCount,
+    wrong: lockRec.wrongCount,
+    attempted: lockRec.attemptedCount,
+    total: lockRec.totalQuestions,
+    percent: lockRec.scorePercent,
+    passed: lockRec.passed,
+    timeTakenSeconds: lockRec.timeTakenSeconds,
+    attemptedAt: lockRec.attemptedAt,
+    alreadyAttempted: true,
+    duplicateSuppressed: true,
+    questionResults: lockRec.questionResults,
+  });
+
+  const executeSubmitTest = async (_isAutoSubmit = false) => {
+    if (!activeTest || testSubmitted || submitInFlightRef.current) return;
+
+    setShowUnansweredWarning(false);
+    submitInFlightRef.current = true;
+    setSubmittingTest(true);
+    setMcqError(null);
+
+    const totalAllowedSeconds = Math.max(1, activeTest.timeLimitMinutes) * 60;
+    const elapsedSeconds = Math.max(
+      1,
+      Math.min(totalAllowedSeconds, totalAllowedSeconds - remainingSeconds)
+    );
+
+    const res = await submitMcqTest({
+      subjectId: activeTest.subjectId,
+      test: activeTest,
+      selectedAnswers,
+      timeTakenSeconds: elapsedSeconds,
+    });
+
+    submitInFlightRef.current = false;
+    setSubmittingTest(false);
+
+    if (!res.ok || !res.result) {
+      setMcqError(res.error || 'Unable to submit test right now. Please try again.');
+      return;
+    }
+
+    if (!canManage) {
+      const savedLock: StudentMcqLockRecord = {
+        testKey: activeTest.id,
+        subjectId: activeTest.subjectId,
+        testTitle: activeTest.title,
+        totalQuestions: res.result.total,
+        attemptedCount: res.result.attempted,
+        correctCount: res.result.correct,
+        wrongCount: res.result.wrong,
+        scorePercent: res.result.percent,
+        passed: res.result.passed,
+        timeTakenSeconds: res.result.timeTakenSeconds,
+        questionResults: res.result.questionResults,
+        attempted: true,
+        attemptedAt: res.result.attemptedAt || new Date().toISOString(),
+      };
+      setMyAttempts((prev) => ({
+        ...prev,
+        [activeTest.id]: savedLock,
+      }));
+    }
+
+    setSubmittedResult(res.result);
+    setTestSubmitted(true);
+    if (canManage) {
+      void loadResults();
+    }
+  };
+
+  const handleClickSubmitTest = () => {
+    if (!activeTest || testSubmitted || submittingTest) return;
+    const answeredCount = activeTest.questions.filter(
+      (q) => typeof selectedAnswers[q.id] === 'number'
+    ).length;
+
+    if (answeredCount < activeTest.questions.length) {
+      setShowUnansweredWarning(true);
+      return;
+    }
+    void executeSubmitTest(false);
+  };
+
+  const startTest = async (test: McqTest) => {
+    setMcqError(null);
+
+    if (!canManage) {
+      setCheckingTestId(test.id);
+      const checkRes = await checkStudentMcqAttempt(test.id, test.subjectId);
+      setCheckingTestId(null);
+
+      if (!checkRes.ok) {
+        setMcqError(
+          checkRes.error || 'Unable to verify your test status. Please try again.'
+        );
+        return;
+      }
+
+      if (checkRes.attempted && checkRes.record) {
+        const existingRec = checkRes.record;
+        setMyAttempts((prev) => ({
+          ...prev,
+          [test.id]: existingRec,
+        }));
+        setActiveTest(test);
+        setSelectedAnswers({});
+        setActiveQuestionIdx(0);
+        setRemainingSeconds(0);
+        setShowUnansweredWarning(false);
+        setSubmittedResult(toSubmissionResultFromLock(existingRec));
+        setTestSubmitted(true);
+        setSubmittingTest(false);
+        submitInFlightRef.current = false;
+        return;
+      }
+    }
+
+    setActiveTest(test);
+    setSelectedAnswers({});
+    setActiveQuestionIdx(0);
+    setRemainingSeconds(Math.max(1, test.timeLimitMinutes) * 60);
+    setShowUnansweredWarning(false);
+    setTestSubmitted(false);
+    setSubmittedResult(null);
+    setSubmittingTest(false);
+    submitInFlightRef.current = false;
+    onActivity?.();
+  };
+
+  const exitTestToList = () => {
+    setActiveTest(null);
+    setSelectedAnswers({});
+    setActiveQuestionIdx(0);
+    setShowUnansweredWarning(false);
+    setTestSubmitted(false);
+    setSubmittedResult(null);
+    setSubmittingTest(false);
+    submitInFlightRef.current = false;
+    setMcqError(null);
+  };
+
+  const handleGoToDashboard = () => {
+    setActiveTest(null);
+    setSelectedAnswers({});
+    setActiveQuestionIdx(0);
+    setShowUnansweredWarning(false);
+    setTestSubmitted(false);
+    setSubmittedResult(null);
+    setSubmittingTest(false);
+    submitInFlightRef.current = false;
+    setMcqError(null);
+    onBackToDashboard?.();
+  };
+
+  // Builder helpers
+  const resetBuilder = (defaultSubj?: string) => {
+    setEditingTest(null);
+    setFormTestTitle('');
+    setFormSubjectId(
+      defaultSubj || (subjectId ? normalizeMcqSubjectKey(subjectId) : 'english')
+    );
+    setFormTimeLimit('15');
+    setFormQuestionCount('2');
+    setFormQuestions([createEmptyQuestion(), createEmptyQuestion()]);
+  };
+
+  const handleQuestionCountChange = (rawCount: string) => {
+    setFormQuestionCount(rawCount);
+    const parsed = Number(rawCount);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) return;
+    setFormQuestions((prev) => {
+      if (parsed === prev.length) return prev;
+      if (parsed < prev.length) return prev.slice(0, parsed);
+      const next = [...prev];
+      while (next.length < parsed) {
+        next.push(createEmptyQuestion());
+      }
+      return next;
+    });
+  };
+
+  const updateBuilderQuestion = (
+    index: number,
+    updater: (prev: McqQuestion) => McqQuestion
+  ) => {
+    setFormQuestions((prev) => prev.map((q, idx) => (idx === index ? updater(q) : q)));
+  };
+
+  const handleSaveTestForm = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canManage) return;
+    setMcqError(null);
+    setMcqSuccess(null);
+
+    if (!formTestTitle.trim()) {
+      setMcqError('Please enter a Test Name.');
+      return;
+    }
+    const parsedTime = Number(formTimeLimit);
+    if (!Number.isFinite(parsedTime) || parsedTime <= 0) {
+      setMcqError('Please enter a valid Total Time in minutes.');
+      return;
+    }
+    if (formQuestions.length === 0) {
+      setMcqError('Please add at least one question.');
+      return;
+    }
+    for (let i = 0; i < formQuestions.length; i++) {
+      const q = formQuestions[i];
+      if (!q.question.trim()) {
+        setMcqError(`Question ${i + 1} text cannot be empty.`);
+        return;
+      }
+      if (q.options.some((opt) => !opt.trim())) {
+        setMcqError(`All 4 options (A, B, C, D) for Question ${i + 1} are required.`);
+        return;
+      }
+    }
+
+    const mappedQuestions: McqQuestion[] = formQuestions.map((q) => ({
+      ...q,
+      question: q.question.trim(),
+      options: [
+        q.options[0].trim(),
+        q.options[1].trim(),
+        q.options[2].trim(),
+        q.options[3].trim(),
+      ],
+      explanation: (q.explanation || '').trim(),
+    }));
+
+    const targetSubject =
+      mode === 'subject' && subjectId
+        ? normalizeMcqSubjectKey(subjectId)
+        : formSubjectId;
+
+    if (editingTest) {
+      setSavingTest(true);
+      const res = await updateMcqTest({
+        existingTest: editingTest,
+        subjectId: targetSubject,
+        title: formTestTitle,
+        timeLimitMinutes: parsedTime,
+        questions: mappedQuestions,
+      });
+      setSavingTest(false);
+
+      if (!res.ok) {
+        setMcqError(res.error || 'Unable to update MCQ test.');
+        return;
+      }
+
+      resetBuilder();
+      setShowBuilder(false);
+      setMcqSuccess('MCQ Test updated successfully.');
+      await loadTests(false);
+      return;
+    }
+
+    const subjLabel = getMcqSubjectLabel(targetSubject);
+    setPendingPublish({
+      subjectId: targetSubject,
+      subjectLabel: subjLabel,
+      title: formTestTitle.trim(),
+      timeLimitMinutes: parsedTime,
+      questions: mappedQuestions,
+      preview: {
+        sectionName: 'Online MCQ Test',
+        subjectName: subjLabel,
+        contentTitle: formTestTitle.trim(),
+        textPreview: `${mappedQuestions.length} Questions • ${parsedTime} Minutes`,
+      },
+      defaultAnnouncementMessage: `New Online MCQ Test Added (${subjLabel}): ${formTestTitle.trim()} - Try Now!`,
+    });
+  };
+
+  const handleStartEditTest = (test: McqTest) => {
+    setMcqError(null);
+    setMcqSuccess(null);
+    setEditingTest(test);
+    setFormTestTitle(test.title);
+    setFormSubjectId(normalizeMcqSubjectKey(test.subjectId) || 'english');
+    setFormTimeLimit(String(test.timeLimitMinutes || 15));
+    const mapped =
+      test.questions.length > 0
+        ? test.questions.map((q) => ({
+            id: q.id,
+            question: q.question,
+            options: [...q.options] as [string, string, string, string],
+            correctIndex: q.correctIndex ?? 0,
+            explanation: q.explanation || '',
+          }))
+        : [createEmptyQuestion()];
+    setFormQuestionCount(String(mapped.length));
+    setFormQuestions(mapped);
+    setShowBuilder(true);
+  };
+
+  const handleToggleTestActive = async (test: McqTest) => {
+    if (!canManage) return;
+    setMcqError(null);
+    setMcqSuccess(null);
+    setTogglingTestId(test.id);
+    const nextActive = !test.isActive;
+    const res = await toggleMcqTestActive(test, nextActive);
+    setTogglingTestId(null);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to update test status.');
+      return;
+    }
+    setMcqSuccess(nextActive ? 'MCQ Test activated.' : 'MCQ Test deactivated.');
+    await loadTests(false);
+  };
+
+  const handleDeleteTest = async (test: McqTest) => {
+    if (!canManage) return;
+    setMcqError(null);
+    setMcqSuccess(null);
+    setDeletingTestId(test.id);
+    const res = await deleteMcqTest(test);
+    setDeletingTestId(null);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to delete MCQ test.');
+      return;
+    }
+    if (editingTest?.id === test.id) {
+      setEditingTest(null);
+      setShowBuilder(false);
+    }
+    setMcqSuccess('MCQ Test deleted successfully.');
+    await loadTests(false);
+  };
+
+  const executePublishPendingTest = async (
+    announcementMessage: string | null
+  ): Promise<UniversalPublishActionResult> => {
+    if (!pendingPublish) return { ok: false, error: 'No test selected.' };
+    setSavingTest(true);
+    const res = await createMcqTest({
+      subjectId: pendingPublish.subjectId,
+      title: pendingPublish.title,
+      timeLimitMinutes: pendingPublish.timeLimitMinutes,
+      questions: pendingPublish.questions,
+    });
+    setSavingTest(false);
+
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Unable to publish MCQ test.' };
+    }
+
+    resetBuilder();
+    setShowBuilder(false);
+    await loadTests(false);
+
+    if (announcementMessage) {
+      const annRes = await createApprovedAnnouncement({
+        section_name: 'MCQ Test',
+        subject_name: pendingPublish.subjectLabel,
+        title: pendingPublish.title,
+        target_tab: 'mcq_tests',
+        target_subject_id: pendingPublish.subjectId,
+        message: announcementMessage,
+      });
+      if (!annRes.ok) {
+        setMcqSuccess('MCQ Test published.');
+        return {
+          ok: true,
+          warning:
+            annRes.error ||
+            'MCQ Test was published, but the announcement could not be sent.',
+        };
+      }
+      setMcqSuccess('MCQ Test published and Announcement sent to Students.');
+    } else {
+      setMcqSuccess('MCQ Test published successfully.');
+    }
+    return { ok: true };
+  };
+
+  const executeSavePendingTestDraft = async (
+    announcementMessage: string
+  ): Promise<UniversalPublishActionResult> => {
+    if (!pendingPublish) return { ok: false, error: 'No test selected.' };
+    const draftRes = await saveContentDraft({
+      sectionType: 'mcq_test',
+      sectionLabel: 'Online MCQ Test',
+      subjectId: pendingPublish.subjectId,
+      subjectName: pendingPublish.subjectLabel,
+      title: pendingPublish.title,
+      content: `${pendingPublish.questions.length} Questions • ${pendingPublish.timeLimitMinutes} min`,
+      metadata: {
+        timeLimitMinutes: pendingPublish.timeLimitMinutes,
+        questions: pendingPublish.questions,
+      },
+      announcementMessage,
+    });
+
+    if (!draftRes.ok) {
+      return { ok: false, error: draftRes.error || 'Unable to save draft.' };
+    }
+
+    resetBuilder();
+    setShowBuilder(false);
+    setMcqSuccess(
+      'MCQ Test saved as draft. You can publish it anytime from Announcements > Saved Drafts.'
+    );
+    return { ok: true };
+  };
+
+  const handleResetStudentAttempt = async (row: McqResultRecord) => {
+    if (!isSuperAdmin) return;
+    setMcqError(null);
+    setMcqSuccess(null);
+    setResettingAttemptKey(row.id);
+    const res = await resetStudentMcqAttempt(
+      row.studentId,
+      row.subjectId,
+      row.testKey
+    );
+    setResettingAttemptKey(null);
+    setConfirmResetRowId(null);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to reset student MCQ attempt.');
+      return;
+    }
+    setMcqSuccess(
+      `MCQ attempt reset for ${row.studentName} (${row.testTitle}). Student can now re-attempt.`
+    );
+    await loadResults();
+  };
+
+  // Group tests by subject in requested display order
+  const subjectGroups = useMemo(() => {
+    const filterKey =
+      mode === 'subject' && subjectId
+        ? normalizeMcqSubjectKey(subjectId)
+        : selectedSubjectFilter;
+
+    const orderedOptions =
+      filterKey !== 'all'
+        ? MCQ_SUBJECT_OPTIONS.filter((s) => s.id === filterKey)
+        : MCQ_SUBJECT_OPTIONS;
+
+    const groups: Array<{ subjectId: string; subjectLabel: string; tests: McqTest[] }> = [];
+    for (const opt of orderedOptions) {
+      const matching = mcqTests.filter(
+        (t) => normalizeMcqSubjectKey(t.subjectId) === opt.id
+      );
+      if (matching.length > 0) {
+        groups.push({
+          subjectId: opt.id,
+          subjectLabel: opt.label,
+          tests: matching,
+        });
+      }
+    }
+
+    // Include any non-standard subject key tests just in case
+    if (filterKey === 'all') {
+      const knownIds = new Set<string>(MCQ_SUBJECT_OPTIONS.map((o) => o.id));
+      const extras = mcqTests.filter(
+        (t) => !knownIds.has(normalizeMcqSubjectKey(t.subjectId))
+      );
+      if (extras.length > 0) {
+        groups.push({
+          subjectId: 'other',
+          subjectLabel: 'Other Subjects',
+          tests: extras,
+        });
+      }
+    }
+
+    return groups;
+  }, [mcqTests, mode, subjectId, selectedSubjectFilter]);
+
+  const filteredAdminResults = useMemo(() => {
+    const q = resultsSearch.trim().toLowerCase();
+    if (!q) return allResults;
+    return allResults.filter(
+      (r) =>
+        r.studentName.toLowerCase().includes(q) ||
+        r.studentEmail.toLowerCase().includes(q) ||
+        r.division.toLowerCase().includes(q) ||
+        r.rollNo.toLowerCase().includes(q) ||
+        r.testTitle.toLowerCase().includes(q) ||
+        getMcqSubjectLabel(r.subjectId).toLowerCase().includes(q)
+    );
+  }, [allResults, resultsSearch]);
+
+  const visibleBoardExams = useMemo(() => {
+    if (!onStartBoardExam) return [];
+    const normalizedSubj = subjectId ? normalizeMcqSubjectKey(subjectId) : '';
+    const isItContext =
+      (mode === 'subject' && normalizedSubj === 'it') ||
+      (mode === 'all' &&
+        (selectedSubjectFilter === 'all' || selectedSubjectFilter === 'it'));
+    if (!isItContext) return [];
+    return boardExams.filter((paper) => {
+      const subj = (paper.subject || 'IT').trim().toLowerCase();
+      return subj === 'it' || subj === 'information technology' || subj === '99';
+    });
+  }, [boardExams, mode, subjectId, selectedSubjectFilter, onStartBoardExam]);
+
+  const boardPlacementTabs = useMemo(() => {
+    const sections = Array.from(
+      new Set(
+        visibleBoardExams.map(
+          (p) => (p.placementSection || 'Mock Tests').trim() || 'Mock Tests'
+        )
+      )
+    );
+    return sections.length > 1 ? ['All', ...sections] : [];
+  }, [visibleBoardExams]);
+
+  const filteredBoardExams = useMemo(() => {
+    if (selectedBoardPlacement === 'All' || boardPlacementTabs.length === 0) {
+      return visibleBoardExams;
+    }
+    return visibleBoardExams.filter(
+      (p) => (p.placementSection || 'Mock Tests').trim() === selectedBoardPlacement
+    );
+  }, [visibleBoardExams, selectedBoardPlacement, boardPlacementTabs]);
+
+  // Helper: render single Test Card
+  const renderTestCard = (test: McqTest) => {
+    const totalQuestions = test.questions.length;
+    const totalMarks = totalQuestions;
+    const subjectLabel = getMcqSubjectLabel(test.subjectId);
+    const lockedAttempt = !canManage ? myAttempts[test.id] : undefined;
+    const isLocked = Boolean(lockedAttempt);
+    const isChecking = checkingTestId === test.id;
+
+    return (
+      <div
+        key={`${test.subjectId}::${test.id}`}
+        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+            {isLocked ? (
+              <Lock className="w-4 h-4 text-[#64748B] dark:text-slate-300" />
+            ) : (
+              <ClipboardList className="w-4 h-4 text-[#7C3AED]" />
+            )}
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
+                {test.title}
+              </span>
+              {canManage ? (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                    test.isActive
+                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {test.isActive ? 'Active' : 'Inactive'}
+                </span>
+              ) : isLocked ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                  <Lock className="w-3 h-3" />
+                  <span>Completed</span>
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                  New - Not Attempted
+                </span>
+              )}
+            </div>
+            <div className="text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                {subjectLabel}
+              </span>
+              <span>&bull;</span>
+              <span>
+                {totalQuestions} {totalQuestions === 1 ? 'Question' : 'Questions'}
+              </span>
+              <span>&bull;</span>
+              <span>{test.timeLimitMinutes} min</span>
+              <span>&bull;</span>
+              <span>
+                {totalMarks} {totalMarks === 1 ? 'Mark' : 'Marks'}
+              </span>
+            </div>
+            {!canManage && lockedAttempt && (
+              <div className="text-[12px] font-bold text-emerald-700 dark:text-emerald-300 pt-0.5 tabular-nums">
+                Your Score: {lockedAttempt.correctCount} / {lockedAttempt.totalQuestions} - Completed
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!canManage && isLocked ? (
+            <>
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed opacity-90"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Completed - Cannot Re-Attempt</span>
+              </button>
+              <button
+                type="button"
+                disabled={isChecking}
+                onClick={() => void startTest(test)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                style={{
+                  background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
+                }}
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>{isChecking ? 'Loading...' : 'Review'}</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isChecking}
+              onClick={() => void startTest(test)}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+              style={{
+                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+              }}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>{isChecking ? 'Checking...' : 'Start Test'}</span>
+            </button>
+          )}
+
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleToggleTestActive(test)}
+                disabled={togglingTestId === test.id}
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+              >
+                {togglingTestId === test.id
+                  ? 'Updating...'
+                  : test.isActive
+                  ? 'Deactivate'
+                  : 'Activate'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStartEditTest(test)}
+                className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                aria-label="Edit MCQ test"
+                title="Edit Test & Questions"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteTest(test)}
+                disabled={deletingTestId === test.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingTestId === test.id ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // VIEW 1: ACTIVE TEST PLAYER OR LOCKED RESULT PAGE
+  // =========================================================================
+  if (activeTest) {
+    const dbLock = !canManage ? myAttempts[activeTest.id] : undefined;
+    const isResultView = testSubmitted || Boolean(dbLock);
+    const activeResult: McqSubmissionResult | null =
+      submittedResult || (dbLock ? toSubmissionResultFromLock(dbLock) : null);
+
+    const totalQuestions = activeTest.questions.length;
+    const answeredCount = activeTest.questions.filter(
+      (q) => typeof selectedAnswers[q.id] === 'number'
+    ).length;
+
+    return (
+      <div className="flex-1 min-h-0 flex flex-col gap-3">
+        {mcqError && (
+          <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3.5 py-2 text-[12px] font-medium text-red-700 dark:text-red-300 shrink-0">
+            {mcqError}
+          </div>
+        )}
+
+        {/* Top Header */}
+        <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-[16px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+              {activeTest.title}
+            </h3>
+            <div className="text-[12px] font-medium text-[#64748B] dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-2">
+              <span>
+                {totalQuestions} {totalQuestions === 1 ? 'Question' : 'Questions'} &bull;{' '}
+                {activeTest.timeLimitMinutes} min
+              </span>
+              {!isResultView && (
+                <>
+                  <span>&bull;</span>
+                  <span className="font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                    Question {Math.min(activeQuestionIdx + 1, totalQuestions)} of{' '}
+                    {totalQuestions}
+                  </span>
+                  <span>&bull;</span>
+                  <span>
+                    {answeredCount} of {totalQuestions} Answered
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!isResultView && (
+              <>
+                <div
+                  aria-label="Remaining time"
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-[13.5px] font-extrabold tabular-nums shadow-sm ${
+                    remainingSeconds <= 60
+                      ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-700 text-red-600 dark:text-red-300'
+                      : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD]'
+                  }`}
+                >
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>{formatTimer(remainingSeconds)}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={exitTestToList}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  Exit Test
+                </button>
+              </>
+            )}
+
+            {isResultView && canManage && (
+              <button
+                type="button"
+                onClick={exitTestToList}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              >
+                Back To Manage Tests
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* RESULT SUMMARY CARD (ONE-TIME LOCKED VIEW) */}
+        {isResultView && activeResult && (
+          <div className="rounded-xl bg-white dark:bg-[#10173D] border border-[#7C3AED]/40 p-4 space-y-4 shadow-sm shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+                  style={{
+                    background: 'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  <Award className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-[12px] font-semibold text-[#64748B] dark:text-slate-300">
+                    Test Result Summary
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-[20px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+                      {activeResult.correct} / {activeResult.total} ({activeResult.percent}%)
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-extrabold ${
+                        activeResult.passed
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {activeResult.passed ? 'Pass' : 'Fail'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <div className="rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2">
+                <div className="text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                  Total Questions
+                </div>
+                <div className="text-[16px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+                  {activeResult.total}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2">
+                <div className="text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                  Attempted
+                </div>
+                <div className="text-[16px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+                  {activeResult.attempted}
+                </div>
+              </div>
+              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2">
+                <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Correct Answers
+                </div>
+                <div className="text-[16px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {activeResult.correct}
+                </div>
+              </div>
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-2">
+                <div className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                  Wrong Answers
+                </div>
+                <div className="text-[16px] font-extrabold text-red-700 dark:text-red-300 tabular-nums">
+                  {activeResult.wrong}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2 col-span-2 sm:col-span-1">
+                <div className="text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                  Time Taken
+                </div>
+                <div className="text-[16px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+                  {formatDurationWords(activeResult.timeTakenSeconds)}
+                </div>
+              </div>
+            </div>
+
+            {!canManage && (
+              <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-4 text-center space-y-3">
+                <div className="flex items-center justify-center gap-2 text-[14px] font-bold text-[#0F172A] dark:text-white">
+                  <Lock className="w-4 h-4 text-[#64748B] dark:text-slate-300 shrink-0" />
+                  <span>
+                    You Have Already Completed This Test. You Cannot Attempt This Test Again.
+                  </span>
+                </div>
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={handleGoToDashboard}
+                    className="inline-flex items-center gap-2 px-6 py-2 rounded-full text-[13.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Home className="w-4 h-4" />
+                    <span>Go To Dashboard</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* QUESTIONS LIST (Answer Review when submitted, Interactive Player when taking test) */}
+        <div className="space-y-3">
+          {isResultView && (
+            <div className="text-[14px] font-bold text-[#0F172A] dark:text-white px-0.5">
+              Review Answers
+            </div>
+          )}
+
+          {activeTest.questions.map((q, qIdx) => {
+            const chosen = selectedAnswers[q.id];
+            const qResult = activeResult?.questionResults[q.id];
+            const explanationText = qResult?.explanation || q.explanation;
+
+            return (
+              <div
+                key={q.id}
+                onClick={() => {
+                  if (!isResultView) setActiveQuestionIdx(qIdx);
+                }}
+                className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                    Q{qIdx + 1}. {q.question}
+                  </div>
+                  {isResultView && qResult && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold shrink-0 ${
+                        qResult.isCorrect
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {qResult.isCorrect
+                        ? 'Correct'
+                        : qResult.chosenIndex === null
+                        ? 'Not Answered'
+                        : 'Wrong'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {q.options.map((opt, optIdx) => {
+                    const letter = String.fromCharCode(65 + optIdx);
+                    const isChosen =
+                      isResultView && qResult
+                        ? qResult.chosenIndex === optIdx
+                        : chosen === optIdx;
+                    const isCorrectOption = qResult
+                      ? qResult.correctIndex === optIdx
+                      : false;
+
+                    let optionClass =
+                      'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#2563EB]/50';
+
+                    if (isResultView) {
+                      if (isCorrectOption) {
+                        optionClass =
+                          'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-800 dark:text-emerald-200';
+                      } else if (isChosen && !isCorrectOption) {
+                        optionClass =
+                          'bg-red-50 dark:bg-red-950/50 border-red-500 text-red-700 dark:text-red-200';
+                      } else {
+                        optionClass =
+                          'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300';
+                      }
+                    } else if (isChosen) {
+                      optionClass =
+                        'bg-blue-50 dark:bg-blue-950/50 border-[#2563EB] dark:border-blue-400 text-[#1E3A8A] dark:text-blue-100 ring-1 ring-[#2563EB]/30';
+                    }
+
+                    return (
+                      <button
+                        key={optIdx}
+                        type="button"
+                        disabled={isResultView || submittingTest}
+                        onClick={() => {
+                          if (isResultView) return;
+                          setActiveQuestionIdx(qIdx);
+                          setSelectedAnswers((prev) => ({
+                            ...prev,
+                            [q.id]: optIdx,
+                          }));
+                        }}
+                        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border text-left text-[13px] font-medium transition-colors ${optionClass} ${
+                          isResultView || submittingTest
+                            ? 'cursor-default'
+                            : 'cursor-pointer'
+                        }`}
+                      >
+                        <span className="break-words">
+                          <strong className="mr-1.5">{letter}.</strong>
+                          {opt}
+                        </span>
+                        {isResultView && isCorrectOption && (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        )}
+                        {isResultView && isChosen && !isCorrectOption && (
+                          <XCircle className="w-4 h-4 text-red-500 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {isResultView && qResult && (
+                  <div className="space-y-1.5 pt-1 text-[12px]">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>
+                        <span className="font-semibold text-[#64748B] dark:text-slate-300">
+                          Your Answer:{' '}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            qResult.isCorrect
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-red-600 dark:text-red-300'
+                          }`}
+                        >
+                          {qResult.chosenIndex !== null
+                            ? `${String.fromCharCode(65 + qResult.chosenIndex)}. ${
+                                q.options[qResult.chosenIndex] || ''
+                              }`
+                            : 'Not Answered'}
+                        </span>
+                      </span>
+                      <span>
+                        <span className="font-semibold text-[#64748B] dark:text-slate-300">
+                          Correct Answer:{' '}
+                        </span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                          {String.fromCharCode(65 + qResult.correctIndex)}.{' '}
+                          {q.options[qResult.correctIndex] || ''}
+                        </span>
+                      </span>
+                    </div>
+
+                    {explanationText && (
+                      <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2 text-[12px] text-[#0F172A] dark:text-slate-200">
+                        <span className="font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                          Explanation:{' '}
+                        </span>
+                        {explanationText}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* SUBMIT TEST BIG BUTTON (hidden permanently once submitted) */}
+        {!isResultView && (
+          <div className="pt-2 pb-1 flex justify-center sm:justify-end">
+            <button
+              type="button"
+              disabled={submittingTest}
+              onClick={handleClickSubmitTest}
+              className="w-full sm:w-auto min-w-[200px] px-7 py-2.5 rounded-full text-[14px] font-extrabold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+              style={{
+                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+              }}
+            >
+              {submittingTest ? 'Submitting Test...' : 'Submit Test'}
+            </button>
+          </div>
+        )}
+
+        {/* Unanswered Questions Warning Modal */}
+        {showUnansweredWarning && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Submit Confirmation"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-[15px] font-bold text-[#0F172A] dark:text-white">
+                    Confirm Test Submission
+                  </h4>
+                  <p className="text-[13px] text-[#64748B] dark:text-slate-300 mt-1">
+                    You Have Not Answered All Questions. Do You Still Want To Submit?
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowUnansweredWarning(false)}
+                  className="px-4 py-1.5 rounded-full text-[12.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                >
+                  No, Continue Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void executeSubmitTest(false)}
+                  className="px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  Yes, Submit
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 2: TEST LIST / ADMIN MANAGEMENT & STUDENT RESULTS
+  // =========================================================================
+  const pageHeader =
+    mode === 'all' ? (
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5">
+          {onBackToDashboard && (
+            <button
+              type="button"
+              onClick={onBackToDashboard}
+              className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
+              aria-label="Back to Dashboard"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
+            {canManage ? 'Manage MCQ Tests' : 'Online MCQ Test'}
+          </h2>
+        </div>
+
+        {canManage && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAdminViewTab('tests');
+                setMcqError(null);
+              }}
+              className={`px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                adminViewTab === 'tests'
+                  ? 'text-white shadow-sm'
+                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+              }`}
+              style={
+                adminViewTab === 'tests'
+                  ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                  : undefined
+              }
+            >
+              Manage Tests
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminViewTab('results');
+                setMcqError(null);
+                void loadResults();
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                adminViewTab === 'results'
+                  ? 'text-white shadow-sm'
+                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+              }`}
+              style={
+                adminViewTab === 'results'
+                  ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                  : undefined
+              }
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>View Student Results ({allResults.length})</span>
+            </button>
+          </div>
+        )}
+      </div>
+    ) : canManage ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAdminViewTab('tests')}
+            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+              adminViewTab === 'tests'
+                ? 'text-white'
+                : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+            }`}
+            style={
+              adminViewTab === 'tests'
+                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                : undefined
+            }
+          >
+            {subjectName ? `${subjectName} Tests` : 'Manage Tests'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminViewTab('results');
+              void loadResults();
+            }}
+            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+              adminViewTab === 'results'
+                ? 'text-white'
+                : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+            }`}
+            style={
+              adminViewTab === 'results'
+                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                : undefined
+            }
+          >
+            Student Results ({allResults.length})
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (showBuilder) {
+              setShowBuilder(false);
+              resetBuilder();
+            } else {
+              resetBuilder();
+              setAdminViewTab('tests');
+              setShowBuilder(true);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+          style={{
+            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+          }}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{showBuilder ? 'Close Builder' : 'Add New Test'}</span>
+        </button>
+      </div>
+    ) : null;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col gap-3">
+      {pageHeader}
+
+      {mcqError && (
+        <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3.5 py-2 text-[12px] font-medium text-red-700 dark:text-red-300 shrink-0">
+          {mcqError}
+        </div>
+      )}
+      {mcqSuccess && (
+        <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
+          {mcqSuccess}
+        </div>
+      )}
+
+      {/* ADMIN VIEW: STUDENT RESULTS TABLE */}
+      {canManage && adminViewTab === 'results' ? (
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white">
+              All Student MCQ Results
+            </div>
+            <input
+              type="search"
+              value={resultsSearch}
+              onChange={(e) => setResultsSearch(e.target.value)}
+              placeholder="Search by Student Name, Roll No, Division, Test..."
+              className="w-full sm:w-80 h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
+            />
+          </div>
+
+          {resultsLoading ? (
+            <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+              Loading student results...
+            </div>
+          ) : filteredAdminResults.length === 0 ? (
+            <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+              No student MCQ submissions recorded yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] dark:border-[#253066]">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F5F7FA] dark:bg-[#161F4D] border-b border-[#E2E8F0] dark:border-[#253066] text-[11.5px] font-bold text-[#64748B] dark:text-slate-300">
+                    <th className="py-2.5 px-3">Student Name</th>
+                    <th className="py-2.5 px-3">Division</th>
+                    <th className="py-2.5 px-3">Roll Number</th>
+                    <th className="py-2.5 px-3">Test Name</th>
+                    <th className="py-2.5 px-3">Score</th>
+                    <th className="py-2.5 px-3">Date</th>
+                    {isSuperAdmin && (
+                      <th className="py-2.5 px-3 text-right">Actions</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253066] text-[12.5px]">
+                  {filteredAdminResults.map((row) => {
+                    const isResetting = resettingAttemptKey === row.id;
+                    const isConfirmingReset = confirmResetRowId === row.id;
+                    return (
+                      <tr
+                        key={row.id}
+                        className="bg-white dark:bg-[#11183C] hover:bg-[#F5F7FA]/60 dark:hover:bg-[#161F4D]/60"
+                      >
+                        <td className="py-2.5 px-3 font-bold text-[#0F172A] dark:text-white">
+                          <div>{row.studentName}</div>
+                          {row.studentEmail && (
+                            <div className="text-[11px] font-normal text-[#64748B] dark:text-slate-400">
+                              {row.studentEmail}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold text-[#0F172A] dark:text-slate-200">
+                          {row.division}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold text-[#0F172A] dark:text-slate-200 tabular-nums">
+                          {row.rollNo}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-[#0F172A] dark:text-white">
+                            {row.testTitle}
+                          </div>
+                          <div className="text-[11px] text-[#7C3AED] dark:text-[#C4B5FD]">
+                            {getMcqSubjectLabel(row.subjectId)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 tabular-nums">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-extrabold text-[#0F172A] dark:text-white">
+                              {row.correctCount}/{row.totalQuestions} ({row.scorePercent}%)
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                                row.passed
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {row.passed ? 'Pass' : 'Fail'}
+                            </span>
+                          </div>
+                          {row.timeTakenSeconds > 0 && (
+                            <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+                              Time: {formatDurationWords(row.timeTakenSeconds)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#64748B] dark:text-slate-300 whitespace-nowrap tabular-nums">
+                          {new Date(row.submittedAt).toLocaleDateString()}
+                        </td>
+                        {isSuperAdmin && (
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {isConfirmingReset ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isResetting}
+                                  onClick={() => void handleResetStudentAttempt(row)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#EF4444] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {isResetting ? 'Resetting...' : 'Confirm Reset'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isResetting}
+                                  onClick={() => setConfirmResetRowId(null)}
+                                  className="px-2 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isResetting}
+                                onClick={() => setConfirmResetRowId(row.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11.5px] font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset Attempt</span>
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Admin Add New Test Button in 'all' mode */}
+          {canManage && mode === 'all' && (
+            <div className="flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (showBuilder) {
+                    setShowBuilder(false);
+                    resetBuilder();
+                  } else {
+                    resetBuilder();
+                    setShowBuilder(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{showBuilder ? 'Close Builder' : 'Add New Test'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Admin Test & Question Builder Form */}
+          {canManage && showBuilder && (
+            <form
+              onSubmit={handleSaveTestForm}
+              className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3.5"
+            >
+              <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                {editingTest
+                  ? `Edit MCQ Test: ${editingTest.title}`
+                  : 'Add New MCQ Test'}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
+                    Test Name
+                  </label>
+                  <input
+                    type="text"
+                    value={formTestTitle}
+                    onChange={(e) => setFormTestTitle(e.target.value)}
+                    placeholder="e.g. English Unit Test Practice"
+                    className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                  />
+                </div>
+
+                {mode === 'all' && (
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
+                      Subject
+                    </label>
+                    <select
+                      value={formSubjectId}
+                      onChange={(e) => setFormSubjectId(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                    >
+                      {MCQ_SUBJECT_OPTIONS.map((subj) => (
+                        <option key={subj.id} value={subj.id}>
+                          {subj.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={mode === 'all' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                  <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
+                    Total Time (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={formTimeLimit}
+                    onChange={(e) => setFormTimeLimit(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white tabular-nums"
+                  />
+                </div>
+
+                <div className={mode === 'all' ? 'sm:col-span-2' : 'sm:col-span-4'}>
+                  <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
+                    Total Questions
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={formQuestionCount}
+                    onChange={(e) => handleQuestionCountChange(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {/* Questions Editor */}
+              <div className="space-y-3">
+                {formQuestions.map((q, qIdx) => (
+                  <div
+                    key={q.id}
+                    className="rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                        Question {qIdx + 1}
+                      </span>
+                      {formQuestions.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormQuestions((prev) => {
+                              const next = prev.filter((_, idx) => idx !== qIdx);
+                              setFormQuestionCount(String(next.length));
+                              return next;
+                            })
+                          }
+                          className="text-[11.5px] font-semibold text-[#EF4444] cursor-pointer"
+                        >
+                          Delete Question
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={q.question}
+                      onChange={(e) =>
+                        updateBuilderQuestion(qIdx, (prev) => ({
+                          ...prev,
+                          question: e.target.value,
+                        }))
+                      }
+                      placeholder="Question Text"
+                      className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {[0, 1, 2, 3].map((optIdx) => (
+                        <input
+                          key={optIdx}
+                          type="text"
+                          value={q.options[optIdx]}
+                          onChange={(e) =>
+                            updateBuilderQuestion(qIdx, (prev) => {
+                              const nextOpts = [...prev.options] as [
+                                string,
+                                string,
+                                string,
+                                string,
+                              ];
+                              nextOpts[optIdx] = e.target.value;
+                              return { ...prev, options: nextOpts };
+                            })
+                          }
+                          placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                          className="h-8.5 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white"
+                        />
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                      <div className="sm:col-span-4 flex items-center gap-2">
+                        <span className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 shrink-0">
+                          Correct Answer:
+                        </span>
+                        <select
+                          value={q.correctIndex ?? 0}
+                          onChange={(e) =>
+                            updateBuilderQuestion(qIdx, (prev) => ({
+                              ...prev,
+                              correctIndex: Number(e.target.value) as 0 | 1 | 2 | 3,
+                            }))
+                          }
+                          className="w-full h-8 px-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-semibold text-[#0F172A] dark:text-white"
+                        >
+                          <option value={0}>Option A</option>
+                          <option value={1}>Option B</option>
+                          <option value={2}>Option C</option>
+                          <option value={3}>Option D</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-8">
+                        <input
+                          type="text"
+                          value={q.explanation || ''}
+                          onChange={(e) =>
+                            updateBuilderQuestion(qIdx, (prev) => ({
+                              ...prev,
+                              explanation: e.target.value,
+                            }))
+                          }
+                          placeholder="Explanation (Optional)"
+                          className="w-full h-8 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormQuestions((prev) => {
+                      const next = [...prev, createEmptyQuestion()];
+                      setFormQuestionCount(String(next.length));
+                      return next;
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>Add Question</span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={savingTest}
+                  className="px-5 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  {savingTest
+                    ? 'Saving...'
+                    : editingTest
+                    ? 'Update MCQ Test'
+                    : 'Save MCQ Test'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Subject Filter Bar in All-Subjects Mode */}
+          {mode === 'all' && (
+            <div className="flex flex-wrap gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedSubjectFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
+                  selectedSubjectFilter === 'all'
+                    ? 'text-white'
+                    : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                }`}
+                style={
+                  selectedSubjectFilter === 'all'
+                    ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                    : undefined
+                }
+              >
+                All Subjects
+              </button>
+              {MCQ_SUBJECT_OPTIONS.slice(0, 6).map((subj) => {
+                const isSelected = selectedSubjectFilter === subj.id;
+                const shortLabel =
+                  subj.id === 'ocm'
+                    ? 'OCM'
+                    : subj.id === 'book-keeping'
+                    ? 'B.K.'
+                    : subj.id === 'sp'
+                    ? 'S.P.'
+                    : subj.id === 'it'
+                    ? 'I.T.'
+                    : subj.label;
+                return (
+                  <button
+                    key={subj.id}
+                    type="button"
+                    onClick={() => setSelectedSubjectFilter(subj.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'text-white'
+                        : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                    }`}
+                    style={
+                      isSelected
+                        ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                        : undefined
+                    }
+                  >
+                    {shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Subject-Wise Practice Test List */}
+          <div className="space-y-4">
+            {/* Admin-only shortcut to Examination Controller for IT Online Board Papers */}
+            {canManage &&
+              onOpenExamAdmin &&
+              ((mode === 'subject' && normalizeMcqSubjectKey(subjectId || '') === 'it') ||
+                (mode === 'all' &&
+                  (selectedSubjectFilter === 'all' || selectedSubjectFilter === 'it'))) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-2.5">
+                  <div className="text-[12px] font-semibold text-[#475569] dark:text-slate-300">
+                    IT Board Examination Controller (Create, Draft &amp; Publish Papers)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenExamAdmin}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Open Exam Controller</span>
+                  </button>
+                </div>
+              )}
+
+            {/* Published MSBSHSE IT Online Board Exam Papers (starts with FYJC_IT_MOCK_TEST) */}
+            {filteredBoardExams.length > 0 && (
+              <div className="space-y-2.5">
+                {boardPlacementTabs.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {boardPlacementTabs.map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setSelectedBoardPlacement(tab)}
+                        className={`px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer transition-colors ${
+                          selectedBoardPlacement === tab
+                            ? 'text-white'
+                            : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                        }`}
+                        style={
+                          selectedBoardPlacement === tab
+                            ? {
+                                background:
+                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {tab}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {mode === 'all' && (
+                  <div className="text-[13.5px] font-extrabold text-[#0F172A] dark:text-white px-0.5">
+                    Information Technology (Online Exam Simulator)
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {filteredBoardExams.map((paper) => (
+                    <div
+                      key={paper.paperId}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start sm:items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+                          <ClipboardList className="w-4 h-4 text-[#7C3AED]" />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
+                              {paper.title}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                              Published
+                            </span>
+                          </div>
+                          <div className="text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                              {paper.placementSection || 'Mock Tests'}
+                            </span>
+                            <span>&bull;</span>
+                            <span>{paper.sections.length} Questions</span>
+                            <span>&bull;</span>
+                            <span>{paper.durationMinutes} min</span>
+                            <span>&bull;</span>
+                            <span>{paper.totalMarks} Marks</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onStartBoardExam?.(paper)}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }}
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Start The Test</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mcqLoading && boardExamsLoading && filteredBoardExams.length === 0 ? (
+              <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                Loading MCQ tests...
+              </div>
+            ) : subjectGroups.length === 0 && filteredBoardExams.length === 0 ? (
+              <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13.5px] font-semibold text-[#64748B] dark:text-slate-300">
+                Test Will Be Available Soon
+              </div>
+            ) : mode === 'subject' ? (
+              subjectGroups.length > 0 && (
+                <div className="space-y-2.5">
+                  {subjectGroups.flatMap((g) => g.tests).map(renderTestCard)}
+                </div>
+              )
+            ) : (
+              subjectGroups.map((group) => (
+                <div key={group.subjectId} className="space-y-2">
+                  <div className="text-[13.5px] font-extrabold text-[#0F172A] dark:text-white px-0.5">
+                    {group.subjectLabel}
+                  </div>
+                  <div className="space-y-2">{group.tests.map(renderTestCard)}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Universal Pre-Publish Confirmation & Draft Modal */}
+      {pendingPublish && (
+        <Suspense fallback={null}>
+          <UniversalPublishModal
+            open={Boolean(pendingPublish)}
+            preview={pendingPublish?.preview || null}
+            defaultAnnouncementMessage={pendingPublish?.defaultAnnouncementMessage || ''}
+            onPublishWithAnnouncement={(msg) => executePublishPendingTest(msg)}
+            onPublishWithoutAnnouncement={() => executePublishPendingTest(null)}
+            onSaveAsDraft={(msg) => executeSavePendingTestDraft(msg)}
+            onClose={() => setPendingPublish(null)}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}
