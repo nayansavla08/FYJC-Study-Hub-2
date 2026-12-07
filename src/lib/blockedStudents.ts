@@ -127,80 +127,98 @@ export async function fetchBlockedStudents(): Promise<{
 
   return cachedFetch('blocked_students', 20_000, async () => {
     if (!supabase) return { ok: true, store: local };
+    const client = supabase;
     let mergedStore = local;
 
-    try {
-      const buckets = await resolveReadBuckets();
-      for (const bucket of buckets) {
-        const { data: listed, error: listErr } = await supabase.storage
-          .from(bucket)
-          .list(STORAGE_FOLDER, { limit: 20, search: STORAGE_FILE });
+    const readStorageTask = (async (): Promise<BlockedStudentsStore | null> => {
+      try {
+        const buckets = await resolveReadBuckets();
+        for (const bucket of buckets) {
+          const { data: listed, error: listErr } = await client.storage
+            .from(bucket)
+            .list(STORAGE_FOLDER, { limit: 20, search: STORAGE_FILE });
 
-        if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
-          continue;
-        }
+          if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
+            continue;
+          }
 
-        const { data: blob, error: dlErr } = await supabase.storage
-          .from(bucket)
-          .download(STORAGE_PATH);
+          const { data: blob, error: dlErr } = await client.storage
+            .from(bucket)
+            .download(STORAGE_PATH);
 
-        if (!dlErr && blob) {
-          const text = await blob.text();
-          mergedStore = normalizeStore(JSON.parse(text));
-          writeLocalBlockedStudents(mergedStore);
-          break;
-        }
+          if (!dlErr && blob) {
+            const text = await blob.text();
+            return normalizeStore(JSON.parse(text));
+          }
 
-        const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
-        if (pub?.publicUrl) {
-          const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-          if (resp.ok) {
-            const parsed = (await resp.json()) as unknown;
-            mergedStore = normalizeStore(parsed);
-            writeLocalBlockedStudents(mergedStore);
-            break;
+          const { data: pub } = client.storage.from(bucket).getPublicUrl(STORAGE_PATH);
+          if (pub?.publicUrl) {
+            const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
+            if (resp.ok) {
+              const parsed = (await resp.json()) as unknown;
+              return normalizeStore(parsed);
+            }
           }
         }
+      } catch {
+        // Continue to DB check
       }
-    } catch {
-      // Continue to DB check
-    }
+      return null;
+    })();
 
-    // Also merge any profiles with is_blocked = true from DB when available
-    try {
-      const { data: blockedRows, error: dbErr } = await supabase
-        .from('profiles')
-        .select('id, email, blocked_at, is_blocked')
-        .eq('is_blocked', true);
+    const readDbTask = (async () => {
+      try {
+        const { data: blockedRows, error: dbErr } = await client
+          .from('profiles')
+          .select('id, email, blocked_at, is_blocked')
+          .eq('is_blocked', true);
 
-      if (!dbErr && Array.isArray(blockedRows)) {
-        const entries = [...mergedStore.entries];
-        for (const r of blockedRows as Array<Record<string, unknown>>) {
-          const rid = r.id ? String(r.id) : '';
-          const remail = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
-          if (!rid && !remail) continue;
-          if (
-            !entries.some(
-              (e) => (rid && e.id === rid) || (remail && e.email === remail)
-            )
-          ) {
-            entries.push({
-              id: rid,
-              email: remail,
-              blockedAt:
-                typeof r.blocked_at === 'string'
-                  ? r.blocked_at
-                  : new Date().toISOString(),
-            });
-          }
+        if (!dbErr && Array.isArray(blockedRows)) {
+          return blockedRows as Array<Record<string, unknown>>;
         }
-        mergedStore = normalizeStore({ ...mergedStore, entries });
-        writeLocalBlockedStudents(mergedStore);
+      } catch {
+        // Column may not exist yet on older schema
       }
-    } catch {
-      // Column may not exist yet on older schema
+      return [];
+    })();
+
+    const [storageStore, blockedRows] = await Promise.all([
+      Promise.race([
+        readStorageTask,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+      ]),
+      readDbTask,
+    ]);
+
+    if (storageStore) {
+      mergedStore = storageStore;
     }
 
+    if (blockedRows.length > 0) {
+      const entries = [...mergedStore.entries];
+      for (const r of blockedRows) {
+        const rid = r.id ? String(r.id) : '';
+        const remail = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
+        if (!rid && !remail) continue;
+        if (
+          !entries.some(
+            (e) => (rid && e.id === rid) || (remail && e.email === remail)
+          )
+        ) {
+          entries.push({
+            id: rid,
+            email: remail,
+            blockedAt:
+              typeof r.blocked_at === 'string'
+                ? r.blocked_at
+                : new Date().toISOString(),
+          });
+        }
+      }
+      mergedStore = normalizeStore({ ...mergedStore, entries });
+    }
+
+    writeLocalBlockedStudents(mergedStore);
     return { ok: true, store: mergedStore };
   });
 }

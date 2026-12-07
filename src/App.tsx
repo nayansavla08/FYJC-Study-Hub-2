@@ -7,7 +7,6 @@ import {
   getSavedSession,
   saveSession,
   clearSession,
-  createDemoStudentProfile,
   fetchStudentProfile,
   fetchAdminProfile,
   isExplicitAdminRole,
@@ -48,24 +47,67 @@ function isExamAdminLocation(): boolean {
   );
 }
 
+function hasTamperedAdminOrRoleUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    path.startsWith('/super') ||
+    hash === '#admin' ||
+    hash.includes('admin') ||
+    params.has('admin') ||
+    params.has('studentId') ||
+    params.has('userId') ||
+    params.has('uid') ||
+    params.has('role')
+  );
+}
+
+function isStudentRoleSessionActive(): boolean {
+  const saved = getSavedSession();
+  return saved?.role === 'student';
+}
+
 export default function App() {
   const [examAdminOpen, setExamAdminOpen] = useState<boolean>(() =>
-    isExamAdminLocation()
+    !isStudentRoleSessionActive() && isExamAdminLocation()
+  );
+  const [verifyingAdminRoute, setVerifyingAdminRoute] = useState<boolean>(() =>
+    !isStudentRoleSessionActive() && isExamAdminLocation() && Boolean(supabase)
   );
   const [examAdminToken, setExamAdminToken] = useState<string>('');
   const [adminSubMode, setAdminSubMode] = useState<'exams' | 'marks'>('exams');
 
+  // Strict URL & role check: logged-in students cannot open /admin, #admin, or Ctrl+Shift+A
   useEffect(() => {
+    const scrubStudentTamperedUrl = () => {
+      if (isStudentRoleSessionActive() && hasTamperedAdminOrRoleUrl()) {
+        setExamAdminOpen(false);
+        setVerifyingAdminRoute(false);
+        setAdminSubMode('exams');
+        window.history.replaceState(null, '', '/');
+      }
+    };
+
     const syncFromLocation = () => {
+      if (isStudentRoleSessionActive()) {
+        scrubStudentTamperedUrl();
+        return;
+      }
       if (isExamAdminLocation()) {
         setExamAdminOpen(true);
       } else {
         setExamAdminOpen(false);
+        setVerifyingAdminRoute(false);
         setAdminSubMode('exams');
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isStudentRoleSessionActive()) return;
       if (
         (e.ctrlKey || e.metaKey) &&
         e.shiftKey &&
@@ -85,6 +127,7 @@ export default function App() {
       }
     };
 
+    scrubStudentTamperedUrl();
     window.addEventListener('popstate', syncFromLocation);
     window.addEventListener('hashchange', syncFromLocation);
     window.addEventListener('keydown', handleKeyDown);
@@ -95,8 +138,41 @@ export default function App() {
     };
   }, []);
 
+  // Verify against Supabase auth when admin URL is opened: if active session is student, redirect immediately
+  useEffect(() => {
+    if (!examAdminOpen || !supabase) {
+      setVerifyingAdminRoute(false);
+      return;
+    }
+    let active = true;
+    setVerifyingAdminRoute(true);
+    void (async () => {
+      try {
+        const { data } = await supabase.auth.getUser();
+        if (!active) return;
+        if (!data.user) {
+          setVerifyingAdminRoute(false);
+          return;
+        }
+        const adminProfile = await fetchAdminProfile();
+        if (!active) return;
+        if (!adminProfile || !isExplicitAdminRole(adminProfile.role)) {
+          setExamAdminOpen(false);
+          setAdminSubMode('exams');
+          window.history.replaceState(null, '', '/');
+        }
+      } finally {
+        if (active) setVerifyingAdminRoute(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [examAdminOpen]);
+
   const handleCloseExamAdmin = () => {
     setExamAdminOpen(false);
+    setVerifyingAdminRoute(false);
     setAdminSubMode('exams');
     if (typeof window !== 'undefined') {
       if (window.location.pathname.replace(/\/+$/, '') === '/admin') {
@@ -112,6 +188,9 @@ export default function App() {
   };
 
   if (examAdminOpen) {
+    if (verifyingAdminRoute) {
+      return <PortalFallbackSpinner />;
+    }
     if (adminSubMode === 'marks') {
       return (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-[#0A1633]">
@@ -203,23 +282,47 @@ function MainPortalApp() {
   const [mode, setMode] = useState<AuthMode>('register');
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
+  const [authErrorNotice, setAuthErrorNotice] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(
     Boolean(supabase)
   );
+
+  async function isStudentLicenseDeactivated(
+    profile: StudentProfile,
+    blockedStore: Parameters<typeof isStudentBlockedInStore>[0]
+  ): Promise<boolean> {
+    if (profile.license_status === 'deactivated') return true;
+    if (
+      isStudentBlockedInStore(
+        blockedStore,
+        profile.id,
+        profile.email,
+        profile.is_blocked
+      )
+    ) {
+      return true;
+    }
+    if (supabase && profile.id) {
+      const { data, error } = await supabase
+        .from('student_licenses')
+        .select('license_status')
+        .eq('student_id', String(profile.id))
+        .maybeSingle();
+      if (!error && data) {
+        const st = String((data as { license_status?: string }).license_status || '')
+          .trim()
+          .toUpperCase();
+        if (st === 'DEACTIVATED') return true;
+      }
+    }
+    return false;
+  }
 
   useEffect(() => {
     let mounted = true;
 
     async function restoreSession() {
       const saved = getSavedSession();
-      if (saved?.is_demo) {
-        if (mounted) {
-          setStudent(createDemoStudentProfile());
-          setAdmin(null);
-          setCheckingSession(false);
-        }
-        return;
-      }
 
       if (!supabase) {
         clearSession();
@@ -246,26 +349,27 @@ function MainPortalApp() {
         if (!mounted) return;
         const isRejected =
           (studentProfile?.approval_status || '').toLowerCase() === 'rejected';
-        const isBlocked = studentProfile
-          ? isStudentBlockedInStore(
-              blockedRes.store,
-              studentProfile.id,
-              studentProfile.email,
-              studentProfile.is_blocked
-            )
+        const isDeactivated = studentProfile
+          ? await isStudentLicenseDeactivated(studentProfile, blockedRes.store)
           : false;
+        if (!mounted) return;
         if (
           studentProfile &&
           studentProfile.role === 'student' &&
-          !isRejected
+          !isRejected &&
+          !isDeactivated
         ) {
-          setStudent({ ...studentProfile, is_blocked: isBlocked });
+          setStudent({ ...studentProfile, is_blocked: false });
           setAdmin(null);
         } else {
           clearSession();
           await supabase.auth.signOut();
           setStudent(null);
           setAdmin(null);
+          if (isDeactivated) {
+            setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+            setMode('login');
+          }
         }
         if (mounted) setCheckingSession(false);
         return;
@@ -305,31 +409,32 @@ function MainPortalApp() {
       } else {
         const isRejected =
           (studentProfile?.approval_status || '').toLowerCase() === 'rejected';
-        const isBlocked = studentProfile
-          ? isStudentBlockedInStore(
-              blockedRes.store,
-              studentProfile.id,
-              studentProfile.email,
-              studentProfile.is_blocked
-            )
+        const isDeactivated = studentProfile
+          ? await isStudentLicenseDeactivated(studentProfile, blockedRes.store)
           : false;
+        if (!mounted) return;
         if (
           studentProfile &&
           studentProfile.role === 'student' &&
-          !isRejected
+          !isRejected &&
+          !isDeactivated
         ) {
           saveSession({
             role: 'student',
             email: studentProfile.email,
             id: studentProfile.id,
           });
-          setStudent({ ...studentProfile, is_blocked: isBlocked });
+          setStudent({ ...studentProfile, is_blocked: false });
           setAdmin(null);
         } else {
           clearSession();
           await supabase.auth.signOut();
           setStudent(null);
           setAdmin(null);
+          if (isDeactivated) {
+            setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+            setMode('login');
+          }
         }
       }
 
@@ -347,7 +452,7 @@ function MainPortalApp() {
 
   // Live subscription to the logged-in student's row in Supabase profiles table
   useEffect(() => {
-    if (!student?.email || student.is_demo) return;
+    if (!student?.email) return;
     let active = true;
     const targetEmail = student.email;
     const targetId = student.id;
@@ -358,22 +463,27 @@ function MainPortalApp() {
         fetchBlockedStudents(),
       ]);
       if (!active) return;
-      if (!latest || (latest.approval_status || '').toLowerCase() === 'rejected') {
-        // Student was deleted or rejected by Super Admin
+      const isDeactivated = latest
+        ? await isStudentLicenseDeactivated(latest, blockedRes.store)
+        : false;
+      if (!active) return;
+      if (
+        !latest ||
+        (latest.approval_status || '').toLowerCase() === 'rejected' ||
+        isDeactivated
+      ) {
+        // Student was deleted, rejected, or deactivated by Admin
         clearSession();
         if (supabase) {
           await supabase.auth.signOut();
         }
         setStudent(null);
+        if (isDeactivated) {
+          setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+        }
         setMode('login');
       } else {
-        const isBlocked = isStudentBlockedInStore(
-          blockedRes.store,
-          latest.id,
-          latest.email,
-          latest.is_blocked
-        );
-        const synced = { ...latest, is_blocked: isBlocked };
+        const synced = { ...latest, is_blocked: false };
         setStudent((prev) => (JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced));
       }
     };
@@ -501,7 +611,9 @@ function MainPortalApp() {
 
   if (
     student &&
-    student.role === 'student'
+    student.role === 'student' &&
+    !student.is_blocked &&
+    student.license_status !== 'deactivated'
   ) {
     return (
       <>
@@ -525,7 +637,12 @@ function MainPortalApp() {
         <AuthPanel
           mode={mode}
           onToggleMode={setMode}
-          onLoginSuccess={handleLoginSuccess}
+          onLoginSuccess={(result) => {
+            setAuthErrorNotice(null);
+            handleLoginSuccess(result);
+          }}
+          externalError={authErrorNotice}
+          onClearExternalError={() => setAuthErrorNotice(null)}
         />
       </Suspense>
     </>

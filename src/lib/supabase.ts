@@ -65,7 +65,9 @@ export interface StudentProfile {
   is_blocked?: boolean;
   blocked_at?: string | null;
   subject_stream?: string;
-  is_demo?: boolean;
+  license_status?: 'awaiting' | 'activated' | 'deactivated';
+  license_key?: string;
+  license_validity?: string | null;
 }
 
 export type AdminRole = 'admin' | 'super_admin';
@@ -107,7 +109,6 @@ export interface StoredSessionDescriptor {
   role: 'student' | 'admin';
   email: string;
   id?: string | number;
-  is_demo?: boolean;
 }
 
 export const DEFAULT_TOTAL_CHAPTERS = 24;
@@ -120,32 +121,6 @@ function toSafeString(value: unknown): string {
     return String(value);
   }
   return '';
-}
-
-export function createDemoStudentProfile(): StudentProfile {
-  return {
-    id: 'demo-student',
-    full_name: 'Demo Student',
-    first_name: '',
-    surname: '',
-    email: 'test@gmail.com',
-    class_name: 'FYJC Commerce',
-    division: '',
-    batch: '',
-    phone: '',
-    roll_no: '',
-    seat_no: '',
-    completed_chapters: 0,
-    total_chapters: DEFAULT_TOTAL_CHAPTERS,
-    role: 'student',
-    approval_status: 'approved',
-    profile_completed: false,
-    profile_locked: false,
-    is_profile_saved: false,
-    saved_date: null,
-    created_at: new Date().toISOString(),
-    is_demo: true,
-  };
 }
 
 export function getSavedSession(): StoredSessionDescriptor | null {
@@ -261,6 +236,25 @@ function normalizeStudentRow(row: Record<string, unknown>): StudentProfile {
   const savedDate = toSafeString(row.saved_date) || null;
   const createdAt = toSafeString(row.created_at) || null;
 
+  const rawLicStatus = toSafeString(row.license_status).toLowerCase();
+  const isBlocked = row.is_blocked === true;
+  let resolvedLicenseStatus: 'awaiting' | 'activated' | 'deactivated' = 'awaiting';
+  if (isBlocked || rawLicStatus === 'deactivated' || approvalStatus === 'rejected') {
+    resolvedLicenseStatus = 'deactivated';
+  } else if (rawLicStatus === 'awaiting') {
+    resolvedLicenseStatus = 'awaiting';
+  } else if (rawLicStatus === 'activated' || (!rawLicStatus && approvalStatus === 'approved')) {
+    resolvedLicenseStatus = 'activated';
+  }
+
+  // SECURITY: Never expose license_key or license_validity unless license_status === 'activated'
+  const rawLicenseKey =
+    resolvedLicenseStatus === 'activated' ? toSafeString(row.license_key) : '';
+  const rawLicenseValidity =
+    resolvedLicenseStatus === 'activated'
+      ? toSafeString(row.license_validity) || '2027-04-10'
+      : null;
+
   const rawCompleted =
     typeof row.completed_chapters === 'number' ? row.completed_chapters : 0;
   const rawTotal =
@@ -292,9 +286,12 @@ function normalizeStudentRow(row: Record<string, unknown>): StudentProfile {
     is_profile_saved: isProfileSaved,
     saved_date: savedDate,
     created_at: createdAt,
-    is_blocked: row.is_blocked === true,
+    is_blocked: isBlocked,
     blocked_at: toSafeString(row.blocked_at) || null,
     subject_stream: toSafeString(row.subject_stream || row.subject) || '',
+    license_status: resolvedLicenseStatus,
+    license_key: rawLicenseKey,
+    license_validity: rawLicenseValidity,
   };
 }
 
@@ -607,7 +604,7 @@ export async function registerStudent(
   }
 
   if (signUpData.user && signUpData.session) {
-    await supabase.from('profiles').upsert(
+    const regInsert = await supabase.from('profiles').upsert(
       [
         {
           id: signUpData.user.id,
@@ -622,10 +619,38 @@ export async function registerStudent(
           role: 'student',
           profile_completed: false,
           approval_status: 'pending',
+          license_status: 'awaiting',
         },
       ],
       { onConflict: 'id', ignoreDuplicates: true }
     );
+    if (
+      regInsert.error &&
+      isMissingColumnError(
+        regInsert.error.message,
+        (regInsert.error as { code?: string }).code
+      )
+    ) {
+      await supabase.from('profiles').upsert(
+        [
+          {
+            id: signUpData.user.id,
+            email: normalizedEmail,
+            first_name: firstName,
+            surname,
+            division: trimmedClass,
+            batch: '',
+            roll_no: '',
+            seat_no: '',
+            phone: '',
+            role: 'student',
+            profile_completed: false,
+            approval_status: 'pending',
+          },
+        ],
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+    }
   }
 
   return {
@@ -1020,20 +1045,64 @@ export async function loginAccount(
       };
     }
 
-    const { fetchBlockedStudents, isStudentBlockedInStore } = await import(
-      './blockedStudents'
-    );
-    const blockedRes = await fetchBlockedStudents();
-    const isBlocked = isStudentBlockedInStore(
-      blockedRes.store,
+    const { readLocalBlockedStudents, fetchBlockedStudents, isStudentBlockedInStore } =
+      await import('./blockedStudents');
+    const localBlocked = isStudentBlockedInStore(
+      readLocalBlockedStudents(),
       studentProfile.id,
       studentProfile.email,
       studentProfile.is_blocked
     );
+    let isBlocked = localBlocked;
+    if (!isBlocked) {
+      const blockedRes = await Promise.race([
+        fetchBlockedStudents(),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
+      ]);
+      if (blockedRes) {
+        isBlocked = isStudentBlockedInStore(
+          blockedRes.store,
+          studentProfile.id,
+          studentProfile.email,
+          studentProfile.is_blocked
+        );
+      }
+    }
+
+    // Secondary license status check against student_licenses table
+    let licTableDeactivated = false;
+    if (studentProfile.id) {
+      const licCheck = await client
+        .from('student_licenses')
+        .select('license_status')
+        .eq('student_id', String(studentProfile.id))
+        .maybeSingle();
+      if (!licCheck.error && licCheck.data) {
+        const st = toSafeString((licCheck.data as { license_status?: string }).license_status).toUpperCase();
+        if (st === 'DEACTIVATED') {
+          licTableDeactivated = true;
+        }
+      }
+    }
+
+    const isDeactivated =
+      studentProfile.license_status === 'deactivated' ||
+      isBlocked ||
+      licTableDeactivated;
+
+    if (isDeactivated) {
+      await client.auth.signOut();
+      clearSession();
+      return {
+        ok: false,
+        message: 'Your license is deactivated. Contact Admin.',
+      };
+    }
 
     const effectiveStudent: StudentProfile = {
       ...studentProfile,
-      is_blocked: isBlocked,
+      is_blocked: false,
+      license_status: studentProfile.license_status || 'awaiting',
     };
 
     saveSession({
@@ -1253,33 +1322,12 @@ export async function updateStudentProfileDetails(
   const rollNo = updates.rollNo.trim().toUpperCase();
   const seatNo = deriveSeatNumberFromRollInput(rollNo);
   const phone = updates.phone.trim();
-  const nowIso = new Date().toISOString();
-
-  if (profile.is_demo) {
-    return {
-      ok: true,
-      student: {
-        ...profile,
-        full_name: `${firstName} ${surname}`,
-        first_name: firstName,
-        surname,
-        class_name: division,
-        division,
-        batch,
-        roll_no: rollNo,
-        seat_no: seatNo,
-        phone,
-        profile_completed: true,
-        profile_locked: true,
-        is_profile_saved: true,
-        saved_date: nowIso,
-      },
-    };
-  }
 
   if (!supabase) {
     return { ok: false, error: 'Unable to save profile details right now. Please try again.' };
   }
+
+  const nowIso = new Date().toISOString();
 
   // Primary path: atomic server-side RPC (checks roll number uniqueness + batch + locks profile)
   const rpcRes = await supabase.rpc('save_student_profile_once', {
@@ -1664,7 +1712,7 @@ export async function syncStudentActivity(
     total_chapters: nextTotal,
   };
 
-  if (profile.is_demo || !supabase) {
+  if (!supabase) {
     return updatedProfile;
   }
 

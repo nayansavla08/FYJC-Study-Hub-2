@@ -9,13 +9,13 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Eye,
   FileText,
   Pencil,
   Plus,
-  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -29,6 +29,7 @@ import {
   DEFAULT_PYQ_SUB_TABS,
   createPyqSubTabId,
   deletePyqSubTabItem,
+  deletePyqSubTabItemsForTab,
   downloadPyqItemPdf,
   fetchPyqSubTabItems,
   fetchPyqSubTabs,
@@ -100,7 +101,7 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
         isAdmin={isAdmin}
         onView={handleView}
         onEdit={isAdmin ? handleEdit : undefined}
-        onDownload={handleDownload}
+        onDownload={isAdmin ? handleDownload : undefined}
         onDelete={isAdmin ? handleDelete : undefined}
         deleting={deleting}
         statusBadge={isAdmin ? (item.isPublished ? 'published' : 'draft') : undefined}
@@ -259,13 +260,22 @@ export default function PyqSubTabsSection({
 
   // Admin sub-tab management state
   const [manageSubTabsOpen, setManageSubTabsOpen] = useState(false);
+  const manageSubTabsOpenRef = useRef(false);
+  manageSubTabsOpenRef.current = manageSubTabsOpen;
+
   const [draftTabs, setDraftTabs] = useState<PyqSubTabDef[]>(() =>
     DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }))
   );
-  const [newTabInput, setNewTabInput] = useState('');
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renamingLabel, setRenamingLabel] = useState('');
+  const [activeEditRowId, setActiveEditRowId] = useState<string | null>(null);
+  const [focusInputTabId, setFocusInputTabId] = useState<string | null>(null);
+  const [confirmDeleteTabId, setConfirmDeleteTabId] = useState<string | null>(null);
+  const [pendingDeleteTabIds, setPendingDeleteTabIds] = useState<string[]>([]);
+  const tabInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const [savingTabs, setSavingTabs] = useState(false);
+  const [tabModalFeedback, setTabModalFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
 
   // Items state
   const [items, setItems] = useState<PyqSubTabItem[]>([]);
@@ -310,7 +320,7 @@ export default function PyqSubTabsSection({
     ]);
     if (!mountedRef.current) return;
     setTabs(loadedTabs);
-    if (!manageSubTabsOpen) {
+    if (!manageSubTabsOpenRef.current) {
       setDraftTabs(loadedTabs);
     }
     if (loadedItems.ok) {
@@ -319,12 +329,17 @@ export default function PyqSubTabsSection({
       setErrorMsg(loadedItems.error);
     }
     setLoading(false);
-  }, [subjectId, isAdmin, manageSubTabsOpen]);
+  }, [subjectId, isAdmin]);
 
   useEffect(() => {
     setLoading(true);
     setShowAddForm(false);
     setManageSubTabsOpen(false);
+    setActiveEditRowId(null);
+    setFocusInputTabId(null);
+    setConfirmDeleteTabId(null);
+    setPendingDeleteTabIds([]);
+    setTabModalFeedback(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     setVisibleCount(PAGE_SIZE);
@@ -333,6 +348,33 @@ export default function PyqSubTabsSection({
       void loadData();
     });
   }, [subjectId, loadData]);
+
+  useEffect(() => {
+    if (!manageSubTabsOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingTabs) {
+        setManageSubTabsOpen(false);
+        setDraftTabs(tabs.map((t) => ({ ...t })));
+        setActiveEditRowId(null);
+        setFocusInputTabId(null);
+        setConfirmDeleteTabId(null);
+        setPendingDeleteTabIds([]);
+        setTabModalFeedback(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [manageSubTabsOpen, savingTabs, tabs]);
+
+  useEffect(() => {
+    if (!focusInputTabId) return;
+    const inputEl = tabInputRefs.current.get(focusInputTabId);
+    if (inputEl) {
+      inputEl.focus();
+      inputEl.select();
+    }
+    setFocusInputTabId(null);
+  }, [focusInputTabId, draftTabs]);
 
   useEffect(() => {
     if (tabs.length > 0 && !tabs.some((t) => t.id === activeSubTabId)) {
@@ -361,80 +403,172 @@ export default function PyqSubTabsSection({
   );
 
   // Admin Tab Management handlers
-  const handleAddSubTab = (e: FormEvent) => {
-    e.preventDefault();
+  const handleOpenManageSubTabs = () => {
     if (!isAdmin) return;
-    const label = newTabInput.trim().replace(/\s+/g, ' ');
-    if (!label) {
-      setErrorMsg('Please enter a sub-tab name.');
-      return;
-    }
-    if (draftTabs.some((t) => t.label.toLowerCase() === label.toLowerCase())) {
-      setErrorMsg(`Sub-tab "${label}" already exists.`);
-      return;
-    }
+    setDraftTabs(tabs.map((t) => ({ ...t })));
+    setActiveEditRowId(null);
+    setFocusInputTabId(null);
+    setConfirmDeleteTabId(null);
+    setPendingDeleteTabIds([]);
+    setTabModalFeedback(null);
     setErrorMsg(null);
+    setSuccessMsg(null);
+    setManageSubTabsOpen(true);
+  };
+
+  const handleCloseManageSubTabs = () => {
+    if (savingTabs) return;
+    setManageSubTabsOpen(false);
+    setDraftTabs(tabs.map((t) => ({ ...t })));
+    setActiveEditRowId(null);
+    setFocusInputTabId(null);
+    setConfirmDeleteTabId(null);
+    setPendingDeleteTabIds([]);
+    setTabModalFeedback(null);
+  };
+
+  const handleAddEmptySubTabRow = () => {
+    if (!isAdmin || savingTabs) return;
+    const newId = createPyqSubTabId('subtab');
     setDraftTabs((prev) => [
       ...prev,
-      { id: createPyqSubTabId(label), label, isBuiltIn: false },
+      { id: newId, label: '', isBuiltIn: false },
     ]);
-    setNewTabInput('');
+    setConfirmDeleteTabId(null);
+    setActiveEditRowId(newId);
+    setFocusInputTabId(newId);
+    setTabModalFeedback(null);
   };
 
-  const handleCommitRename = () => {
-    if (!renamingId) return;
-    const clean = renamingLabel.trim().replace(/\s+/g, ' ');
-    if (!clean) {
-      setErrorMsg('Tab name cannot be empty.');
-      return;
-    }
-    if (
-      draftTabs.some(
-        (t) => t.id !== renamingId && t.label.toLowerCase() === clean.toLowerCase()
-      )
-    ) {
-      setErrorMsg(`Tab name "${clean}" already exists.`);
-      return;
-    }
-    setErrorMsg(null);
+  const handleUpdateDraftTabLabel = (tabId: string, value: string) => {
     setDraftTabs((prev) =>
-      prev.map((t) => (t.id === renamingId ? { ...t, label: clean } : t))
+      prev.map((t) => (t.id === tabId ? { ...t, label: value } : t))
     );
-    setRenamingId(null);
-    setRenamingLabel('');
+    if (tabModalFeedback?.type === 'error') {
+      setTabModalFeedback(null);
+    }
   };
 
-  const handleDeleteSubTab = (tabId: string) => {
+  const handleFocusRenameRow = (tabId: string) => {
+    setConfirmDeleteTabId(null);
+    setActiveEditRowId(tabId);
+    setFocusInputTabId(tabId);
+    setTabModalFeedback(null);
+  };
+
+  const handleConfirmDeleteSubTab = (tabId: string) => {
     if (draftTabs.length <= 1) {
-      setErrorMsg('At least one Question Paper tab must remain.');
+      setTabModalFeedback({
+        type: 'error',
+        text: 'At least one Question Paper sub-tab must remain.',
+      });
+      setConfirmDeleteTabId(null);
       return;
     }
-    setErrorMsg(null);
+    const target = draftTabs.find((t) => t.id === tabId);
+    const wasPersisted = tabs.some((t) => t.id === tabId);
     setDraftTabs((prev) => prev.filter((t) => t.id !== tabId));
+    if (wasPersisted) {
+      setPendingDeleteTabIds((prev) =>
+        prev.includes(tabId) ? prev : [...prev, tabId]
+      );
+    }
+    if (activeEditRowId === tabId) {
+      setActiveEditRowId(null);
+    }
+    setConfirmDeleteTabId(null);
+    setTabModalFeedback({
+      type: 'success',
+      text: `Removed "${target?.label.trim() || 'New Sub-Tab'}". Click "Save Changes" to update & delete its papers.`,
+    });
   };
 
   const handleSaveSubTabs = async () => {
     if (!isAdmin || savingTabs) return;
-    setSavingTabs(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    const res = await savePyqSubTabs(subjectId, draftTabs);
-    setSavingTabs(false);
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Unable to save tabs.');
+
+    const cleanedTabs = draftTabs.map((t) => ({
+      ...t,
+      label: t.label.trim().replace(/\s+/g, ' '),
+    }));
+
+    if (cleanedTabs.length === 0) {
+      setTabModalFeedback({
+        type: 'error',
+        text: 'At least one Question Paper sub-tab must remain.',
+      });
       return;
     }
+
+    const emptyRow = cleanedTabs.find((t) => !t.label);
+    if (emptyRow) {
+      setTabModalFeedback({
+        type: 'error',
+        text: 'Please enter a tab name for all rows (or delete empty rows) before saving.',
+      });
+      setActiveEditRowId(emptyRow.id);
+      setFocusInputTabId(emptyRow.id);
+      return;
+    }
+
+    const seenLabels = new Set<string>();
+    for (const t of cleanedTabs) {
+      const lower = t.label.toLowerCase();
+      if (seenLabels.has(lower)) {
+        setTabModalFeedback({
+          type: 'error',
+          text: `Duplicate sub-tab name "${t.label}" is not allowed.`,
+        });
+        setActiveEditRowId(t.id);
+        setFocusInputTabId(t.id);
+        return;
+      }
+      seenLabels.add(lower);
+    }
+
+    setSavingTabs(true);
+    setTabModalFeedback(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const res = await savePyqSubTabs(subjectId, cleanedTabs);
+    if (!res.ok) {
+      setSavingTabs(false);
+      setTabModalFeedback({
+        type: 'error',
+        text: res.error || 'Unable to save sub-tabs.',
+      });
+      return;
+    }
+
+    const activeIds = new Set(res.tabs.map((t) => t.id));
+    const toDelete = pendingDeleteTabIds.filter((id) => !activeIds.has(id));
+    for (const delId of toDelete) {
+      const delRes = await deletePyqSubTabItemsForTab(subjectId, delId);
+      if (!delRes.ok) {
+        setSavingTabs(false);
+        setTabs(res.tabs);
+        setDraftTabs(res.tabs);
+        setTabModalFeedback({
+          type: 'error',
+          text: delRes.error || 'Sub-tabs saved, but failed to delete papers for removed tab.',
+        });
+        return;
+      }
+    }
+
+    setSavingTabs(false);
     setTabs(res.tabs);
     setDraftTabs(res.tabs);
+    setPendingDeleteTabIds([]);
+    setConfirmDeleteTabId(null);
+    setActiveEditRowId(null);
+    if (res.tabs.length > 0 && !res.tabs.some((t) => t.id === activeSubTabId)) {
+      setActiveSubTabId(res.tabs[0].id);
+    }
     setManageSubTabsOpen(false);
-    setSuccessMsg('Question Paper tabs updated & saved.');
-  };
-
-  const handleResetDefaultSubTabs = () => {
-    setDraftTabs(DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t })));
-    setRenamingId(null);
-    setRenamingLabel('');
-    setErrorMsg(null);
+    setTabModalFeedback(null);
+    setSuccessMsg('Previous Year Question Paper sub-tabs saved.');
+    await loadData();
   };
 
   // Add PDF / Entry (ALL 4 fields OPTIONAL)
@@ -657,17 +791,11 @@ export default function PyqSubTabsSection({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setManageSubTabsOpen((prev) => !prev);
-                setDraftTabs(tabs);
-                setRenamingId(null);
-                setRenamingLabel('');
-                setErrorMsg(null);
-              }}
+              onClick={handleOpenManageSubTabs}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>{manageSubTabsOpen ? 'Close Tab Editor' : 'Manage Sub-Tabs'}</span>
+              <span>Manage Sub-Tabs</span>
             </button>
 
             <button
@@ -689,157 +817,205 @@ export default function PyqSubTabsSection({
         )}
       </div>
 
-      {/* Admin: Add / Rename / Delete / Save Question Paper Sub-Tabs */}
-      {isAdmin && manageSubTabsOpen && (
-        <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-3 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                Manage Previous Year Question Paper Tabs ({subjectName})
-              </h3>
-              <p className="text-[11.5px] text-[#64748B] dark:text-slate-300">
-                Add new tab, edit tab names, or delete tabs, then click Update & Save.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleResetDefaultSubTabs}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset Default Tabs</span>
-            </button>
-          </div>
-
-          <form onSubmit={handleAddSubTab} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={newTabInput}
-              onChange={(e) => setNewTabInput(e.target.value)}
-              placeholder="New Question Paper tab name (e.g. Mumbai University Papers)"
-              className="flex-1 min-w-[200px] h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-              style={{
-                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Tab</span>
-            </button>
-          </form>
-
-          <div className="space-y-1.5">
-            {draftTabs.map((t) => {
-              const isEditing = renamingId === t.id;
-              return (
-                <div
-                  key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]"
-                >
-                  {isEditing ? (
-                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                      <input
-                        type="text"
-                        value={renamingLabel}
-                        onChange={(e) => setRenamingLabel(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleCommitRename();
-                          } else if (e.key === 'Escape') {
-                            setRenamingId(null);
-                            setRenamingLabel('');
-                          }
-                        }}
-                        autoFocus
-                        className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#7C3AED] text-[12.5px] font-semibold text-[#0F172A] dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleCommitRename}
-                        aria-label="Apply tab rename"
-                        className="p-1.5 rounded-md bg-emerald-600 text-white cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingId(null);
-                          setRenamingLabel('');
-                        }}
-                        aria-label="Cancel rename"
-                        className="p-1.5 rounded-md bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <span className="text-[12.5px] font-bold text-[#0F172A] dark:text-white truncate flex-1">
-                        {t.label}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenamingId(t.id);
-                            setRenamingLabel(t.label);
-                            setErrorMsg(null);
-                          }}
-                          aria-label={`Edit ${t.label}`}
-                          title="Edit Tab Name"
-                          className="p-1.5 rounded-md bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={draftTabs.length <= 1}
-                          onClick={() => handleDeleteSubTab(t.id)}
-                          aria-label={`Delete ${t.label}`}
-                          title="Delete Tab"
-                          className="p-1.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-40"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </>
-                  )}
+      {/* Admin: Big Centered Manage Previous Year Question Paper Tabs Modal (Portal to document.body) */}
+      {isAdmin &&
+        manageSubTabsOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Manage Previous Year Question Paper Tabs"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                handleCloseManageSubTabs();
+              }
+            }}
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-6"
+          >
+            <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-5 sm:p-6 shadow-2xl flex flex-col gap-4 max-h-[88vh]">
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3 shrink-0 border-b border-[#E2E8F0] dark:border-[#232D61] pb-3.5">
+                <div className="min-w-0">
+                  <h3 className="text-[17px] sm:text-[18px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
+                    Manage Previous Year Question Paper Tabs
+                  </h3>
+                  <p className="text-[12px] text-[#64748B] dark:text-slate-300 mt-0.5">
+                    {subjectName} — Add, rename, or delete sub-tabs, then click Save Changes.
+                  </p>
                 </div>
-              );
-            })}
-          </div>
+                <button
+                  type="button"
+                  disabled={savingTabs}
+                  onClick={handleCloseManageSubTabs}
+                  aria-label="Close modal"
+                  className="p-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                setManageSubTabsOpen(false);
-                setDraftTabs(tabs);
-              }}
-              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={savingTabs}
-              onClick={() => void handleSaveSubTabs()}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-              style={{
-                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-              }}
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>{savingTabs ? 'Saving...' : 'Update & Save'}</span>
-            </button>
-          </div>
-        </div>
-      )}
+              {/* Top Action Bar: + Add New Sub-Tab */}
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingTabs}
+                  onClick={handleAddEmptySubTabRow}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-md disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add New Sub-Tab</span>
+                </button>
+                <span className="text-[12px] font-semibold text-[#64748B] dark:text-slate-300">
+                  {draftTabs.length} {draftTabs.length === 1 ? 'Sub-Tab' : 'Sub-Tabs'}
+                </span>
+              </div>
+
+              {/* Feedback Banner */}
+              {tabModalFeedback && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-[12.5px] font-semibold border shrink-0 ${
+                    tabModalFeedback.type === 'error'
+                      ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {tabModalFeedback.text}
+                </div>
+              )}
+
+              {/* Scrollable List of ALL Sub-Tab Rows */}
+              <div className="space-y-2.5 overflow-y-auto min-h-[120px] flex-1 pr-1">
+                {draftTabs.map((t, index) => {
+                  const isConfirmingDelete = confirmDeleteTabId === t.id;
+                  const isActiveRow = activeEditRowId === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-xl p-3 border transition-colors ${
+                        isConfirmingDelete
+                          ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                          : isActiveRow
+                          ? 'bg-[#F5F3FF] dark:bg-[#192359] border-[#7C3AED]/60'
+                          : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#2A356B]'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <span className="w-6 h-6 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-bold text-[#64748B] dark:text-slate-300 flex items-center justify-center shrink-0">
+                            {index + 1}
+                          </span>
+                          <input
+                            ref={(el) => {
+                              if (el) {
+                                tabInputRefs.current.set(t.id, el);
+                              } else {
+                                tabInputRefs.current.delete(t.id);
+                              }
+                            }}
+                            type="text"
+                            value={t.label}
+                            disabled={savingTabs}
+                            onFocus={() => setActiveEditRowId(t.id)}
+                            onChange={(e) =>
+                              handleUpdateDraftTabLabel(t.id, e.target.value)
+                            }
+                            placeholder="Enter college / sub-tab name..."
+                            aria-label={`Sub-tab ${index + 1} name`}
+                            className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] focus:border-[#7C3AED] focus:outline-none text-[13px] font-semibold text-[#0F172A] dark:text-white"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingTabs}
+                            onClick={() => handleFocusRenameRow(t.id)}
+                            aria-label={`Edit ${t.label || 'sub-tab'}`}
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/60 hover:text-[#7C3AED] cursor-pointer disabled:opacity-50"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
+                            <span>Edit / Rename</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={savingTabs || draftTabs.length <= 1}
+                            onClick={() => {
+                              setConfirmDeleteTabId(
+                                isConfirmingDelete ? null : t.id
+                              );
+                              setTabModalFeedback(null);
+                            }}
+                            aria-label={`Delete ${t.label || 'sub-tab'}`}
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-[12px] font-bold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/60 cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isConfirmingDelete && (
+                        <div className="mt-2.5 pt-2.5 border-t border-red-200 dark:border-red-800/70 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12px] font-bold text-red-700 dark:text-red-300">
+                            Are you sure? This will delete &ldquo;{t.label.trim() || 'this sub-tab'}&rdquo; and its papers.
+                          </span>
+                          <div className="flex items-center gap-2 ml-auto">
+                            <button
+                              type="button"
+                              disabled={savingTabs}
+                              onClick={() => setConfirmDeleteTabId(null)}
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingTabs}
+                              onClick={() => handleConfirmDeleteSubTab(t.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#EF4444] hover:bg-red-600 text-[11.5px] font-bold text-white cursor-pointer"
+                            >
+                              Yes, Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Bottom Footer: Cancel + Save Changes */}
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0] dark:border-[#232D61] shrink-0">
+                <button
+                  type="button"
+                  disabled={savingTabs}
+                  onClick={handleCloseManageSubTabs}
+                  className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingTabs}
+                  onClick={() => void handleSaveSubTabs()}
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-md disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                  }}
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{savingTabs ? 'Saving...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Admin: Add PDF Form (ALL 4 Fields OPTIONAL) */}
       {isAdmin && showAddForm && (

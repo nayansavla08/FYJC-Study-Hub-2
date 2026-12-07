@@ -66,6 +66,8 @@ export interface StudentResultRecord {
   created_at: string;
 }
 
+export type DoubtAttachmentType = 'image' | 'pdf';
+
 export interface StudentQueryRecord {
   id: string;
   student_id: string;
@@ -76,12 +78,24 @@ export interface StudentQueryRecord {
   replied_at: string | null;
   reply_seen_at: string | null;
   created_at: string;
+  student_attachment_path: string | null;
+  student_attachment_name: string | null;
+  student_attachment_type: DoubtAttachmentType | null;
+  student_attachment_bucket: string | null;
+  admin_attachment_path: string | null;
+  admin_attachment_name: string | null;
+  admin_attachment_type: DoubtAttachmentType | null;
+  admin_attachment_bucket: string | null;
 }
 
 export type StudentQueryStatus = 'Sent' | 'Seen' | 'Replied';
 
 export function getStudentQueryStatus(q: StudentQueryRecord): StudentQueryStatus {
-  if (q.admin_reply.trim().length > 0 || Boolean(q.replied_at)) {
+  if (
+    q.admin_reply.trim().length > 0 ||
+    Boolean(q.replied_at) ||
+    Boolean(q.admin_attachment_path)
+  ) {
     return 'Replied';
   }
   if (q.admin_seen_at) {
@@ -1365,7 +1379,7 @@ export async function fetchStudentSubjectResults(
   studentId: string,
   isDemo = false
 ): Promise<{ ok: boolean; rows: StudentSubjectResultRow[]; error?: string }> {
-  const safeId = studentId || 'demo-student';
+  const safeId = studentId || 'student';
   if (!supabase || isDemo) {
     return { ok: true, rows: readLocalSubjectResults(safeId) };
   }
@@ -1427,7 +1441,7 @@ export async function saveStudentSubjectResults(
   rows: StudentSubjectResultRow[],
   isDemo = false
 ): Promise<{ ok: boolean; editsUsed?: number; error?: string }> {
-  const safeId = studentId || 'demo-student';
+  const safeId = studentId || 'student';
   const normalized = RESULT_SUBJECTS.map((subj) => {
     const match = rows.find((r) => r.subject_name === subj);
     return {
@@ -1502,7 +1516,7 @@ export async function resetStudentResultEdits(
   studentId: string,
   isDemo = false
 ): Promise<{ ok: boolean; error?: string }> {
-  const safeId = studentId || 'demo-student';
+  const safeId = studentId || 'student';
   const current = readLocalSubjectResults(safeId);
   writeLocalSubjectResults(
     safeId,
@@ -1528,7 +1542,7 @@ export async function superAdminUpdateStudentSubjectResults(
   rows: StudentSubjectResultRow[],
   isDemo = false
 ): Promise<{ ok: boolean; error?: string }> {
-  const safeId = studentId || 'demo-student';
+  const safeId = studentId || 'student';
   if (!supabase || isDemo) {
     writeLocalSubjectResults(safeId, rows);
     return { ok: true };
@@ -1794,6 +1808,173 @@ export async function deleteStudentResultRecord(
 // ============================================================================
 // 5. MY QUERIES (100% PRIVATE 1-TO-1 WITH SUPER ADMIN ONLY)
 // ============================================================================
+const DOUBT_ATT_MARKER_PREFIX = '[[fyjc_qatt:';
+const DOUBT_ATT_MARKER_REGEX = /\n?\[\[fyjc_qatt:(\{[^\n]*?\})\]\]\s*$/;
+
+interface EmbeddedDoubtAttachmentMeta {
+  p: string;
+  n: string;
+  t: DoubtAttachmentType;
+  b?: string;
+}
+
+function encodeDoubtTextWithAttachment(
+  text: string,
+  att: {
+    path?: string | null;
+    name?: string | null;
+    type?: DoubtAttachmentType | null;
+    bucket?: string | null;
+  } | null
+): string {
+  const cleanText = text.replace(DOUBT_ATT_MARKER_REGEX, '').trim();
+  if (!att?.path) return cleanText;
+  const meta: EmbeddedDoubtAttachmentMeta = {
+    p: att.path,
+    n: att.name || 'Attachment',
+    t: att.type === 'pdf' ? 'pdf' : 'image',
+    ...(att.bucket ? { b: att.bucket } : {}),
+  };
+  return cleanText
+    ? `${cleanText}\n${DOUBT_ATT_MARKER_PREFIX}${JSON.stringify(meta)}]]`
+    : `${DOUBT_ATT_MARKER_PREFIX}${JSON.stringify(meta)}]]`;
+}
+
+function decodeDoubtTextAndAttachment(rawText: unknown): {
+  text: string;
+  path: string | null;
+  name: string | null;
+  type: DoubtAttachmentType | null;
+  bucket: string | null;
+} {
+  const raw = typeof rawText === 'string' ? rawText : '';
+  const match = DOUBT_ATT_MARKER_REGEX.exec(raw);
+  if (!match) {
+    return {
+      text: raw,
+      path: null,
+      name: null,
+      type: null,
+      bucket: null,
+    };
+  }
+  const strippedText = raw.slice(0, match.index).trim();
+  try {
+    const parsed = JSON.parse(match[1]) as Partial<EmbeddedDoubtAttachmentMeta>;
+    const path = typeof parsed.p === 'string' && parsed.p.trim() ? parsed.p.trim() : null;
+    if (!path) {
+      return { text: strippedText, path: null, name: null, type: null, bucket: null };
+    }
+    return {
+      text: strippedText,
+      path,
+      name: typeof parsed.n === 'string' && parsed.n.trim() ? parsed.n.trim() : 'Attachment',
+      type: parsed.t === 'pdf' ? 'pdf' : 'image',
+      bucket: typeof parsed.b === 'string' && parsed.b.trim() ? parsed.b.trim() : null,
+    };
+  } catch {
+    return { text: strippedText, path: null, name: null, type: null, bucket: null };
+  }
+}
+
+export async function validateDoubtAttachmentFile(
+  file: File | null | undefined
+): Promise<{ valid: boolean; kind?: DoubtAttachmentType; error?: string }> {
+  if (!file) {
+    return { valid: false, error: 'Please select a JPG, PNG, or PDF file.' };
+  }
+  const lower = (file.name || '').toLowerCase();
+  const isPdf =
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    lower.endsWith('.pdf');
+  const isJpg =
+    file.type === 'image/jpeg' ||
+    file.type === 'image/jpg' ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg');
+  const isPng = file.type === 'image/png' || lower.endsWith('.png');
+
+  if (!isPdf && !isJpg && !isPng) {
+    return {
+      valid: false,
+      error: 'Only JPG, PNG images and PDF files are allowed in Doubt Desk.',
+    };
+  }
+
+  if (file.size <= 0) {
+    return { valid: false, error: 'Selected file is empty or corrupted.' };
+  }
+
+  if (isPdf) {
+    const pdfCheck = await validatePdfFile(file);
+    if (!pdfCheck.valid) return { valid: false, error: pdfCheck.error };
+    return { valid: true, kind: 'pdf' };
+  }
+
+  if (file.size > 25 * 1024 * 1024) {
+    return { valid: false, error: 'Image size must be 25 MB or less.' };
+  }
+
+  try {
+    const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    const validPng =
+      header.length >= 4 &&
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47;
+    const validJpg =
+      header.length >= 2 && header[0] === 0xff && header[1] === 0xd8;
+    if (!validPng && !validJpg) {
+      return {
+        valid: false,
+        error: 'The selected image is invalid or corrupted. Please choose a JPG or PNG image.',
+      };
+    }
+  } catch {
+    return { valid: false, error: 'Unable to verify image file. Please try again.' };
+  }
+
+  return { valid: true, kind: 'image' };
+}
+
+export async function uploadDoubtAttachment(file: File): Promise<{
+  ok: boolean;
+  path?: string;
+  fileName?: string;
+  attachmentType?: DoubtAttachmentType;
+  bucket?: string;
+  error?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Service is currently unavailable.' };
+  const validation = await validateDoubtAttachmentFile(file);
+  if (!validation.valid || !validation.kind) {
+    return { ok: false, error: validation.error || 'Unsupported attachment file.' };
+  }
+
+  const uploaded = await uploadHubFile('doubt-desk/attachments', file);
+  if (!uploaded.ok || !uploaded.path) {
+    return { ok: false, error: uploaded.error || 'Failed to upload attachment.' };
+  }
+
+  return {
+    ok: true,
+    path: uploaded.path,
+    fileName: uploaded.fileName || file.name,
+    attachmentType: validation.kind,
+    bucket: uploaded.bucket,
+  };
+}
+
+export async function getDoubtAttachmentViewUrl(
+  filePath: string,
+  storageBucket?: string | null,
+  options?: { bypassCache?: boolean }
+): Promise<{ url: string | null; error?: string }> {
+  return getHubFileViewUrl(filePath, storageBucket || undefined, options);
+}
+
 export async function fetchPrivateQueries(): Promise<{
   ok: boolean;
   queries: StudentQueryRecord[];
@@ -1804,7 +1985,7 @@ export async function fetchPrivateQueries(): Promise<{
   const fullQuery = await supabase
     .from('student_queries')
     .select(
-      'id, student_id, subject, message, admin_reply, admin_seen_at, replied_at, reply_seen_at, created_at'
+      'id, student_id, subject, message, admin_reply, admin_seen_at, replied_at, reply_seen_at, created_at, student_attachment_path, student_attachment_name, student_attachment_type, student_attachment_bucket, admin_attachment_path, admin_attachment_name, admin_attachment_type, admin_attachment_bucket'
     )
     .order('created_at', { ascending: false });
 
@@ -1819,17 +2000,39 @@ export async function fetchPrivateQueries(): Promise<{
       const legacy = await supabase
         .from('student_queries')
         .select(
-          'id, student_id, subject, message, admin_reply, replied_at, created_at'
+          'id, student_id, subject, message, admin_reply, admin_seen_at, replied_at, reply_seen_at, created_at'
         )
         .order('created_at', { ascending: false });
+
       if (legacy.error) {
-        return {
-          ok: false,
-          queries: [],
-          error: sanitizeUiError(legacy.error.message),
-        };
+        if (
+          isMissingRelationOrColumn(
+            legacy.error.message,
+            (legacy.error as { code?: string }).code
+          )
+        ) {
+          const minimal = await supabase
+            .from('student_queries')
+            .select('id, student_id, subject, message, admin_reply, replied_at, created_at')
+            .order('created_at', { ascending: false });
+          if (minimal.error) {
+            return {
+              ok: false,
+              queries: [],
+              error: sanitizeUiError(minimal.error.message),
+            };
+          }
+          rows = (minimal.data || []) as Record<string, unknown>[];
+        } else {
+          return {
+            ok: false,
+            queries: [],
+            error: sanitizeUiError(legacy.error.message),
+          };
+        }
+      } else {
+        rows = (legacy.data || []) as Record<string, unknown>[];
       }
-      rows = (legacy.data || []) as Record<string, unknown>[];
     } else {
       return {
         ok: false,
@@ -1843,43 +2046,141 @@ export async function fetchPrivateQueries(): Promise<{
 
   return {
     ok: true,
-    queries: rows.map((row) => ({
-      id: String(row.id ?? ''),
-      student_id: String(row.student_id ?? ''),
-      subject: typeof row.subject === 'string' ? row.subject : '',
-      message: typeof row.message === 'string' ? row.message : '',
-      admin_reply: typeof row.admin_reply === 'string' ? row.admin_reply : '',
-      admin_seen_at:
-        typeof row.admin_seen_at === 'string' ? row.admin_seen_at : null,
-      replied_at: typeof row.replied_at === 'string' ? row.replied_at : null,
-      reply_seen_at:
-        typeof row.reply_seen_at === 'string' ? row.reply_seen_at : null,
-      created_at:
-        typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
-    })),
+    queries: rows.map((row) => {
+      const decodedStudent = decodeDoubtTextAndAttachment(row.message);
+      const decodedAdmin = decodeDoubtTextAndAttachment(row.admin_reply);
+
+      const sPath =
+        typeof row.student_attachment_path === 'string' && row.student_attachment_path.trim()
+          ? row.student_attachment_path.trim()
+          : decodedStudent.path;
+      const sName =
+        typeof row.student_attachment_name === 'string' && row.student_attachment_name.trim()
+          ? row.student_attachment_name.trim()
+          : decodedStudent.name;
+      const sType: DoubtAttachmentType | null =
+        row.student_attachment_type === 'pdf' || row.student_attachment_type === 'image'
+          ? row.student_attachment_type
+          : decodedStudent.type;
+      const sBucket =
+        typeof row.student_attachment_bucket === 'string' && row.student_attachment_bucket.trim()
+          ? row.student_attachment_bucket.trim()
+          : decodedStudent.bucket;
+
+      const aPath =
+        typeof row.admin_attachment_path === 'string' && row.admin_attachment_path.trim()
+          ? row.admin_attachment_path.trim()
+          : decodedAdmin.path;
+      const aName =
+        typeof row.admin_attachment_name === 'string' && row.admin_attachment_name.trim()
+          ? row.admin_attachment_name.trim()
+          : decodedAdmin.name;
+      const aType: DoubtAttachmentType | null =
+        row.admin_attachment_type === 'pdf' || row.admin_attachment_type === 'image'
+          ? row.admin_attachment_type
+          : decodedAdmin.type;
+      const aBucket =
+        typeof row.admin_attachment_bucket === 'string' && row.admin_attachment_bucket.trim()
+          ? row.admin_attachment_bucket.trim()
+          : decodedAdmin.bucket;
+
+      return {
+        id: String(row.id ?? ''),
+        student_id: String(row.student_id ?? ''),
+        subject: typeof row.subject === 'string' ? row.subject : '',
+        message: decodedStudent.text,
+        admin_reply: decodedAdmin.text,
+        admin_seen_at:
+          typeof row.admin_seen_at === 'string' ? row.admin_seen_at : null,
+        replied_at: typeof row.replied_at === 'string' ? row.replied_at : null,
+        reply_seen_at:
+          typeof row.reply_seen_at === 'string' ? row.reply_seen_at : null,
+        created_at:
+          typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+        student_attachment_path: sPath,
+        student_attachment_name: sName,
+        student_attachment_type: sType,
+        student_attachment_bucket: sBucket,
+        admin_attachment_path: aPath,
+        admin_attachment_name: aName,
+        admin_attachment_type: aType,
+        admin_attachment_bucket: aBucket,
+      };
+    }),
   };
 }
 
 export async function sendPrivateStudentQuery(params: {
   studentId: string;
   subject?: string;
-  message: string;
+  message?: string;
+  file?: File | null;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Query service is currently offline.' };
-  const trimmed = params.message.trim();
-  if (!trimmed) {
-    return { ok: false, error: 'Please enter your query.' };
+  const trimmed = (params.message || '').trim();
+  if (!trimmed && !params.file) {
+    return { ok: false, error: 'Please type a message or attach a JPG, PNG, or PDF file.' };
   }
 
-  const { error } = await supabase.from('student_queries').insert([
-    {
-      student_id: params.studentId,
-      subject: (params.subject || 'General').trim(),
-      message: trimmed,
-    },
-  ]);
+  let uploadedAtt: {
+    path: string;
+    name: string;
+    type: DoubtAttachmentType;
+    bucket?: string;
+  } | null = null;
+
+  if (params.file) {
+    const up = await uploadDoubtAttachment(params.file);
+    if (!up.ok || !up.path || !up.attachmentType) {
+      return { ok: false, error: up.error || 'Failed to upload attachment.' };
+    }
+    uploadedAtt = {
+      path: up.path,
+      name: up.fileName || params.file.name,
+      type: up.attachmentType,
+      bucket: up.bucket,
+    };
+  }
+
+  const baseMessage = trimmed || (uploadedAtt ? `Shared attachment: ${uploadedAtt.name}` : '');
+  const fullPayload: Record<string, unknown> = {
+    student_id: params.studentId,
+    subject: (params.subject || 'General').trim(),
+    message: baseMessage,
+  };
+  if (uploadedAtt) {
+    fullPayload.student_attachment_path = uploadedAtt.path;
+    fullPayload.student_attachment_name = uploadedAtt.name;
+    fullPayload.student_attachment_type = uploadedAtt.type;
+    if (uploadedAtt.bucket) {
+      fullPayload.student_attachment_bucket = uploadedAtt.bucket;
+    }
+  }
+
+  const { error } = await supabase.from('student_queries').insert([fullPayload]);
 
   if (error) {
+    if (
+      uploadedAtt &&
+      isMissingRelationOrColumn(error.message, (error as { code?: string }).code)
+    ) {
+      const encodedMsg = encodeDoubtTextWithAttachment(baseMessage, uploadedAtt);
+      const fallback = await supabase.from('student_queries').insert([
+        {
+          student_id: params.studentId,
+          subject: (params.subject || 'General').trim(),
+          message: encodedMsg,
+        },
+      ]);
+      if (fallback.error) {
+        await removeHubFile(uploadedAtt.path, uploadedAtt.bucket);
+        return { ok: false, error: sanitizeUiError(fallback.error.message) };
+      }
+      return { ok: true };
+    }
+    if (uploadedAtt) {
+      await removeHubFile(uploadedAtt.path, uploadedAtt.bucket);
+    }
     return { ok: false, error: sanitizeUiError(error.message) };
   }
   return { ok: true };
@@ -1887,21 +2188,51 @@ export async function sendPrivateStudentQuery(params: {
 
 export async function replyToStudentQuery(
   queryId: string,
-  replyText: string
+  replyText: string,
+  file?: File | null
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Query service is currently offline.' };
   const trimmed = replyText.trim();
-  if (!trimmed) {
-    return { ok: false, error: 'Reply message cannot be empty.' };
+  if (!trimmed && !file) {
+    return { ok: false, error: 'Reply message or attachment cannot be empty.' };
   }
 
+  let uploadedAtt: {
+    path: string;
+    name: string;
+    type: DoubtAttachmentType;
+    bucket?: string;
+  } | null = null;
+
+  if (file) {
+    const up = await uploadDoubtAttachment(file);
+    if (!up.ok || !up.path || !up.attachmentType) {
+      return { ok: false, error: up.error || 'Failed to upload attachment.' };
+    }
+    uploadedAtt = {
+      path: up.path,
+      name: up.fileName || file.name,
+      type: up.attachmentType,
+      bucket: up.bucket,
+    };
+  }
+
+  const baseReply = trimmed || (uploadedAtt ? `Shared attachment: ${uploadedAtt.name}` : '');
   const nowIso = new Date().toISOString();
   const patch: Record<string, unknown> = {
-    admin_reply: trimmed,
+    admin_reply: baseReply,
     admin_seen_at: nowIso,
     replied_at: nowIso,
     reply_seen_at: null,
   };
+  if (uploadedAtt) {
+    patch.admin_attachment_path = uploadedAtt.path;
+    patch.admin_attachment_name = uploadedAtt.name;
+    patch.admin_attachment_type = uploadedAtt.type;
+    if (uploadedAtt.bucket) {
+      patch.admin_attachment_bucket = uploadedAtt.bucket;
+    }
+  }
 
   const { error } = await supabase
     .from('student_queries')
@@ -1910,19 +2241,146 @@ export async function replyToStudentQuery(
 
   if (error) {
     if (isMissingRelationOrColumn(error.message, (error as { code?: string }).code)) {
+      const fallbackReply = uploadedAtt
+        ? encodeDoubtTextWithAttachment(baseReply, uploadedAtt)
+        : baseReply;
       const fallback = await supabase
         .from('student_queries')
         .update({
-          admin_reply: trimmed,
+          admin_reply: fallbackReply,
           replied_at: nowIso,
         })
         .eq('id', queryId);
       if (fallback.error) {
+        if (uploadedAtt) await removeHubFile(uploadedAtt.path, uploadedAtt.bucket);
         return { ok: false, error: sanitizeUiError(fallback.error.message) };
       }
       return { ok: true };
     }
+    if (uploadedAtt) await removeHubFile(uploadedAtt.path, uploadedAtt.bucket);
     return { ok: false, error: sanitizeUiError(error.message) };
+  }
+  return { ok: true };
+}
+
+export async function updateDoubtQueryAttachmentAdmin(params: {
+  query: StudentQueryRecord;
+  target: 'admin' | 'student';
+  file?: File | null;
+  removeAttachment?: boolean;
+  updatedText?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Query service is currently offline.' };
+  const { query, target, file, removeAttachment = false, updatedText } = params;
+  const oldPath =
+    target === 'admin' ? query.admin_attachment_path : query.student_attachment_path;
+  const oldBucket =
+    target === 'admin' ? query.admin_attachment_bucket : query.student_attachment_bucket;
+
+  let nextAtt: {
+    path: string | null;
+    name: string | null;
+    type: DoubtAttachmentType | null;
+    bucket: string | null;
+  } =
+    target === 'admin'
+      ? {
+          path: query.admin_attachment_path,
+          name: query.admin_attachment_name,
+          type: query.admin_attachment_type,
+          bucket: query.admin_attachment_bucket,
+        }
+      : {
+          path: query.student_attachment_path,
+          name: query.student_attachment_name,
+          type: query.student_attachment_type,
+          bucket: query.student_attachment_bucket,
+        };
+
+  let newlyUploaded: { path: string; bucket?: string } | null = null;
+  if (file) {
+    const up = await uploadDoubtAttachment(file);
+    if (!up.ok || !up.path || !up.attachmentType) {
+      return { ok: false, error: up.error || 'Failed to upload attachment.' };
+    }
+    newlyUploaded = { path: up.path, bucket: up.bucket };
+    nextAtt = {
+      path: up.path,
+      name: up.fileName || file.name,
+      type: up.attachmentType,
+      bucket: up.bucket || null,
+    };
+  } else if (removeAttachment) {
+    nextAtt = { path: null, name: null, type: null, bucket: null };
+  }
+
+  const baseText =
+    updatedText !== undefined
+      ? updatedText.trim()
+      : (target === 'admin' ? query.admin_reply : query.message).trim();
+
+  const effectiveText =
+    baseText ||
+    (nextAtt.path
+      ? `Shared attachment: ${nextAtt.name || 'Attachment'}`
+      : target === 'admin'
+      ? 'Updated by Admin'
+      : 'Attachment removed by Admin');
+
+  const patch: Record<string, unknown> =
+    target === 'admin'
+      ? {
+          admin_reply: effectiveText,
+          replied_at: query.replied_at || new Date().toISOString(),
+          admin_attachment_path: nextAtt.path,
+          admin_attachment_name: nextAtt.name,
+          admin_attachment_type: nextAtt.type,
+          admin_attachment_bucket: nextAtt.bucket,
+        }
+      : {
+          message: effectiveText,
+          student_attachment_path: nextAtt.path,
+          student_attachment_name: nextAtt.name,
+          student_attachment_type: nextAtt.type,
+          student_attachment_bucket: nextAtt.bucket,
+        };
+
+  const { error } = await supabase
+    .from('student_queries')
+    .update(patch)
+    .eq('id', query.id);
+
+  if (error) {
+    if (isMissingRelationOrColumn(error.message, (error as { code?: string }).code)) {
+      const fallbackText = nextAtt.path
+        ? encodeDoubtTextWithAttachment(effectiveText, nextAtt)
+        : effectiveText;
+      const fallbackPatch =
+        target === 'admin'
+          ? {
+              admin_reply: fallbackText,
+              replied_at: query.replied_at || new Date().toISOString(),
+            }
+          : { message: fallbackText };
+      const fallback = await supabase
+        .from('student_queries')
+        .update(fallbackPatch)
+        .eq('id', query.id);
+      if (fallback.error) {
+        if (newlyUploaded) await removeHubFile(newlyUploaded.path, newlyUploaded.bucket);
+        return { ok: false, error: sanitizeUiError(fallback.error.message) };
+      }
+      if ((file || removeAttachment) && oldPath && oldPath !== nextAtt.path) {
+        await removeHubFile(oldPath, oldBucket || undefined);
+      }
+      return { ok: true };
+    }
+    if (newlyUploaded) await removeHubFile(newlyUploaded.path, newlyUploaded.bucket);
+    return { ok: false, error: sanitizeUiError(error.message) };
+  }
+
+  if ((file || removeAttachment) && oldPath && oldPath !== nextAtt.path) {
+    await removeHubFile(oldPath, oldBucket || undefined);
   }
   return { ok: true };
 }

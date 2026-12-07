@@ -147,7 +147,7 @@ export function subscribePyqSubTabs(
 
   let active = true;
   let rt: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  if (supabase && !getSavedSession()?.is_demo) {
+  if (supabase) {
     void ensureAuthenticatedSupabaseSession().then((authed) => {
       if (!active || !authed || !supabase) return;
       rt = supabase
@@ -279,7 +279,6 @@ function normalizePyqTabs(raw: unknown): PyqSubTabDef[] {
 
 async function ensureAuthenticatedSupabaseSession(): Promise<boolean> {
   if (!supabase) return false;
-  if (getSavedSession()?.is_demo) return false;
   try {
     const { data, error } = await supabase.auth.getSession();
     if (!error && data?.session?.user && data?.session?.access_token) {
@@ -310,12 +309,14 @@ export async function fetchPyqSubTabs(subjectId: string): Promise<PyqSubTabDef[]
     try {
       const { data, error } = await supabase
         .from('exam_portions')
-        .select('instructions')
+        .select('instructions, updated_at')
         .eq('subject_id', `${PYQ_TABS_SENTINEL_PREFIX}${subjectId}`)
-        .maybeSingle();
+        .order('updated_at', { ascending: false })
+        .limit(1);
 
-      if (!error && data && typeof data.instructions === 'string') {
-        const parsed = JSON.parse(data.instructions) as { tabs?: unknown };
+      const latest = Array.isArray(data) ? data[0] : null;
+      if (!error && latest && typeof latest.instructions === 'string') {
+        const parsed = JSON.parse(latest.instructions) as { tabs?: unknown };
         const normalized = normalizePyqTabs(parsed?.tabs);
         writeLocalTabs(subjectId, normalized);
         return normalized;
@@ -350,8 +351,8 @@ export async function savePyqSubTabs(
     t.label = clean;
   }
 
-  writeLocalTabs(subjectId, normalized);
   if (!supabase) {
+    writeLocalTabs(subjectId, normalized);
     broadcastPyqChange(subjectId);
     return { ok: true, tabs: normalized };
   }
@@ -368,23 +369,43 @@ export async function savePyqSubTabs(
     const sentinelKey = `${PYQ_TABS_SENTINEL_PREFIX}${subjectId}`;
     const payload = JSON.stringify({ tabs: normalized });
 
-    const { data: existing } = await supabase
+    const { data: existingRows, error: selectError } = await supabase
       .from('exam_portions')
       .select('id')
       .eq('subject_id', sentinelKey)
-      .maybeSingle();
+      .order('updated_at', { ascending: false });
 
-    if (existing?.id) {
+    if (selectError) {
+      return {
+        ok: false,
+        tabs: normalized,
+        error: sanitizeErrorMessage(selectError.message, 'Unable to save question paper tabs.'),
+      };
+    }
+
+    const rows = Array.isArray(existingRows) ? existingRows : [];
+    const primaryId = rows[0]?.id as string | undefined;
+
+    if (primaryId) {
       const { error } = await supabase
         .from('exam_portions')
         .update({ instructions: payload, updated_at: new Date().toISOString() })
-        .eq('id', existing.id);
+        .eq('id', primaryId);
       if (error) {
         return {
           ok: false,
           tabs: normalized,
           error: sanitizeErrorMessage(error.message, 'Unable to save question paper tabs.'),
         };
+      }
+      if (rows.length > 1) {
+        const duplicateIds = rows
+          .slice(1)
+          .map((r) => String(r.id || ''))
+          .filter(Boolean);
+        if (duplicateIds.length > 0) {
+          await supabase.from('exam_portions').delete().in('id', duplicateIds);
+        }
       }
     } else {
       const { error } = await supabase.from('exam_portions').insert([
@@ -404,6 +425,7 @@ export async function savePyqSubTabs(
       }
     }
 
+    writeLocalTabs(subjectId, normalized);
     broadcastPyqChange(subjectId);
     return { ok: true, tabs: normalized };
   } catch (err) {
@@ -425,12 +447,14 @@ async function fetchLegacyPublishMap(subjectId: string): Promise<Record<string, 
   try {
     const { data, error } = await supabase
       .from('exam_portions')
-      .select('instructions')
+      .select('instructions, updated_at')
       .eq('subject_id', `${PYQ_LEGACY_STATE_PREFIX}${subjectId}`)
-      .maybeSingle();
+      .order('updated_at', { ascending: false })
+      .limit(1);
 
-    if (!error && data && typeof data.instructions === 'string') {
-      const parsed = JSON.parse(data.instructions) as Record<string, unknown>;
+    const latest = Array.isArray(data) ? data[0] : null;
+    if (!error && latest && typeof latest.instructions === 'string') {
+      const parsed = JSON.parse(latest.instructions) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object') {
         const clean: Record<string, boolean> = {};
         for (const [k, v] of Object.entries(parsed)) {
@@ -453,9 +477,9 @@ async function saveLegacyPublishEntry(
 ): Promise<{ ok: boolean; error?: string }> {
   const current = await fetchLegacyPublishMap(subjectId);
   const nextMap = { ...current, [legacyId]: isPublished };
-  writeLocalLegacyState(subjectId, nextMap);
 
   if (!supabase) {
+    writeLocalLegacyState(subjectId, nextMap);
     broadcastPyqChange(subjectId);
     return { ok: true };
   }
@@ -464,22 +488,41 @@ async function saveLegacyPublishEntry(
     const { data: authData } = await supabase.auth.getUser();
     const sentinelKey = `${PYQ_LEGACY_STATE_PREFIX}${subjectId}`;
     const payload = JSON.stringify(nextMap);
-    const { data: existing } = await supabase
+    const { data: existingRows, error: selectError } = await supabase
       .from('exam_portions')
       .select('id')
       .eq('subject_id', sentinelKey)
-      .maybeSingle();
+      .order('updated_at', { ascending: false });
 
-    if (existing?.id) {
+    if (selectError) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(selectError.message, 'Unable to update publish toggle.'),
+      };
+    }
+
+    const rows = Array.isArray(existingRows) ? existingRows : [];
+    const primaryId = rows[0]?.id as string | undefined;
+
+    if (primaryId) {
       const { error } = await supabase
         .from('exam_portions')
         .update({ instructions: payload, updated_at: new Date().toISOString() })
-        .eq('id', existing.id);
+        .eq('id', primaryId);
       if (error) {
         return {
           ok: false,
           error: sanitizeErrorMessage(error.message, 'Unable to update publish toggle.'),
         };
+      }
+      if (rows.length > 1) {
+        const duplicateIds = rows
+          .slice(1)
+          .map((r) => String(r.id || ''))
+          .filter(Boolean);
+        if (duplicateIds.length > 0) {
+          await supabase.from('exam_portions').delete().in('id', duplicateIds);
+        }
       }
     } else {
       const { error } = await supabase.from('exam_portions').insert([
@@ -497,6 +540,7 @@ async function saveLegacyPublishEntry(
         };
       }
     }
+    writeLocalLegacyState(subjectId, nextMap);
     broadcastPyqChange(subjectId);
     return { ok: true };
   } catch (err) {
@@ -1024,6 +1068,116 @@ export async function deletePyqSubTabItem(
 
   broadcastPyqChange(item.subjectId);
   return { ok: true };
+}
+
+export async function deletePyqSubTabItemsForTab(
+  subjectId: string,
+  subTabId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanSubTabId = (subTabId || '').trim();
+  if (!cleanSubTabId) return { ok: true };
+
+  if (!supabase) {
+    const existing = readLocalItemsMap()[subjectId] ?? [];
+    for (const row of existing) {
+      if (row.subTabId === cleanSubTabId && row.filePath) {
+        localPyqBlobs.delete(row.filePath);
+      }
+    }
+    writeLocalItems(
+      subjectId,
+      existing.filter((row) => row.subTabId !== cleanSubTabId)
+    );
+    broadcastPyqChange(subjectId);
+    return { ok: true };
+  }
+
+  if (!(await ensureAuthenticatedSupabaseSession())) {
+    return { ok: false, error: 'Your session has expired. Please log out and sign in again.' };
+  }
+
+  const sentinelSubjectId = `${PYQ_ITEM_SENTINEL_PREFIX}${subjectId}__${cleanSubTabId}`;
+
+  try {
+    const { data: rows, error: fetchErr } = await supabase
+      .from('exam_portions')
+      .select('id, file_path, instructions')
+      .eq('subject_id', sentinelSubjectId);
+
+    if (fetchErr) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(fetchErr.message, 'Unable to load papers for deleted sub-tab.'),
+      };
+    }
+
+    const list = Array.isArray(rows) ? rows : [];
+    const bucketPaths = new Map<string, string[]>();
+
+    for (const row of list) {
+      const filePath = typeof row.file_path === 'string' ? row.file_path.trim() : '';
+      if (!filePath) continue;
+      let bucket = 'fyfc-files';
+      if (typeof row.instructions === 'string' && row.instructions.trim()) {
+        try {
+          const parsed = JSON.parse(row.instructions) as { storageBucket?: unknown };
+          if (typeof parsed.storageBucket === 'string' && parsed.storageBucket.trim()) {
+            bucket = parsed.storageBucket.trim();
+          }
+        } catch {
+          // Use default bucket
+        }
+      }
+      const existingPaths = bucketPaths.get(bucket) || [];
+      existingPaths.push(filePath);
+      bucketPaths.set(bucket, existingPaths);
+    }
+
+    for (const [bucket, paths] of bucketPaths.entries()) {
+      if (paths.length > 0) {
+        await supabase.storage.from(bucket).remove(paths);
+      }
+    }
+
+    if (list.length > 0) {
+      const { error: delErr } = await supabase
+        .from('exam_portions')
+        .delete()
+        .eq('subject_id', sentinelSubjectId);
+      if (delErr) {
+        return {
+          ok: false,
+          error: sanitizeErrorMessage(delErr.message, 'Unable to delete papers for sub-tab.'),
+        };
+      }
+    }
+
+    // Also remove any legacy papers mapped under Tab 1 if kj_somaiya is deleted
+    if (cleanSubTabId === 'kj_somaiya') {
+      const legacyRes = await fetchSubjectPapers(subjectId, 'pyq');
+      if (legacyRes.ok && legacyRes.papers.length > 0) {
+        for (const paper of legacyRes.papers) {
+          await deleteSubjectPaper(paper);
+        }
+      }
+    }
+
+    const localList = readLocalItemsMap()[subjectId] ?? [];
+    writeLocalItems(
+      subjectId,
+      localList.filter((row) => row.subTabId !== cleanSubTabId)
+    );
+    broadcastPyqChange(subjectId);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'Unable to delete papers for sub-tab.'
+      ),
+    };
+  }
 }
 
 export async function getPyqItemViewUrl(

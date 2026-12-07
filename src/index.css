@@ -73,6 +73,23 @@
   }
 }
 
+body.student-copy-shield {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+body.student-copy-shield input,
+body.student-copy-shield textarea,
+body.student-copy-shield select,
+body.student-copy-shield [contenteditable="true"],
+body.student-copy-shield [contenteditable=""],
+body.student-copy-shield [role="textbox"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 input.no-spinner::-webkit-outer-spin-button,
 input.no-spinner::-webkit-inner-spin-button {
   -webkit-appearance: none;

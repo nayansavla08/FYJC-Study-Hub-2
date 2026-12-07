@@ -1,6 +1,10 @@
 import type { ClipboardEvent, MouseEvent } from "react";
 import { Check } from "lucide-react";
 import type { StudentLicenseView } from "../types/license";
+import {
+  DEFAULT_LICENSE_VALID_TILL,
+  formatLicenseValidityDisplay,
+} from "../lib/license";
 
 interface LicenseTabProps {
   student: StudentLicenseView;
@@ -11,10 +15,13 @@ export function LicenseTab({ student }: LicenseTabProps) {
   const isAwaiting = student.status === "AWAITING";
   const isRejected = student.status === "REJECTED";
 
-  const showDashes = isAwaiting || isRejected || !student.licenseKey;
+  // STRICT DISPLAY RULE: Key & Validity Date ONLY shown when status === 'ACTIVATED'
+  const showDashes = !isActivated || !student.licenseKey;
   const displayKey = showDashes ? "----" : student.licenseKey;
-  const displayValidTill =
-    isAwaiting || isRejected || !student.validTill ? "----" : student.validTill;
+  const displayValidTill = !isActivated
+    ? "----"
+    : formatLicenseValidityDisplay(student.validTill) ||
+      DEFAULT_LICENSE_VALID_TILL;
 
   const statusLabel = isActivated
     ? "Activated"

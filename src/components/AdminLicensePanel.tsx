@@ -18,11 +18,17 @@ import type {
 } from '../types/license';
 import {
   approveStudentLicense,
+  DEFAULT_LICENSE_VALID_TILL,
   fetchAdminStudentLicenses,
   fetchLicenseAuditLogs,
+  formatLicenseValidityDisplay,
   rejectStudentLicense,
   updateStudentLicense,
 } from '../lib/license';
+import {
+  blockStudentAccount,
+  unblockStudentAccount,
+} from '../lib/blockedStudents';
 
 interface AdminLicensePanelProps {
   onBackToDashboard: () => void;
@@ -175,13 +181,31 @@ export function AdminLicensePanel({
     }
   };
 
-  const handleToggleActivation = async (
+  const handleStatusDropdownChange = async (
     item: AdminStudentLicenseRecord,
-    nextStatus: 'ACTIVATED' | 'DEACTIVATED'
+    nextStatus: 'AWAITING' | 'ACTIVATED' | 'DEACTIVATED'
   ) => {
     setFeedback(null);
     setActionBusyId(item.studentId);
-    const res = await updateStudentLicense(item.studentId, { status: nextStatus });
+    const res = await updateStudentLicense(item.studentId, {
+      status: nextStatus,
+      validTill: nextStatus === 'ACTIVATED' ? DEFAULT_LICENSE_VALID_TILL : undefined,
+    });
+
+    if (nextStatus === 'DEACTIVATED') {
+      await blockStudentAccount({
+        id: item.studentId,
+        email: item.email,
+        name: item.name,
+      });
+    } else {
+      await unblockStudentAccount({
+        id: item.studentId,
+        email: item.email,
+        name: item.name,
+      });
+    }
+
     setActionBusyId(null);
 
     if (res.ok && res.license) {
@@ -193,10 +217,18 @@ export function AdminLicensePanel({
                 ...row,
                 status: lic.status,
                 approvalStatus:
-                  nextStatus === 'ACTIVATED' ? 'approved' : row.approvalStatus,
+                  nextStatus === 'ACTIVATED'
+                    ? 'approved'
+                    : nextStatus === 'AWAITING'
+                    ? 'pending'
+                    : row.approvalStatus,
                 isBlocked: nextStatus === 'DEACTIVATED',
-                licenseKey: lic.licenseKey,
-                validTill: lic.validTill,
+                licenseKey: lic.status === 'ACTIVATED' ? lic.licenseKey : '',
+                validTill:
+                  lic.status === 'ACTIVATED'
+                    ? formatLicenseValidityDisplay(lic.validTill) ||
+                      DEFAULT_LICENSE_VALID_TILL
+                    : '',
                 updatedAt: lic.updatedAt || row.updatedAt,
               }
             : row
@@ -204,10 +236,7 @@ export function AdminLicensePanel({
       );
       setFeedback({
         type: 'success',
-        text:
-          nextStatus === 'DEACTIVATED'
-            ? `License deactivated for ${item.name}.`
-            : `License activated for ${item.name}.`,
+        text: `License status updated for ${item.name}.`,
       });
       onSyncStudentStatus?.();
       if (auditOpen) void loadAuditLogs();
@@ -444,9 +473,13 @@ export function AdminLicensePanel({
                 const isBusy = actionBusyId === item.studentId;
                 const isEditingValidTill = editingValidTillId === item.studentId;
                 const showDashes =
-                  item.status === 'AWAITING' ||
-                  item.status === 'REJECTED' ||
-                  !item.licenseKey;
+                  item.status !== 'ACTIVATED' || !item.licenseKey;
+                const dropdownValue: 'AWAITING' | 'ACTIVATED' | 'DEACTIVATED' =
+                  item.status === 'ACTIVATED'
+                    ? 'ACTIVATED'
+                    : item.status === 'DEACTIVATED' || item.status === 'REJECTED'
+                    ? 'DEACTIVATED'
+                    : 'AWAITING';
 
                 return (
                   <tr
@@ -472,24 +505,28 @@ export function AdminLicensePanel({
                     </td>
 
                     <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                      {item.status === 'ACTIVATED' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11.5px] font-bold text-emerald-700 dark:text-emerald-400">
-                          <Check className="w-3.5 h-3.5 stroke-[2.75]" />
-                          <span>Activated</span>
-                        </span>
-                      ) : item.status === 'AWAITING' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-400">
-                          <span>Awaiting</span>
-                        </span>
-                      ) : item.status === 'REJECTED' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11.5px] font-bold text-red-700 dark:text-red-400">
-                          <span>Rejected</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11.5px] font-bold text-red-700 dark:text-red-400">
-                          <span>Deactivated</span>
-                        </span>
-                      )}
+                      <select
+                        aria-label={`License Status for ${item.name}`}
+                        disabled={isBusy}
+                        value={dropdownValue}
+                        onChange={(e) =>
+                          void handleStatusDropdownChange(
+                            item,
+                            e.target.value as 'AWAITING' | 'ACTIVATED' | 'DEACTIVATED'
+                          )
+                        }
+                        className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:opacity-50 ${
+                          dropdownValue === 'ACTIVATED'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                            : dropdownValue === 'DEACTIVATED'
+                            ? 'bg-red-100 dark:bg-red-950/60 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300'
+                            : 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        <option value="AWAITING">Awaiting</option>
+                        <option value="ACTIVATED">Activated</option>
+                        <option value="DEACTIVATED">Deactivated</option>
+                      </select>
                     </td>
 
                     <td className="py-2.5 px-3 align-middle">
@@ -499,7 +536,7 @@ export function AdminLicensePanel({
                     </td>
 
                     <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                      {isEditingValidTill ? (
+                      {isEditingValidTill && item.status === 'ACTIVATED' ? (
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"
@@ -532,14 +569,11 @@ export function AdminLicensePanel({
                       ) : (
                         <div className="inline-flex items-center gap-2">
                           <span className="text-[12.5px] font-semibold text-[#0F172A] dark:text-slate-200 tabular-nums">
-                            {item.status === 'AWAITING' ||
-                            item.status === 'REJECTED' ||
-                            !item.validTill
+                            {item.status !== 'ACTIVATED' || !item.validTill
                               ? '----'
-                              : item.validTill}
+                              : `Valid till ${item.validTill}`}
                           </span>
-                          {(item.status === 'ACTIVATED' ||
-                            item.status === 'DEACTIVATED') && (
+                          {item.status === 'ACTIVATED' && (
                             <button
                               type="button"
                               onClick={() => {
@@ -575,7 +609,7 @@ export function AdminLicensePanel({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleToggleActivation(item, 'DEACTIVATED')}
+                            onClick={() => void handleStatusDropdownChange(item, 'DEACTIVATED')}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
                           >
                             <ShieldAlert className="w-3.5 h-3.5" />
@@ -587,7 +621,7 @@ export function AdminLicensePanel({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleToggleActivation(item, 'ACTIVATED')}
+                            onClick={() => void handleStatusDropdownChange(item, 'ACTIVATED')}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
                           >
                             <ShieldCheck className="w-3.5 h-3.5" />

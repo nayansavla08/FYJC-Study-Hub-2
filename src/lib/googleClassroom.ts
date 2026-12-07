@@ -271,7 +271,7 @@ export function subscribeGoogleClassroom(
 
   let active = true;
   let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  if (supabase && !getSavedSession()?.is_demo) {
+  if (supabase) {
     void ensureAuthenticatedSupabaseSession().then((authed) => {
       if (!active || !authed || !supabase) return;
       channel = supabase
@@ -370,7 +370,6 @@ function isPermissionDeniedError(
 
 async function ensureAuthenticatedSupabaseSession(): Promise<boolean> {
   if (!supabase) return false;
-  if (getSavedSession()?.is_demo) return false;
   try {
     const { data, error } = await supabase.auth.getSession();
     if (!error && data?.session?.user && data?.session?.access_token) {

@@ -86,12 +86,18 @@ const UniversalPublishModal = lazyWithRetry(() => import('./UniversalPublishModa
 import LicenseTab from './LicenseTab';
 const AdminLicensePanel = lazyWithRetry(() => import('./AdminLicensePanel'));
 import {
+  DEFAULT_LICENSE_VALID_TILL,
   fetchMyLicense,
+  fetchAdminStudentLicenses,
+  formatLicenseValidityDisplay,
   approveStudentLicense,
   rejectStudentLicense,
   updateStudentLicense,
 } from '../lib/license';
-import type { StudentLicenseView } from '../types/license';
+import type {
+  AdminStudentLicenseRecord,
+  StudentLicenseView,
+} from '../types/license';
 import {
   buildStudentProfilePayload,
   fetchResultNotificationsFromServer,
@@ -165,6 +171,9 @@ import {
   fetchPrivateQueries,
   sendPrivateStudentQuery,
   replyToStudentQuery,
+  updateDoubtQueryAttachmentAdmin,
+  getDoubtAttachmentViewUrl,
+  validateDoubtAttachmentFile,
   markStudentQueryAdminSeen,
   markStudentQueryReplySeen,
   subscribePrivateQueries,
@@ -228,9 +237,17 @@ import {
 } from '../lib/blockedStudents';
 import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import {
-  SUBJECTS,
   type SubjectItem,
 } from '../constants/studyData';
+import {
+  fetchSubjectsCatalog,
+  readLocalSubjectsCatalog,
+  saveSubjectsCatalog,
+  slugifySubjectId,
+  subscribeSubjectsCatalog,
+  SUBJECT_COLOR_PRESETS,
+  SUBJECT_ICON_OPTIONS,
+} from '../lib/subjectsCatalog';
 import SubjectLogo from './SubjectLogo';
 import {
   DEFAULT_GLOBAL_THEME,
@@ -572,6 +589,7 @@ export default function Dashboard(props: DashboardProps) {
   const knownResultNotifIdsRef = useRef<Set<string>>(new Set());
   const knownAnnouncementIdsRef = useRef<Set<string>>(new Set());
   const announcementsInitializedRef = useRef(false);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -623,6 +641,47 @@ export default function Dashboard(props: DashboardProps) {
     validTill: '',
   });
   const [studentLicenseLoading, setStudentLicenseLoading] = useState(false);
+  const [adminLicensesMap, setAdminLicensesMap] = useState<
+    Record<string, AdminStudentLicenseRecord>
+  >({});
+  const [updatingLicenseStudentId, setUpdatingLicenseStudentId] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showDashboardToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    if (typeof window !== 'undefined') {
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMessage(null);
+      }, 3500);
+    }
+  }, []);
+
+  // Live Manage Subjects catalog state
+  const [subjectsCatalog, setSubjectsCatalog] = useState<SubjectItem[]>(() =>
+    readLocalSubjectsCatalog()
+  );
+  const [subjectsSubTab, setSubjectsSubTab] = useState<'list' | 'manage'>('list');
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [newSubjectIconKey, setNewSubjectIconKey] =
+    useState<SubjectItem['iconKey']>('bookkeeping');
+  const [newSubjectGradient, setNewSubjectGradient] = useState<string>(
+    SUBJECT_COLOR_PRESETS[0].gradient
+  );
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
+  const [editSubjectName, setEditSubjectName] = useState('');
+  const [editSubjectIconKey, setEditSubjectIconKey] =
+    useState<SubjectItem['iconKey']>('bookkeeping');
+  const [editSubjectGradient, setEditSubjectGradient] = useState<string>(
+    SUBJECT_COLOR_PRESETS[0].gradient
+  );
+  const [subjectCatalogSaving, setSubjectCatalogSaving] = useState(false);
+  const [subjectCatalogFeedback, setSubjectCatalogFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
 
   // Saved Drafts & Universal Pre-Publish Confirmation state
   const [contentDrafts, setContentDrafts] = useState<ContentDraftRecord[]>([]);
@@ -813,6 +872,27 @@ export default function Dashboard(props: DashboardProps) {
   const [querySearch, setQuerySearch] = useState('');
   const [dismissedReplyIds, setDismissedReplyIds] = useState<string[]>([]);
   const [dismissedAdminQueryIds, setDismissedAdminQueryIds] = useState<string[]>([]);
+  const [studentQueryFile, setStudentQueryFile] = useState<File | null>(null);
+  const [adminReplyFiles, setAdminReplyFiles] = useState<Record<string, File | null>>({});
+  const [doubtAttachmentUrls, setDoubtAttachmentUrls] = useState<Record<string, string>>({});
+  const [viewingDoubtImage, setViewingDoubtImage] = useState<{
+    url: string;
+    title: string;
+  } | null>(null);
+  const [editingDoubtAttachment, setEditingDoubtAttachment] = useState<{
+    queryId: string;
+    target: 'admin' | 'student';
+    file: File | null;
+    removeAttachment: boolean;
+    updatedText: string;
+  } | null>(null);
+  const [savingDoubtAttachment, setSavingDoubtAttachment] = useState(false);
+  const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
+  const studentChatScrollRef = useRef<HTMLDivElement | null>(null);
+  const adminReplyInputRef = useRef<HTMLInputElement | null>(null);
+  const studentQueryInputRef = useRef<HTMLInputElement | null>(null);
+  const headerAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const prevQueriesTabOpenRef = useRef(false);
 
   useEffect(() => {
     if (student) {
@@ -839,17 +919,17 @@ export default function Dashboard(props: DashboardProps) {
   const isApprovedStudent = Boolean(
     student &&
       (student.role || '').toLowerCase() === 'student' &&
-      (student.approval_status || '').toLowerCase() === 'approved'
+      (student.approval_status || '').toLowerCase() === 'approved' &&
+      student.license_status !== 'awaiting' &&
+      student.license_status !== 'deactivated'
   );
   const isProfileCompleted = isStudentProfileCompleted(student);
   const isRejectedStudent = Boolean(
     student && (student.approval_status || '').toLowerCase() === 'rejected'
   );
-  const isDemoStudent = Boolean(student?.is_demo);
   const isBlockedStudent = Boolean(
     !isAdmin &&
       student &&
-      !isDemoStudent &&
       isStudentBlockedInStore(
         blockedStudentsStore,
         student.id,
@@ -857,12 +937,68 @@ export default function Dashboard(props: DashboardProps) {
         student.is_blocked
       )
   );
-  const hasLiveAccount = isAdmin || (isApprovedStudent && !isDemoStudent && !isBlockedStudent);
+  const hasLiveAccount = isAdmin || (isApprovedStudent && !isBlockedStudent);
 
   const profileApprovedStorageKey =
-    !isAdmin && student && !student.is_demo && (student.id !== undefined || student.email)
+    !isAdmin && student && (student.id !== undefined || student.email)
       ? `fyjc_profile_approved_seen:${String(student.id ?? student.email)}`
       : null;
+
+  // Strict Student Role & URL Protection: immediately normalize any tampered Admin URL back to '/'
+  useEffect(() => {
+    if (isAdmin) return;
+    const guardStudentUrl = () => {
+      if (typeof window === 'undefined') return;
+      const path = window.location.pathname.replace(/\/+$/, '');
+      const hash = window.location.hash.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      const hasTamperedParam =
+        params.has('admin') ||
+        params.has('studentId') ||
+        params.has('role') ||
+        path === '/admin' ||
+        path.startsWith('/admin/') ||
+        hash === '#admin' ||
+        hash.includes('admin');
+      if (hasTamperedParam) {
+        window.history.replaceState(null, '', '/');
+        setActiveTab('dashboard');
+      }
+    };
+    guardStudentUrl();
+    window.addEventListener('hashchange', guardStudentUrl);
+    window.addEventListener('popstate', guardStudentUrl);
+    return () => {
+      window.removeEventListener('hashchange', guardStudentUrl);
+      window.removeEventListener('popstate', guardStudentUrl);
+    };
+  }, [isAdmin]);
+
+  // Keep a 60s ticker so 24-hour announcements expire live without page reload
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Load & live-sync Manage Subjects catalog
+  useEffect(() => {
+    let active = true;
+    const refreshSubjects = async () => {
+      const list = await fetchSubjectsCatalog();
+      if (!active) return;
+      setSubjectsCatalog((prev) =>
+        JSON.stringify(prev) === JSON.stringify(list) ? prev : list
+      );
+    };
+    void refreshSubjects();
+    const unsub = subscribeSubjectsCatalog(() => {
+      void refreshSubjects();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isBlockedStudent) return;
@@ -906,14 +1042,6 @@ export default function Dashboard(props: DashboardProps) {
   // Fetch & live-sync Student's own License securely from authenticated backend endpoint
   useEffect(() => {
     if (isAdmin || !student) return;
-    if (student.is_demo) {
-      setStudentLicense({
-        status: 'AWAITING',
-        licenseKey: '',
-        validTill: '',
-      });
-      return;
-    }
 
     let active = true;
     const refreshLicense = async (showSpinner = false) => {
@@ -944,6 +1072,18 @@ export default function Dashboard(props: DashboardProps) {
               void refreshLicense(false);
             }
           )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'profiles',
+              filter: `id=eq.${String(student.id)}`,
+            },
+            () => {
+              void refreshLicense(false);
+            }
+          )
           .subscribe()
       : null;
 
@@ -956,15 +1096,49 @@ export default function Dashboard(props: DashboardProps) {
   }, [
     isAdmin,
     student?.id,
-    student?.is_demo,
     student?.approval_status,
     student?.is_blocked,
     student?.profile_completed,
+    student?.license_status,
+    student?.license_key,
+    student?.license_validity,
     activeTab,
   ]);
 
+  const effectiveStudentLicense: StudentLicenseView = useMemo(() => {
+    if (!student) return studentLicense;
+    const rawProfileStatus = (student.license_status || '').toLowerCase();
+    const resolvedStatus: StudentLicenseView['status'] =
+      student.is_blocked || rawProfileStatus === 'deactivated'
+        ? 'DEACTIVATED'
+        : studentLicense.status === 'ACTIVATED' ||
+          (rawProfileStatus === 'activated' && studentLicense.status !== 'AWAITING')
+        ? 'ACTIVATED'
+        : studentLicense.status === 'REJECTED' ||
+          (student.approval_status || '').toLowerCase() === 'rejected'
+        ? 'REJECTED'
+        : 'AWAITING';
+
+    if (resolvedStatus !== 'ACTIVATED') {
+      return {
+        status: resolvedStatus,
+        licenseKey: '',
+        validTill: '',
+      };
+    }
+
+    return {
+      status: 'ACTIVATED',
+      licenseKey: studentLicense.licenseKey || student.license_key || '',
+      validTill:
+        formatLicenseValidityDisplay(
+          studentLicense.validTill || student.license_validity
+        ) || DEFAULT_LICENSE_VALID_TILL,
+    };
+  }, [student, studentLicense]);
+
   useEffect(() => {
-    if (isAdmin || !student || student.is_demo) {
+    if (isAdmin || !student) {
       prevApprovalStatusRef.current = null;
       return;
     }
@@ -1003,7 +1177,6 @@ export default function Dashboard(props: DashboardProps) {
     student?.id,
     student?.email,
     student?.approval_status,
-    student?.is_demo,
     profileApprovedStorageKey,
   ]);
 
@@ -1044,14 +1217,26 @@ export default function Dashboard(props: DashboardProps) {
     };
   }, [hasLiveAccount]);
 
-  // Live subscription for Admin / Super Admin full students list
+  // Live subscription for Admin / Super Admin full students list + license sync
   useEffect(() => {
     if (!isAdmin) return;
     let active = true;
 
+    async function loadAdminLicensesMap() {
+      const licRes = await fetchAdminStudentLicenses();
+      if (!active || !licRes.ok) return;
+      const nextMap: Record<string, AdminStudentLicenseRecord> = {};
+      for (const rec of licRes.records) {
+        nextMap[rec.studentId] = rec;
+      }
+      setAdminLicensesMap((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextMap) ? prev : nextMap
+      );
+    }
+
     async function loadStudents(showSpinner = false) {
       if (showSpinner && active) setStudentsLoading(true);
-      const res = await fetchAllStudents();
+      const [res] = await Promise.all([fetchAllStudents(), loadAdminLicensesMap()]);
       if (!active) return;
       if (res.ok) {
         setAllStudents((prev) =>
@@ -1098,12 +1283,6 @@ export default function Dashboard(props: DashboardProps) {
 
   // Live subscription for Holidays table
   useEffect(() => {
-    if (isDemoStudent) {
-      setHolidays(ATTACHED_HOLIDAY_RECORDS);
-      setHolidaysLoading(false);
-      return;
-    }
-
     if (!hasLiveAccount) {
       setHolidays([]);
       setHolidaysLoading(false);
@@ -1132,7 +1311,7 @@ export default function Dashboard(props: DashboardProps) {
       active = false;
       unsubscribe();
     };
-  }, [isAdmin, isDemoStudent, hasLiveAccount]);
+  }, [isAdmin, hasLiveAccount]);
 
   // Live subscription for Admin-managed Sidebar Menu Order & Visibility
   useEffect(() => {
@@ -1208,7 +1387,12 @@ export default function Dashboard(props: DashboardProps) {
         });
 
         if (!isAdmin && isApprovedStudent) {
-          const approvedList = res.announcements.filter((a) => a.status === 'approved');
+          const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+          const approvedList = res.announcements.filter((a) => {
+            if (a.status !== 'approved') return false;
+            const ts = Date.parse(a.created_at);
+            return !Number.isFinite(ts) || ts >= cutoffMs;
+          });
           if (!announcementsInitializedRef.current) {
             for (const item of approvedList) {
               knownAnnouncementIdsRef.current.add(item.id);
@@ -1351,7 +1535,7 @@ export default function Dashboard(props: DashboardProps) {
 
   // Live subscription for Private 1-to-1 Queries (only for Approved Student or Super Admin)
   useEffect(() => {
-    if (!isSuperAdmin && (!isApprovedStudent || student?.is_demo)) {
+    if (!isSuperAdmin && !isApprovedStudent) {
       return;
     }
     let active = true;
@@ -1379,7 +1563,97 @@ export default function Dashboard(props: DashboardProps) {
       active = false;
       unsubscribe();
     };
-  }, [isSuperAdmin, isApprovedStudent, student?.id, student?.is_demo]);
+  }, [isSuperAdmin, isApprovedStudent, student?.id]);
+
+  // Doubt Desk UX: When opened, always open LAST/LATEST conversation, auto-scroll to bottom & auto-focus input
+  useEffect(() => {
+    if (activeTab !== 'queries') {
+      prevQueriesTabOpenRef.current = false;
+      return;
+    }
+    const justOpened = !prevQueriesTabOpenRef.current;
+    prevQueriesTabOpenRef.current = true;
+
+    if (isSuperAdmin && privateQueries.length > 0 && justOpened) {
+      const grouped = new Map<string, number>();
+      for (const q of privateQueries) {
+        const ts = new Date(q.replied_at || q.created_at).getTime();
+        const prevTs = grouped.get(q.student_id) ?? 0;
+        if (ts > prevTs) grouped.set(q.student_id, ts);
+      }
+      const sortedIds = Array.from(grouped.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([sid]) => sid);
+      if (sortedIds.length > 0) {
+        setSelectedQueryStudentId(sortedIds[0]);
+        setActiveReplyQueryId(null);
+      }
+    }
+
+    const timer = window.setTimeout(() => {
+      if (adminChatScrollRef.current) {
+        adminChatScrollRef.current.scrollTop = adminChatScrollRef.current.scrollHeight;
+      }
+      if (studentChatScrollRef.current) {
+        studentChatScrollRef.current.scrollTop = studentChatScrollRef.current.scrollHeight;
+      }
+      if (isSuperAdmin) {
+        adminReplyInputRef.current?.focus({ preventScroll: true });
+      } else {
+        studentQueryInputRef.current?.focus({ preventScroll: true });
+      }
+    }, 60);
+
+    return () => window.clearTimeout(timer);
+  }, [activeTab, isSuperAdmin, privateQueries.length, selectedQueryStudentId, queriesLoading]);
+
+  // Resolve inline image thumbnail URLs for visible Doubt Desk attachments
+  useEffect(() => {
+    if (activeTab !== 'queries' || privateQueries.length === 0) return;
+    let active = true;
+
+    const candidates: Array<{ key: string; path: string; bucket?: string | null }> = [];
+    for (const q of privateQueries) {
+      if (q.student_attachment_path && q.student_attachment_type === 'image') {
+        const key = `${q.student_attachment_bucket || ''}::${q.student_attachment_path}`;
+        if (!doubtAttachmentUrls[key]) {
+          candidates.push({
+            key,
+            path: q.student_attachment_path,
+            bucket: q.student_attachment_bucket,
+          });
+        }
+      }
+      if (q.admin_attachment_path && q.admin_attachment_type === 'image') {
+        const key = `${q.admin_attachment_bucket || ''}::${q.admin_attachment_path}`;
+        if (!doubtAttachmentUrls[key]) {
+          candidates.push({
+            key,
+            path: q.admin_attachment_path,
+            bucket: q.admin_attachment_bucket,
+          });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return;
+    void (async () => {
+      const updates: Record<string, string> = {};
+      for (const item of candidates.slice(0, 20)) {
+        const res = await getDoubtAttachmentViewUrl(item.path, item.bucket);
+        if (active && res.url) {
+          updates[item.key] = res.url;
+        }
+      }
+      if (active && Object.keys(updates).length > 0) {
+        setDoubtAttachmentUrls((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [activeTab, privateQueries, doubtAttachmentUrls]);
 
   // Mark student queries as Seen when Super Admin views a student's conversation thread
   useEffect(() => {
@@ -1465,11 +1739,11 @@ export default function Dashboard(props: DashboardProps) {
 
   // Dynamic progress calculation: (Completed Chapters / Total Chapters) * 100
   const totalChapters = useMemo(() => {
-    const catalogTotal = SUBJECTS.reduce((sum, s) => sum + s.chapters.length, 0);
+    const catalogTotal = subjectsCatalog.reduce((sum, s) => sum + s.chapters.length, 0);
     return student && student.total_chapters > 0
       ? student.total_chapters
       : catalogTotal;
-  }, [student]);
+  }, [student, subjectsCatalog]);
 
   const completedChapters = useMemo(() => {
     if (!student) return 0;
@@ -1507,7 +1781,7 @@ export default function Dashboard(props: DashboardProps) {
 
   const topBarSubtitle = isAdmin ? admin?.email || 'Super Admin' : '';
 
-  const filteredSubjects = SUBJECTS;
+  const filteredSubjects = subjectsCatalog;
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return allStudents;
@@ -1542,7 +1816,7 @@ export default function Dashboard(props: DashboardProps) {
     });
   }, [allStudents, studentSearch, blockedStudentsStore]);
 
-  const handleOpenSubject = async (subjectId: string) => {
+  const handleOpenSubject = (subjectId: string) => {
     if (isBlockedStudent) {
       setActiveTab('profile');
       setSelectedSubjectId(null);
@@ -1561,11 +1835,12 @@ export default function Dashboard(props: DashboardProps) {
     setActiveTab('subjects');
     setMobileMenuOpen(false);
     if (student && onStudentChange) {
-      const updated = await syncStudentActivity(student, {
+      void syncStudentActivity(student, {
         completedChapters,
         totalChapters,
+      }).then((updated) => {
+        onStudentChange(updated);
       });
-      onStudentChange(updated);
     }
   };
 
@@ -1602,32 +1877,8 @@ export default function Dashboard(props: DashboardProps) {
     e.preventDefault();
     if (!student || isAdmin) return;
     const trimmed = queryInput.trim();
-    if (!trimmed) return;
+    if (!trimmed && !studentQueryFile) return;
     setQueryFeedback(null);
-
-    if (student.is_demo) {
-      setPrivateQueries((prev) => [
-        {
-          id: String(Date.now()),
-          student_id: String(student.id ?? 'demo-student'),
-          subject: querySubjectInput.trim() || 'General',
-          message: trimmed,
-          admin_reply: '',
-          admin_seen_at: null,
-          replied_at: null,
-          reply_seen_at: null,
-          created_at: new Date().toISOString(),
-        },
-        ...prev,
-      ]);
-      setQueryInput('');
-      setQuerySubjectInput('');
-      setQueryFeedback({
-        type: 'success',
-        text: 'Your private query has been sent to Nayan (Super Admin).',
-      });
-      return;
-    }
 
     if (!student.id) {
       setQueryFeedback({ type: 'error', text: 'Unable to send query right now.' });
@@ -1639,6 +1890,7 @@ export default function Dashboard(props: DashboardProps) {
       studentId: String(student.id),
       subject: querySubjectInput.trim() || 'General',
       message: trimmed,
+      file: studentQueryFile,
     });
     setQuerySending(false);
 
@@ -1649,6 +1901,7 @@ export default function Dashboard(props: DashboardProps) {
 
     setQueryInput('');
     setQuerySubjectInput('');
+    setStudentQueryFile(null);
     setQueryFeedback({
       type: 'success',
       text: 'Your private query has been sent to Nayan (Super Admin).',
@@ -1659,30 +1912,231 @@ export default function Dashboard(props: DashboardProps) {
         refreshed.queries.filter((q) => q.student_id === String(student.id))
       );
     }
+    window.setTimeout(() => {
+      if (studentChatScrollRef.current) {
+        studentChatScrollRef.current.scrollTop = studentChatScrollRef.current.scrollHeight;
+      }
+      studentQueryInputRef.current?.focus({ preventScroll: true });
+    }, 50);
   };
 
   const handleSendAdminReply = async (queryId: string) => {
     if (!isSuperAdmin) return;
     const replyText = (adminReplyInputs[queryId] || '').trim();
-    if (!replyText) {
-      setQueryFeedback({ type: 'error', text: 'Please type a reply before sending.' });
+    const replyFile = adminReplyFiles[queryId] || null;
+    if (!replyText && !replyFile) {
+      setQueryFeedback({
+        type: 'error',
+        text: 'Please type a reply or attach a JPG, PNG, or PDF file before sending.',
+      });
       return;
     }
     setReplySubmittingId(queryId);
     setQueryFeedback(null);
-    const res = await replyToStudentQuery(queryId, replyText);
+    const res = await replyToStudentQuery(queryId, replyText, replyFile);
     setReplySubmittingId(null);
     if (!res.ok) {
       setQueryFeedback({ type: 'error', text: res.error || 'Unable to send reply.' });
       return;
     }
     setAdminReplyInputs((prev) => ({ ...prev, [queryId]: '' }));
+    setAdminReplyFiles((prev) => ({ ...prev, [queryId]: null }));
     setActiveReplyQueryId(null);
     setQueryFeedback({ type: 'success', text: 'Reply sent to student.' });
     const refreshed = await fetchPrivateQueries();
     if (refreshed.ok) {
       setPrivateQueries(refreshed.queries);
     }
+    window.setTimeout(() => {
+      if (adminChatScrollRef.current) {
+        adminChatScrollRef.current.scrollTop = adminChatScrollRef.current.scrollHeight;
+      }
+      adminReplyInputRef.current?.focus({ preventScroll: true });
+    }, 50);
+  };
+
+  const handleSelectDoubtComposerFile = async (
+    file: File | null,
+    targetQueryId?: string
+  ) => {
+    if (!file) return;
+    setQueryFeedback(null);
+    const check = await validateDoubtAttachmentFile(file);
+    if (!check.valid) {
+      setQueryFeedback({
+        type: 'error',
+        text: check.error || 'Only JPG, PNG images and PDF files are allowed.',
+      });
+      return;
+    }
+    if (isSuperAdmin && targetQueryId) {
+      setAdminReplyFiles((prev) => ({ ...prev, [targetQueryId]: file }));
+    } else if (!isAdmin) {
+      setStudentQueryFile(file);
+    }
+  };
+
+  const handleSaveDoubtAttachmentEdit = async (query: StudentQueryRecord) => {
+    if (!isSuperAdmin || !editingDoubtAttachment) return;
+    setSavingDoubtAttachment(true);
+    setQueryFeedback(null);
+    const res = await updateDoubtQueryAttachmentAdmin({
+      query,
+      target: editingDoubtAttachment.target,
+      file: editingDoubtAttachment.file,
+      removeAttachment: editingDoubtAttachment.removeAttachment,
+      updatedText: editingDoubtAttachment.updatedText,
+    });
+    setSavingDoubtAttachment(false);
+    if (!res.ok) {
+      setQueryFeedback({
+        type: 'error',
+        text: res.error || 'Unable to update chat attachment.',
+      });
+      return;
+    }
+    setEditingDoubtAttachment(null);
+    setQueryFeedback({
+      type: 'success',
+      text: 'Doubt Desk attachment saved.',
+    });
+    const refreshed = await fetchPrivateQueries();
+    if (refreshed.ok) {
+      setPrivateQueries(refreshed.queries);
+    }
+  };
+
+  const handleOpenDoubtAttachment = async (
+    filePath: string,
+    fileName: string,
+    fileType: 'image' | 'pdf' | null,
+    bucket?: string | null
+  ) => {
+    const resolved = await getDoubtAttachmentViewUrl(filePath, bucket, { bypassCache: true });
+    if (!resolved.url) {
+      setQueryFeedback({
+        type: 'error',
+        text: resolved.error || 'Unable to open attachment right now.',
+      });
+      return;
+    }
+    if (fileType === 'image') {
+      setViewingDoubtImage({
+        url: resolved.url,
+        title: fileName || 'Image Attachment',
+      });
+    } else {
+      handleOpenHubFile(filePath, fileName || 'PDF Attachment', bucket || undefined);
+    }
+  };
+
+  const handleAddSubject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || subjectCatalogSaving) return;
+    const cleanName = newSubjectName.trim().replace(/\s+/g, ' ');
+    if (!cleanName) {
+      setSubjectCatalogFeedback({ type: 'error', text: 'Please enter a subject name.' });
+      return;
+    }
+    setSubjectCatalogSaving(true);
+    setSubjectCatalogFeedback(null);
+    const existingIds = new Set(subjectsCatalog.map((s) => s.id));
+    const newId = slugifySubjectId(cleanName, existingIds);
+    const nextList: SubjectItem[] = [
+      ...subjectsCatalog,
+      {
+        id: newId,
+        name: cleanName,
+        iconKey: newSubjectIconKey,
+        gradient: newSubjectGradient,
+        chapters: [
+          { id: `${newId}-ch-1`, title: `${cleanName} - Unit 1` },
+          { id: `${newId}-ch-2`, title: `${cleanName} - Unit 2` },
+        ],
+      },
+    ];
+    const res = await saveSubjectsCatalog(nextList);
+    setSubjectCatalogSaving(false);
+    if (!res.ok) {
+      setSubjectCatalogFeedback({
+        type: 'error',
+        text: res.error || 'Unable to add subject.',
+      });
+      return;
+    }
+    setSubjectsCatalog(res.subjects);
+    setNewSubjectName('');
+    setSubjectCatalogFeedback({
+      type: 'success',
+      text: `Subject "${cleanName}" added and synced across Dashboard.`,
+    });
+  };
+
+  const handleSaveEditedSubject = async (subjectId: string) => {
+    if (!isAdmin || subjectCatalogSaving) return;
+    const cleanName = editSubjectName.trim().replace(/\s+/g, ' ');
+    if (!cleanName) {
+      setSubjectCatalogFeedback({ type: 'error', text: 'Subject name cannot be empty.' });
+      return;
+    }
+    setSubjectCatalogSaving(true);
+    setSubjectCatalogFeedback(null);
+    const nextList = subjectsCatalog.map((s) =>
+      s.id === subjectId
+        ? {
+            ...s,
+            name: cleanName,
+            iconKey: editSubjectIconKey,
+            gradient: editSubjectGradient,
+          }
+        : s
+    );
+    const res = await saveSubjectsCatalog(nextList);
+    setSubjectCatalogSaving(false);
+    if (!res.ok) {
+      setSubjectCatalogFeedback({
+        type: 'error',
+        text: res.error || 'Unable to update subject.',
+      });
+      return;
+    }
+    setSubjectsCatalog(res.subjects);
+    setEditingSubjectId(null);
+    setSubjectCatalogFeedback({
+      type: 'success',
+      text: `Subject "${cleanName}" updated.`,
+    });
+  };
+
+  const handleDeleteSubject = async (subject: SubjectItem) => {
+    if (!isAdmin || subjectCatalogSaving) return;
+    if (subjectsCatalog.length <= 1) {
+      setSubjectCatalogFeedback({
+        type: 'error',
+        text: 'At least one subject must remain in the Study Hub.',
+      });
+      return;
+    }
+    setSubjectCatalogSaving(true);
+    setSubjectCatalogFeedback(null);
+    const nextList = subjectsCatalog.filter((s) => s.id !== subject.id);
+    const res = await saveSubjectsCatalog(nextList);
+    setSubjectCatalogSaving(false);
+    if (!res.ok) {
+      setSubjectCatalogFeedback({
+        type: 'error',
+        text: res.error || 'Unable to delete subject.',
+      });
+      return;
+    }
+    setSubjectsCatalog(res.subjects);
+    if (selectedSubjectId === subject.id) {
+      setSelectedSubjectId(null);
+    }
+    setSubjectCatalogFeedback({
+      type: 'success',
+      text: `Subject "${subject.name}" deleted.`,
+    });
   };
 
   const handleDismissReplyNotification = async (queryId: string) => {
@@ -2773,7 +3227,44 @@ export default function Dashboard(props: DashboardProps) {
       name: studentName,
     });
     if (res.ok) {
-      void approveStudentLicense(key);
+      const licRes = await approveStudentLicense(key, {
+        validTill: DEFAULT_LICENSE_VALID_TILL,
+      });
+      if (licRes.ok && licRes.license) {
+        const lic = licRes.license;
+        setAdminLicensesMap((prev) => ({
+          ...prev,
+          [key]: {
+            ...(prev[key] || {
+              studentId: key,
+              name: studentName,
+              email: target.email || '',
+              rollNo: target.roll_no || '',
+              division: target.division || target.class_name || '',
+              phone: target.phone || '',
+              profileCompleted: true,
+              approvalStatus: 'approved',
+              isBlocked: false,
+              createdAt: target.created_at || null,
+            }),
+            approvalStatus: 'approved',
+            isBlocked: false,
+            status: lic.status,
+            licenseKey: lic.licenseKey,
+            validTill:
+              formatLicenseValidityDisplay(lic.validTill) ||
+              DEFAULT_LICENSE_VALID_TILL,
+            approvedAt: lic.approvedAt || new Date().toISOString(),
+            updatedAt: lic.updatedAt || new Date().toISOString(),
+          },
+        }));
+      }
+      const allLic = await fetchAdminStudentLicenses();
+      if (allLic.ok) {
+        const nextMap: Record<string, AdminStudentLicenseRecord> = {};
+        for (const rec of allLic.records) nextMap[rec.studentId] = rec;
+        setAdminLicensesMap(nextMap);
+      }
     }
     setApprovingStudentId(null);
 
@@ -2781,11 +3272,16 @@ export default function Dashboard(props: DashboardProps) {
       setAllStudents((prev) =>
         prev.map((s) =>
           String(s.id ?? s.email) === key
-            ? { ...s, approval_status: 'approved' }
+            ? {
+                ...s,
+                approval_status: 'approved',
+                is_blocked: false,
+                license_status: 'activated',
+              }
             : s
         )
       );
-      setStudentsFeedback(`${studentName} approved successfully.`);
+      setStudentsFeedback(`${studentName} approved and account license activated.`);
       if (auditLogsOpen) void loadAuditLogs();
     } else {
       setStudentsError(res.error || 'Unable to approve student right now.');
@@ -2808,7 +3304,15 @@ export default function Dashboard(props: DashboardProps) {
       name: studentName,
     });
     if (res.ok) {
-      void rejectStudentLicense(key);
+      const rejRes = await rejectStudentLicense(key);
+      if (rejRes.ok) {
+        const allLic = await fetchAdminStudentLicenses();
+        if (allLic.ok) {
+          const nextMap: Record<string, AdminStudentLicenseRecord> = {};
+          for (const rec of allLic.records) nextMap[rec.studentId] = rec;
+          setAdminLicensesMap(nextMap);
+        }
+      }
     }
     setRejectingStudentId(null);
 
@@ -2941,9 +3445,34 @@ export default function Dashboard(props: DashboardProps) {
       }
       setAllStudents((prev) =>
         prev.map((s) =>
-          String(s.id ?? s.email) === key ? { ...s, is_blocked: true } : s
+          String(s.id ?? s.email) === key
+            ? {
+                ...s,
+                is_blocked: true,
+                license_status: 'deactivated',
+                license_key: '',
+                license_validity: null,
+              }
+            : s
         )
       );
+      if (target.id) {
+        setAdminLicensesMap((prev) => {
+          const idKey = String(target.id);
+          const existing = prev[idKey];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [idKey]: {
+              ...existing,
+              status: 'DEACTIVATED',
+              isBlocked: true,
+              licenseKey: '',
+              validTill: '',
+            },
+          };
+        });
+      }
       setStudentsFeedback(`${studentName} has been blocked.`);
       if (auditLogsOpen) void loadAuditLogs();
     } else {
@@ -2971,11 +3500,42 @@ export default function Dashboard(props: DashboardProps) {
     setBlockedStudentsStore(res.store);
     if (res.ok) {
       if (target.id) {
-        void updateStudentLicense(String(target.id), { status: 'ACTIVATED' });
+        const licRes = await updateStudentLicense(String(target.id), {
+          status: 'ACTIVATED',
+          validTill: DEFAULT_LICENSE_VALID_TILL,
+        });
+        if (licRes.ok && licRes.license) {
+          const updatedLic = licRes.license;
+          setAdminLicensesMap((prev) => {
+            const idKey = String(target.id);
+            const existing = prev[idKey];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [idKey]: {
+                ...existing,
+                status: 'ACTIVATED',
+                isBlocked: false,
+                approvalStatus: 'approved',
+                licenseKey: updatedLic.licenseKey,
+                validTill:
+                  formatLicenseValidityDisplay(updatedLic.validTill) ||
+                  DEFAULT_LICENSE_VALID_TILL,
+              },
+            };
+          });
+        }
       }
       setAllStudents((prev) =>
         prev.map((s) =>
-          String(s.id ?? s.email) === key ? { ...s, is_blocked: false } : s
+          String(s.id ?? s.email) === key
+            ? {
+                ...s,
+                is_blocked: false,
+                approval_status: 'approved',
+                license_status: 'activated',
+              }
+            : s
         )
       );
       setStudentsFeedback(`${studentName} has been unblocked.`);
@@ -2983,6 +3543,129 @@ export default function Dashboard(props: DashboardProps) {
     } else {
       setStudentsError(res.error || 'Unable to unblock student account.');
     }
+  };
+
+  const handleChangeStudentLicenseStatus = async (
+    target: StudentProfile,
+    nextStatus: 'awaiting' | 'activated' | 'deactivated'
+  ) => {
+    if (!isAdmin || !target.id) return;
+    const studentId = String(target.id);
+    const studentName =
+      [target.first_name, target.surname].filter(Boolean).join(' ') ||
+      target.full_name ||
+      target.email;
+
+    setUpdatingLicenseStudentId(studentId);
+    setStudentsError(null);
+    setStudentsFeedback(null);
+
+    const apiStatus = nextStatus.toUpperCase() as
+      | 'AWAITING'
+      | 'ACTIVATED'
+      | 'DEACTIVATED';
+    const res = await updateStudentLicense(studentId, {
+      status: apiStatus,
+      validTill:
+        nextStatus === 'activated' ? DEFAULT_LICENSE_VALID_TILL : undefined,
+    });
+
+    if (nextStatus === 'deactivated') {
+      const blockRes = await blockStudentAccount({
+        id: target.id,
+        email: target.email,
+        name: studentName,
+      });
+      setBlockedStudentsStore(blockRes.store);
+    } else {
+      const unblockRes = await unblockStudentAccount({
+        id: target.id,
+        email: target.email,
+        name: studentName,
+      });
+      setBlockedStudentsStore(unblockRes.store);
+    }
+
+    setUpdatingLicenseStudentId(null);
+
+    if (!res.ok || !res.license) {
+      setStudentsError(res.error || 'Unable to update license status.');
+      return;
+    }
+
+    const updated = res.license;
+    const hideSensitive = updated.status !== 'ACTIVATED';
+    const nextKey = hideSensitive ? '' : updated.licenseKey || '';
+    const nextValidTill = hideSensitive
+      ? ''
+      : formatLicenseValidityDisplay(updated.validTill) ||
+        DEFAULT_LICENSE_VALID_TILL;
+
+    setAdminLicensesMap((prev) => ({
+      ...prev,
+      [studentId]: {
+        ...(prev[studentId] || {
+          studentId,
+          name: studentName,
+          email: target.email || '',
+          rollNo: target.roll_no || '',
+          division: target.division || target.class_name || '',
+          phone: target.phone || '',
+          profileCompleted: Boolean(target.profile_completed),
+          approvalStatus:
+            nextStatus === 'activated'
+              ? 'approved'
+              : nextStatus === 'awaiting'
+              ? 'pending'
+              : 'approved',
+          isBlocked: nextStatus === 'deactivated',
+          createdAt: target.created_at || null,
+        }),
+        approvalStatus:
+          nextStatus === 'activated'
+            ? 'approved'
+            : nextStatus === 'awaiting'
+            ? 'pending'
+            : prev[studentId]?.approvalStatus || 'approved',
+        isBlocked: nextStatus === 'deactivated',
+        status: updated.status,
+        licenseKey: nextKey,
+        validTill: nextValidTill,
+        updatedAt: updated.updatedAt || new Date().toISOString(),
+      },
+    }));
+
+    setAllStudents((prev) =>
+      prev.map((s) =>
+        String(s.id ?? s.email) === studentId
+          ? {
+              ...s,
+              license_status: nextStatus,
+              license_key: nextKey,
+              license_validity:
+                nextStatus === 'activated' ? '2027-04-10' : null,
+              is_blocked: nextStatus === 'deactivated',
+              approval_status:
+                nextStatus === 'activated'
+                  ? 'approved'
+                  : nextStatus === 'awaiting'
+                  ? 'pending'
+                  : s.approval_status,
+            }
+          : s
+      )
+    );
+
+    showDashboardToast('License status updated');
+    if (auditLogsOpen) void loadAuditLogs();
+
+    // Re-fetch authoritative map in background
+    void fetchAdminStudentLicenses().then((allLic) => {
+      if (!allLic.ok) return;
+      const nextMap: Record<string, AdminStudentLicenseRecord> = {};
+      for (const rec of allLic.records) nextMap[rec.studentId] = rec;
+      setAdminLicensesMap(nextMap);
+    });
   };
 
   const handleExportStudentsExcel = async () => {
@@ -3138,14 +3821,28 @@ export default function Dashboard(props: DashboardProps) {
     setRestoringHolidayId(null);
   };
 
+  const isAnnouncementWithin24Hours = useCallback(
+    (createdAt?: string): boolean => {
+      if (!createdAt) return false;
+      const ts = Date.parse(createdAt);
+      if (!Number.isFinite(ts)) return true;
+      return nowTick - ts <= 24 * 60 * 60 * 1000;
+    },
+    [nowTick]
+  );
+
   const pendingAnnouncements = useMemo(
     () => announcements.filter((a) => a.status === 'pending'),
     [announcements]
   );
 
   const approvedAnnouncements = useMemo(
-    () => announcements.filter((a) => a.status === 'approved'),
-    [announcements]
+    () =>
+      announcements.filter((a) => {
+        if (a.status !== 'approved') return false;
+        return isAdmin ? true : isAnnouncementWithin24Hours(a.created_at);
+      }),
+    [announcements, isAdmin, isAnnouncementWithin24Hours]
   );
 
   const unreadApprovedAnnouncements = useMemo(() => {
@@ -3381,8 +4078,8 @@ export default function Dashboard(props: DashboardProps) {
   };
 
   const activeSubject = useMemo(
-    () => SUBJECTS.find((s) => s.id === selectedSubjectId) || null,
-    [selectedSubjectId]
+    () => subjectsCatalog.find((s) => s.id === selectedSubjectId) || null,
+    [selectedSubjectId, subjectsCatalog]
   );
 
   const evsInstructionItems = useMemo(
@@ -3400,8 +4097,8 @@ export default function Dashboard(props: DashboardProps) {
     return (
       privateQueries.find(
         (q) =>
-          q.student_id === String(student.id ?? 'demo-student') &&
-          q.admin_reply.trim().length > 0 &&
+          q.student_id === String(student.id ?? '') &&
+          (q.admin_reply.trim().length > 0 || Boolean(q.admin_attachment_path)) &&
           !q.reply_seen_at &&
           !dismissedReplyIds.includes(q.id)
       ) || null
@@ -3412,8 +4109,8 @@ export default function Dashboard(props: DashboardProps) {
     if (isAdmin || !student) return 0;
     return privateQueries.filter(
       (q) =>
-        q.student_id === String(student.id ?? 'demo-student') &&
-        q.admin_reply.trim().length > 0 &&
+        q.student_id === String(student.id ?? '') &&
+        (q.admin_reply.trim().length > 0 || Boolean(q.admin_attachment_path)) &&
         !q.reply_seen_at
     ).length;
   }, [isAdmin, student, privateQueries]);
@@ -4405,6 +5102,7 @@ export default function Dashboard(props: DashboardProps) {
                             <th className="py-2.5 px-3">Email / Mobile</th>
                             <th className="py-2.5 px-3">Registered Date</th>
                             <th className="py-2.5 px-3">Status</th>
+                            <th className="py-2.5 px-3">License Status</th>
                             <th className="py-2.5 px-3 text-right">Actions</th>
                           </tr>
                         </thead>
@@ -4417,6 +5115,8 @@ export default function Dashboard(props: DashboardProps) {
                             const isApproving = approvingStudentId === rowKey;
                             const isRejecting = rejectingStudentId === rowKey;
                             const isBlocking = blockingStudentId === rowKey;
+                            const isUpdatingLicense = updatingLicenseStudentId === rowKey;
+                            const lic = item.id ? adminLicensesMap[String(item.id)] : undefined;
                             const isBlocked = isStudentBlockedInStore(
                               blockedStudentsStore,
                               item.id,
@@ -4424,6 +5124,30 @@ export default function Dashboard(props: DashboardProps) {
                               item.is_blocked
                             );
                             const approvalState = (item.approval_status || 'pending').toLowerCase();
+                            const resolvedLicenseStatus: 'awaiting' | 'activated' | 'deactivated' =
+                              isBlocked ||
+                              lic?.status === 'DEACTIVATED' ||
+                              lic?.status === 'REJECTED' ||
+                              item.license_status === 'deactivated'
+                                ? 'deactivated'
+                                : lic?.status === 'AWAITING' ||
+                                  item.license_status === 'awaiting'
+                                ? 'awaiting'
+                                : lic?.status === 'ACTIVATED' ||
+                                  item.license_status === 'activated' ||
+                                  approvalState === 'approved'
+                                ? 'activated'
+                                : 'awaiting';
+                            const resolvedLicenseKey =
+                              resolvedLicenseStatus === 'activated'
+                                ? lic?.licenseKey || item.license_key || ''
+                                : '';
+                            const resolvedValidTill =
+                              resolvedLicenseStatus === 'activated'
+                                ? formatLicenseValidityDisplay(
+                                    lic?.validTill || item.license_validity
+                                  ) || DEFAULT_LICENSE_VALID_TILL
+                                : '';
                             const studentDisplayFullName =
                               [item.first_name, item.surname].filter(Boolean).join(' ') ||
                               item.full_name ||
@@ -4489,6 +5213,49 @@ export default function Dashboard(props: DashboardProps) {
                                         Pending Approval
                                       </span>
                                     )}
+                                  </td>
+
+                                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
+                                    <div className="space-y-1">
+                                      <select
+                                        aria-label={`License Status for ${studentDisplayFullName}`}
+                                        disabled={!item.id || isUpdatingLicense}
+                                        value={resolvedLicenseStatus}
+                                        onChange={(e) =>
+                                          void handleChangeStudentLicenseStatus(
+                                            item,
+                                            e.target.value as
+                                              | 'awaiting'
+                                              | 'activated'
+                                              | 'deactivated'
+                                          )
+                                        }
+                                        className={`h-7 px-2 rounded-md border text-[11px] font-extrabold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:opacity-50 ${
+                                          resolvedLicenseStatus === 'activated'
+                                            ? 'bg-emerald-100 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                            : resolvedLicenseStatus === 'deactivated'
+                                            ? 'bg-red-100 dark:bg-red-950/60 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300'
+                                            : 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                                        }`}
+                                      >
+                                        <option value="awaiting">Awaiting</option>
+                                        <option value="activated">Activated</option>
+                                        <option value="deactivated">Deactivated</option>
+                                      </select>
+
+                                      {resolvedLicenseStatus === 'activated' && (
+                                        <>
+                                          {resolvedLicenseKey && (
+                                            <div className="font-mono text-[10.5px] font-semibold text-[#0F172A] dark:text-slate-200 tracking-wide">
+                                              {resolvedLicenseKey}
+                                            </div>
+                                          )}
+                                          <div className="text-[10px] font-semibold text-[#64748B] dark:text-slate-400">
+                                            Valid till {resolvedValidTill}
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
                                   </td>
 
                                   <td className="py-2.5 px-3 align-middle">
@@ -4601,7 +5368,7 @@ export default function Dashboard(props: DashboardProps) {
 
                                 {isAdmin && isEditingStudent && (
                                   <tr key={`${rowKey}-edit`} className="bg-[#F5F7FA] dark:bg-[#161F4D]">
-                                    <td colSpan={5} className="p-3">
+                                    <td colSpan={6} className="p-3">
                                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                                         <input
                                           type="text"
@@ -4749,6 +5516,28 @@ export default function Dashboard(props: DashboardProps) {
                         </p>
                       </>
                     )}
+                    {/* Student License Status Badge (Never shows Key/Date while Awaiting) */}
+                    <div className="pt-2 flex items-center justify-center">
+                      <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px]">
+                        <span className="font-semibold text-[#64748B] dark:text-slate-300">
+                          License Status:
+                        </span>
+                        <span
+                          className={`font-extrabold ${
+                            effectiveStudentLicense.status === 'DEACTIVATED' ||
+                            effectiveStudentLicense.status === 'REJECTED'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {effectiveStudentLicense.status === 'DEACTIVATED'
+                            ? 'Deactivated'
+                            : effectiveStudentLicense.status === 'REJECTED'
+                            ? 'Rejected'
+                            : 'Awaiting'}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 </section>
               </>
@@ -4809,6 +5598,51 @@ export default function Dashboard(props: DashboardProps) {
                     />
                   </div>
                 </div>
+
+                {/* STUDENT LICENSE STATUS BAR (Dashboard Home) */}
+                {!isAdmin && student && (
+                  <div
+                    aria-label="Student License Status"
+                    className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.03)] select-none"
+                    onCopy={(e) => e.preventDefault()}
+                    onCut={(e) => e.preventDefault()}
+                    onContextMenu={(e) => e.preventDefault()}
+                  >
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <ShieldCheck className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                      <span className="text-[12px] font-bold text-[#64748B] dark:text-slate-300">
+                        License Status:
+                      </span>
+                      {effectiveStudentLicense.status === 'ACTIVATED' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11.5px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                          <Check className="w-3 h-3 stroke-[2.75]" />
+                          <span>Activated</span>
+                        </span>
+                      ) : effectiveStudentLicense.status === 'DEACTIVATED' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11.5px] font-extrabold text-red-700 dark:text-red-300">
+                          Deactivated
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11.5px] font-extrabold text-amber-800 dark:text-amber-300">
+                          Awaiting
+                        </span>
+                      )}
+                    </div>
+
+                    {effectiveStudentLicense.status === 'ACTIVATED' && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
+                        {effectiveStudentLicense.licenseKey && (
+                          <span className="font-mono font-bold tracking-wider text-[#0F172A] dark:text-white tabular-nums">
+                            {effectiveStudentLicense.licenseKey}
+                          </span>
+                        )}
+                        <span className="font-semibold text-[#64748B] dark:text-slate-300 tabular-nums">
+                          Valid till {effectiveStudentLicense.validTill || DEFAULT_LICENSE_VALID_TILL}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* YOUR SUBJECTS SECTION - 4x2 Grid */}
                 <section
@@ -4885,26 +5719,13 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
 
                   <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] relative overflow-hidden">
-                    {!isAdmin && isApprovedStudent && (
-                      <div className="px-3.5 py-2.5 bg-emerald-50/80 dark:bg-emerald-950/35 flex items-center gap-2.5">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <div className="min-w-0">
-                          <span className="text-[12.5px] font-extrabold text-emerald-800 dark:text-emerald-300">
-                            Profile Approved!
-                          </span>{' '}
-                          <span className="text-[12px] font-medium text-[#0F172A] dark:text-slate-200">
-                            Your access has been successfully activated
-                          </span>
-                        </div>
-                      </div>
-                    )}
                     {!isAdmin && !isApprovedStudent ? (
                       <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
                         Only approved students can view announcements.
                       </div>
                     ) : approvedAnnouncements.length === 0 ? (
                       <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
-                        No announcements yet.
+                        {isAdmin ? 'No announcements yet.' : 'No announcements in the last 24 hours.'}
                       </div>
                     ) : (
                       approvedAnnouncements.slice(0, 3).map((item) => {
@@ -5675,7 +6496,7 @@ export default function Dashboard(props: DashboardProps) {
                 </Suspense>
               ) : (
                 <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5">
                       <button
                         type="button"
@@ -5686,50 +6507,308 @@ export default function Dashboard(props: DashboardProps) {
                         <ArrowLeft className="w-4 h-4" />
                       </button>
                       <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
-                        Your Subjects
+                        {isAdmin && subjectsSubTab === 'manage' ? 'Manage Subjects' : 'Your Subjects'}
                       </h2>
                     </div>
+
+                    {isAdmin && (
+                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066]">
+                        <button
+                          type="button"
+                          onClick={() => setSubjectsSubTab('list')}
+                          className={`px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                            subjectsSubTab === 'list'
+                              ? 'bg-[#7C3AED] text-white shadow-sm'
+                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
+                        >
+                          Subjects
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubjectsSubTab('manage');
+                            setSubjectCatalogFeedback(null);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                            subjectsSubTab === 'manage'
+                              ? 'bg-[#7C3AED] text-white shadow-sm'
+                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>Manage Subjects</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                    {filteredSubjects.map((subject) => {
-                      const isYellow = subject.id === 'physical-education';
-                      return (
-                        <button
-                          key={subject.id}
-                          type="button"
-                          onClick={() => handleOpenSubject(subject.id)}
-                          className={`group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden ${
-                            isYellow ? 'text-[#0F172A]' : 'text-white'
+                  {isAdmin && subjectsSubTab === 'manage' ? (
+                    <div className="space-y-4">
+                      {subjectCatalogFeedback && (
+                        <div
+                          className={`rounded-xl px-3.5 py-2 text-[12px] font-semibold border ${
+                            subjectCatalogFeedback.type === 'error'
+                              ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                           }`}
-                          style={{ background: subject.gradient }}
                         >
-                          <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
-                          <span
-                            className={`text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight ${
+                          {subjectCatalogFeedback.text}
+                        </div>
+                      )}
+
+                      {/* Add New Subject Form */}
+                      <form
+                        onSubmit={handleAddSubject}
+                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3"
+                      >
+                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                          Add New Subject
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                          <input
+                            type="text"
+                            value={newSubjectName}
+                            onChange={(e) => setNewSubjectName(e.target.value)}
+                            placeholder="Enter subject name (e.g. Hindi, French, Computer Science)"
+                            className="sm:col-span-6 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                          />
+                          <select
+                            value={newSubjectIconKey}
+                            onChange={(e) =>
+                              setNewSubjectIconKey(e.target.value as SubjectItem['iconKey'])
+                            }
+                            aria-label="Subject Icon"
+                            className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                          >
+                            {SUBJECT_ICON_OPTIONS.map((opt) => (
+                              <option key={opt.key} value={opt.key}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="sm:col-span-3 flex items-center justify-end gap-2">
+                            <button
+                              type="submit"
+                              disabled={subjectCatalogSaving}
+                              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{
+                                background:
+                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{subjectCatalogSaving ? 'Adding...' : 'Add Subject'}</span>
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <span className="text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                            Card Color:
+                          </span>
+                          {SUBJECT_COLOR_PRESETS.map((preset) => {
+                            const selected = newSubjectGradient === preset.gradient;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => setNewSubjectGradient(preset.gradient)}
+                                title={preset.label}
+                                className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
+                                  selected
+                                    ? 'ring-2 ring-offset-2 ring-[#7C3AED] dark:ring-offset-[#161F4D] scale-110'
+                                    : 'opacity-85 hover:opacity-100'
+                                }`}
+                                style={{ background: preset.gradient }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </form>
+
+                      {/* Existing Subjects List */}
+                      <div className="space-y-2">
+                        {subjectsCatalog.map((subject) => {
+                          const isEditingThis = editingSubjectId === subject.id;
+                          const isYellow =
+                            subject.gradient.includes('#FACC15') ||
+                            subject.id === 'physical-education';
+                          return (
+                            <div
+                              key={subject.id}
+                              className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3"
+                            >
+                              {isEditingThis ? (
+                                <div className="space-y-2.5">
+                                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                    <input
+                                      type="text"
+                                      value={editSubjectName}
+                                      onChange={(e) => setEditSubjectName(e.target.value)}
+                                      placeholder="Subject Name"
+                                      className="sm:col-span-6 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                                    />
+                                    <select
+                                      value={editSubjectIconKey}
+                                      onChange={(e) =>
+                                        setEditSubjectIconKey(
+                                          e.target.value as SubjectItem['iconKey']
+                                        )
+                                      }
+                                      aria-label="Edit Subject Icon"
+                                      className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
+                                    >
+                                      {SUBJECT_ICON_OPTIONS.map((opt) => (
+                                        <option key={opt.key} value={opt.key}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <div className="sm:col-span-3 flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={subjectCatalogSaving}
+                                        onClick={() => void handleSaveEditedSubject(subject.id)}
+                                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Save</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingSubjectId(null)}
+                                        className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                                      Card Color:
+                                    </span>
+                                    {SUBJECT_COLOR_PRESETS.map((preset) => {
+                                      const selected = editSubjectGradient === preset.gradient;
+                                      return (
+                                        <button
+                                          key={preset.id}
+                                          type="button"
+                                          onClick={() => setEditSubjectGradient(preset.gradient)}
+                                          title={preset.label}
+                                          className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
+                                            selected
+                                              ? 'ring-2 ring-offset-2 ring-[#7C3AED] dark:ring-offset-[#161F4D] scale-110'
+                                              : 'opacity-85 hover:opacity-100'
+                                          }`}
+                                          style={{ background: preset.gradient }}
+                                        />
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div
+                                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                        isYellow ? 'text-[#0F172A]' : 'text-white'
+                                      }`}
+                                      style={{ background: subject.gradient }}
+                                    >
+                                      <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-[13px] font-bold text-[#0F172A] dark:text-white truncate">
+                                        {subject.name}
+                                      </div>
+                                      <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                        {subject.chapters.length} Units / Chapters
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenSubject(subject.id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                    >
+                                      <span>Open</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSubjectId(subject.id);
+                                        setEditSubjectName(subject.name);
+                                        setEditSubjectIconKey(subject.iconKey);
+                                        setEditSubjectGradient(subject.gradient);
+                                        setSubjectCatalogFeedback(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={subjectCatalogSaving || subjectsCatalog.length <= 1}
+                                      onClick={() => void handleDeleteSubject(subject)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-bold text-[#DC2626] cursor-pointer disabled:opacity-45"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                      {filteredSubjects.map((subject) => {
+                        const isYellow =
+                          subject.gradient.includes('#FACC15') ||
+                          subject.id === 'physical-education';
+                        return (
+                          <button
+                            key={subject.id}
+                            type="button"
+                            onClick={() => handleOpenSubject(subject.id)}
+                            className={`group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden ${
                               isYellow ? 'text-[#0F172A]' : 'text-white'
                             }`}
+                            style={{ background: subject.gradient }}
                           >
-                            {subject.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectNav('evs_project')}
-                      className="group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden text-white"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, #059669 0%, #047857 100%)',
-                      }}
-                    >
-                      <SubjectLogo iconKey="evs" size="sm" />
-                      <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
-                        EVS Project
-                      </span>
-                    </button>
-                  </div>
+                            <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
+                            <span
+                              className={`text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight ${
+                                isYellow ? 'text-[#0F172A]' : 'text-white'
+                              }`}
+                            >
+                              {subject.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('evs_project')}
+                        className="group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden text-white"
+                        style={{
+                          background:
+                            'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                        }}
+                      >
+                        <SubjectLogo iconKey="evs" size="sm" />
+                        <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
+                          EVS Project
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </section>
               )
             ) : isCustomMenuId(activeTab) ? (
@@ -6145,15 +7224,22 @@ export default function Dashboard(props: DashboardProps) {
                                       </span>
                                     )}
                                   </div>
-                                  <span
-                                    className={`text-[11px] font-bold ${
-                                      isRevoked
-                                        ? 'text-[#EF4444]'
-                                        : 'text-emerald-600 dark:text-emerald-400'
-                                    }`}
-                                  >
-                                    {isRevoked ? 'Unpublished (Hidden)' : 'Published'}
-                                  </span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {!isRevoked && !isAnnouncementWithin24Hours(item.created_at) && (
+                                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                                        Expired (&gt;24h — Hidden from Students)
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`text-[11px] font-bold ${
+                                        isRevoked
+                                          ? 'text-[#EF4444]'
+                                          : 'text-emerald-600 dark:text-emerald-400'
+                                      }`}
+                                    >
+                                      {isRevoked ? 'Unpublished (Hidden)' : 'Published'}
+                                    </span>
+                                  </div>
                                 </div>
 
                                 {isEditingThis ? (
@@ -6338,27 +7424,13 @@ export default function Dashboard(props: DashboardProps) {
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 px-4 py-3 flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                        <CheckCircle2 className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-extrabold text-emerald-800 dark:text-emerald-300">
-                          Profile Approved!
-                        </div>
-                        <div className="text-[12.5px] font-medium text-[#0F172A] dark:text-slate-200">
-                          Your access has been successfully activated
-                        </div>
-                      </div>
-                    </div>
-
                     {announcementsLoading ? (
                       <p className="text-[13px] text-[#64748B] dark:text-slate-300">
                         Loading announcements...
                       </p>
                     ) : approvedAnnouncements.length === 0 ? (
                       <p className="text-[13px] text-[#64748B] dark:text-slate-300">
-                        No announcements yet.
+                        No announcements in the last 24 hours.
                       </p>
                     ) : (
                       <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] overflow-hidden">
@@ -6499,9 +7571,78 @@ export default function Dashboard(props: DashboardProps) {
                 </div>
               </section>
             ) : activeTab === 'queries' ? (
+              (() => {
+                const groupedByStudentGlobal = new Map<string, StudentQueryRecord[]>();
+                if (isSuperAdmin) {
+                  for (const q of privateQueries) {
+                    const arr = groupedByStudentGlobal.get(q.student_id) || [];
+                    arr.push(q);
+                    groupedByStudentGlobal.set(q.student_id, arr);
+                  }
+                }
+                const normalizedSearchGlobal = querySearch.trim().toLowerCase();
+                const allThreadIdsGlobal = isSuperAdmin
+                  ? Array.from(groupedByStudentGlobal.keys()).sort((a, b) => {
+                      const listA = groupedByStudentGlobal.get(a) || [];
+                      const listB = groupedByStudentGlobal.get(b) || [];
+                      const latestA = Math.max(
+                        ...listA.map((item) => new Date(item.replied_at || item.created_at).getTime())
+                      );
+                      const latestB = Math.max(
+                        ...listB.map((item) => new Date(item.replied_at || item.created_at).getTime())
+                      );
+                      return latestB - latestA;
+                    })
+                  : [];
+                const filteredIdsGlobal =
+                  isSuperAdmin && normalizedSearchGlobal
+                    ? allThreadIdsGlobal.filter((sid) => {
+                        const sProfile = studentNameMap.get(sid);
+                        const list = groupedByStudentGlobal.get(sid) || [];
+                        const hay = [
+                          sProfile?.full_name || 'Student',
+                          sProfile?.email || '',
+                          sProfile?.division || '',
+                          sProfile?.roll_no || '',
+                          ...list.map((m) => `${m.subject} ${m.message} ${m.admin_reply}`),
+                        ]
+                          .join(' ')
+                          .toLowerCase();
+                        return hay.includes(normalizedSearchGlobal);
+                      })
+                    : allThreadIdsGlobal;
+                const activeThreadStudentIdGlobal =
+                  isSuperAdmin &&
+                  selectedQueryStudentId &&
+                  groupedByStudentGlobal.has(selectedQueryStudentId)
+                    ? selectedQueryStudentId
+                    : filteredIdsGlobal[0] || allThreadIdsGlobal[0] || null;
+                const activeThreadRawGlobal = activeThreadStudentIdGlobal
+                  ? groupedByStudentGlobal.get(activeThreadStudentIdGlobal) || []
+                  : [];
+                const activeThreadGlobal = [...activeThreadRawGlobal].sort(
+                  (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                );
+                const defaultTargetQueryGlobal =
+                  [...activeThreadGlobal]
+                    .reverse()
+                    .find((item) => !item.admin_reply.trim() && !item.admin_attachment_path) ||
+                  activeThreadGlobal[activeThreadGlobal.length - 1] ||
+                  null;
+                const resolvedTargetQueryGlobal =
+                  (activeReplyQueryId &&
+                    activeThreadGlobal.find((item) => item.id === activeReplyQueryId)) ||
+                  defaultTargetQueryGlobal;
+                const activeAdminHeaderFile = resolvedTargetQueryGlobal
+                  ? adminReplyFiles[resolvedTargetQueryGlobal.id] || null
+                  : null;
+                const activeComposerFile = isSuperAdmin ? activeAdminHeaderFile : studentQueryFile;
+
+                return (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-hidden">
-                <div className="flex items-center justify-between gap-2.5 shrink-0">
-                  <div className="flex items-center gap-2.5">
+                {/* Header: Back arrow + Attachment Button replacing left title */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => handleSelectNav('dashboard')}
@@ -6510,9 +7651,55 @@ export default function Dashboard(props: DashboardProps) {
                     >
                       <ArrowLeft className="w-4 h-4" />
                     </button>
-                    <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
-                      {isAdmin ? 'Ask Nayan — Student Chats' : 'Ask Nayan'}
-                    </h2>
+
+                    <input
+                      ref={headerAttachInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleSelectDoubtComposerFile(
+                          file,
+                          isSuperAdmin ? resolvedTargetQueryGlobal?.id : undefined
+                        );
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={isSuperAdmin && !resolvedTargetQueryGlobal}
+                      onClick={() => headerAttachInputRef.current?.click()}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Paperclip className="w-4 h-4 text-[#7C3AED]" />
+                      <span>Attachment (JPG / PNG / PDF)</span>
+                    </button>
+
+                    {activeComposerFile && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#7C3AED]/12 border border-[#7C3AED]/30 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] max-w-[240px]">
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{activeComposerFile.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isSuperAdmin && resolvedTargetQueryGlobal) {
+                              setAdminReplyFiles((prev) => ({
+                                ...prev,
+                                [resolvedTargetQueryGlobal.id]: null,
+                              }));
+                            } else {
+                              setStudentQueryFile(null);
+                            }
+                          }}
+                          aria-label="Remove selected attachment"
+                          className="p-0.5 rounded hover:bg-[#7C3AED]/20 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -6534,66 +7721,15 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 ) : isSuperAdmin ? (
                   (() => {
-                    const groupedByStudent = new Map<string, StudentQueryRecord[]>();
-                    for (const q of privateQueries) {
-                      const arr = groupedByStudent.get(q.student_id) || [];
-                      arr.push(q);
-                      groupedByStudent.set(q.student_id, arr);
-                    }
-
-                    const normalizedSearch = querySearch.trim().toLowerCase();
-                    const allThreadStudentIds = Array.from(groupedByStudent.keys()).sort((a, b) => {
-                      const listA = groupedByStudent.get(a) || [];
-                      const listB = groupedByStudent.get(b) || [];
-                      const latestA = Math.max(
-                        ...listA.map((item) => new Date(item.replied_at || item.created_at).getTime())
-                      );
-                      const latestB = Math.max(
-                        ...listB.map((item) => new Date(item.replied_at || item.created_at).getTime())
-                      );
-                      return latestB - latestA;
-                    });
-
-                    const filteredStudentIds = normalizedSearch
-                      ? allThreadStudentIds.filter((sid) => {
-                          const sProfile = studentNameMap.get(sid);
-                          const list = groupedByStudent.get(sid) || [];
-                          const hay = [
-                            sProfile?.full_name || 'Student',
-                            sProfile?.email || '',
-                            sProfile?.division || '',
-                            sProfile?.roll_no || '',
-                            ...list.map((m) => `${m.subject} ${m.message} ${m.admin_reply}`),
-                          ]
-                            .join(' ')
-                            .toLowerCase();
-                          return hay.includes(normalizedSearch);
-                        })
-                      : allThreadStudentIds;
-
-                    const activeThreadStudentId =
-                      selectedQueryStudentId && groupedByStudent.has(selectedQueryStudentId)
-                        ? selectedQueryStudentId
-                        : filteredStudentIds[0] || allThreadStudentIds[0] || null;
-
-                    const activeThreadRaw = activeThreadStudentId
-                      ? groupedByStudent.get(activeThreadStudentId) || []
-                      : [];
-                    const activeThread = [...activeThreadRaw].sort(
-                      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-                    );
+                    const groupedByStudent = groupedByStudentGlobal;
+                    const allThreadStudentIds = allThreadIdsGlobal;
+                    const filteredStudentIds = filteredIdsGlobal;
+                    const activeThreadStudentId = activeThreadStudentIdGlobal;
+                    const activeThread = activeThreadGlobal;
                     const activeStudentProfile = activeThreadStudentId
                       ? studentNameMap.get(activeThreadStudentId)
                       : undefined;
-
-                    const defaultTargetQuery =
-                      [...activeThread].reverse().find((item) => !item.admin_reply.trim()) ||
-                      activeThread[activeThread.length - 1] ||
-                      null;
-                    const resolvedTargetQuery =
-                      (activeReplyQueryId &&
-                        activeThread.find((item) => item.id === activeReplyQueryId)) ||
-                      defaultTargetQuery;
+                    const resolvedTargetQuery = resolvedTargetQueryGlobal;
 
                     if (queriesLoading) {
                       return (
@@ -6654,7 +7790,7 @@ export default function Dashboard(props: DashboardProps) {
                                 const latestItem = chronological[chronological.length - 1];
                                 const sProfile = studentNameMap.get(sid);
                                 const pendingCount = list.filter(
-                                  (item) => !item.admin_reply.trim()
+                                  (item) => !item.admin_reply.trim() && !item.admin_attachment_path
                                 ).length;
                                 const isSelected = sid === activeThreadStudentId;
                                 const studentInitials = (sProfile?.full_name || 'S')
@@ -6711,7 +7847,10 @@ export default function Dashboard(props: DashboardProps) {
                                           </div>
                                         )}
                                         <p className="text-[11.5px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
-                                          {latestItem?.message || 'No messages'}
+                                          {latestItem?.message ||
+                                            (latestItem?.student_attachment_name
+                                              ? `Attachment: ${latestItem.student_attachment_name}`
+                                              : 'No messages')}
                                         </p>
                                       </div>
                                     </div>
@@ -6766,10 +7905,30 @@ export default function Dashboard(props: DashboardProps) {
                           </div>
 
                           {/* Chronological 2-Side Chat Bubbles */}
-                          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
+                          <div
+                            ref={adminChatScrollRef}
+                            className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5"
+                          >
                             {activeThread.map((q) => {
-                              const hasReply = Boolean(q.admin_reply.trim());
+                              const hasReply = Boolean(
+                                q.admin_reply.trim() || q.admin_attachment_path
+                              );
                               const isTarget = resolvedTargetQuery?.id === q.id;
+                              const studentAttKey = q.student_attachment_path
+                                ? `${q.student_attachment_bucket || ''}::${q.student_attachment_path}`
+                                : '';
+                              const studentImgUrl = studentAttKey
+                                ? doubtAttachmentUrls[studentAttKey]
+                                : '';
+                              const adminAttKey = q.admin_attachment_path
+                                ? `${q.admin_attachment_bucket || ''}::${q.admin_attachment_path}`
+                                : '';
+                              const adminImgUrl = adminAttKey
+                                ? doubtAttachmentUrls[adminAttKey]
+                                : '';
+                              const isEditingAdminAtt =
+                                editingDoubtAttachment?.queryId === q.id &&
+                                editingDoubtAttachment.target === 'admin';
                               return (
                                 <div key={q.id} className="space-y-2.5">
                                   {/* Student Message (Left Side) */}
@@ -6787,10 +7946,86 @@ export default function Dashboard(props: DashboardProps) {
                                           )}
                                         </div>
                                       </div>
-                                      <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
-                                        {q.message}
-                                      </p>
-                                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                                      {q.message && (
+                                        <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
+                                          {q.message}
+                                        </p>
+                                      )}
+                                      {q.student_attachment_path && (
+                                        <div className="pt-1">
+                                          {q.student_attachment_type === 'image' ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleOpenDoubtAttachment(
+                                                  q.student_attachment_path!,
+                                                  q.student_attachment_name || 'Student Image',
+                                                  'image',
+                                                  q.student_attachment_bucket
+                                                )
+                                              }
+                                              onContextMenu={(e) => e.preventDefault()}
+                                              className="block rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#2E3B7D] cursor-pointer"
+                                            >
+                                              {studentImgUrl ? (
+                                                <img
+                                                  src={studentImgUrl}
+                                                  alt={q.student_attachment_name || 'Student attachment'}
+                                                  draggable={false}
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="max-h-48 max-w-[240px] object-cover select-none"
+                                                />
+                                              ) : (
+                                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                                  <Eye className="w-3.5 h-3.5" />
+                                                  <span>
+                                                    View Image: {q.student_attachment_name || 'Image'}
+                                                  </span>
+                                                </span>
+                                              )}
+                                            </button>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleOpenDoubtAttachment(
+                                                  q.student_attachment_path!,
+                                                  q.student_attachment_name || 'Student Document.pdf',
+                                                  'pdf',
+                                                  q.student_attachment_bucket
+                                                )
+                                              }
+                                              onContextMenu={(e) => e.preventDefault()}
+                                              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                            >
+                                              <FileText className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                                              <span className="truncate max-w-[200px]">
+                                                {q.student_attachment_name || 'Attachment.pdf'}
+                                              </span>
+                                              <Eye className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                      <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5">
+                                        {!hasReply && !isEditingAdminAtt && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditingDoubtAttachment({
+                                                queryId: q.id,
+                                                target: 'admin',
+                                                file: null,
+                                                removeAttachment: false,
+                                                updatedText: q.admin_reply || '',
+                                              })
+                                            }
+                                            className="inline-flex items-center gap-1 text-[10.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
+                                          >
+                                            <Plus className="w-3 h-3" />
+                                            <span>Add Attachment</span>
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -6801,6 +8036,10 @@ export default function Dashboard(props: DashboardProps) {
                                                 [q.id]: q.admin_reply,
                                               }));
                                             }
+                                            window.setTimeout(
+                                              () => adminReplyInputRef.current?.focus(),
+                                              20
+                                            );
                                           }}
                                           className={`text-[10.5px] font-bold cursor-pointer transition-colors ${
                                             isTarget
@@ -6814,11 +8053,11 @@ export default function Dashboard(props: DashboardProps) {
                                     </div>
                                   </div>
 
-                                  {/* Nayan's Reply (Right Side) */}
-                                  {hasReply && (
+                                  {/* Nayan's Reply (Right Side) + Admin Attachment Add/Edit/Delete/Save */}
+                                  {(hasReply || isEditingAdminAtt) && (
                                     <div className="flex justify-end">
                                       <div
-                                        className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1"
+                                        className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1.5"
                                         style={{
                                           background:
                                             'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
@@ -6828,10 +8067,218 @@ export default function Dashboard(props: DashboardProps) {
                                           <span className="text-[11px] font-bold text-white/95">
                                             Nayan (You)
                                           </span>
+                                          {!isEditingAdminAtt && (
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditingDoubtAttachment({
+                                                    queryId: q.id,
+                                                    target: 'admin',
+                                                    file: null,
+                                                    removeAttachment: false,
+                                                    updatedText: q.admin_reply || '',
+                                                  })
+                                                }
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white cursor-pointer"
+                                              >
+                                                {q.admin_attachment_path ? (
+                                                  <>
+                                                    <Pencil className="w-2.5 h-2.5" />
+                                                    <span>Edit Attachment</span>
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <Plus className="w-2.5 h-2.5" />
+                                                    <span>Add Attachment</span>
+                                                  </>
+                                                )}
+                                              </button>
+                                              {q.admin_attachment_path && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingDoubtAttachment({
+                                                      queryId: q.id,
+                                                      target: 'admin',
+                                                      file: null,
+                                                      removeAttachment: true,
+                                                      updatedText: q.admin_reply || '',
+                                                    })
+                                                  }
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/80 hover:bg-red-600 text-[10px] font-bold text-white cursor-pointer"
+                                                >
+                                                  <Trash2 className="w-2.5 h-2.5" />
+                                                  <span>Delete</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
                                         </div>
-                                        <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
-                                          {q.admin_reply}
-                                        </p>
+
+                                        {isEditingAdminAtt && editingDoubtAttachment ? (
+                                          <div className="rounded-xl bg-black/25 p-2.5 space-y-2">
+                                            <input
+                                              type="text"
+                                              value={editingDoubtAttachment.updatedText}
+                                              onChange={(e) =>
+                                                setEditingDoubtAttachment((prev) =>
+                                                  prev ? { ...prev, updatedText: e.target.value } : prev
+                                                )
+                                              }
+                                              placeholder="Reply text (optional if attachment present)"
+                                              className="w-full h-8 px-2.5 rounded-lg bg-white/95 text-[#0F172A] text-[12px]"
+                                            />
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold text-white cursor-pointer">
+                                                <Paperclip className="w-3 h-3" />
+                                                <span>
+                                                  {editingDoubtAttachment.file
+                                                    ? editingDoubtAttachment.file.name
+                                                    : q.admin_attachment_path
+                                                    ? 'Replace File (JPG/PNG/PDF)'
+                                                    : 'Choose JPG / PNG / PDF'}
+                                                </span>
+                                                <input
+                                                  type="file"
+                                                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                                                  className="sr-only"
+                                                  onChange={async (e) => {
+                                                    const f = e.target.files?.[0] || null;
+                                                    e.target.value = '';
+                                                    if (!f) return;
+                                                    const check = await validateDoubtAttachmentFile(f);
+                                                    if (!check.valid) {
+                                                      setQueryFeedback({
+                                                        type: 'error',
+                                                        text:
+                                                          check.error ||
+                                                          'Only JPG, PNG images and PDF files are allowed.',
+                                                      });
+                                                      return;
+                                                    }
+                                                    setEditingDoubtAttachment((prev) =>
+                                                      prev
+                                                        ? {
+                                                            ...prev,
+                                                            file: f,
+                                                            removeAttachment: false,
+                                                          }
+                                                        : prev
+                                                    );
+                                                  }}
+                                                />
+                                              </label>
+                                              {q.admin_attachment_path && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingDoubtAttachment((prev) =>
+                                                      prev
+                                                        ? {
+                                                            ...prev,
+                                                            file: null,
+                                                            removeAttachment: !prev.removeAttachment,
+                                                          }
+                                                        : prev
+                                                    )
+                                                  }
+                                                  className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ${
+                                                    editingDoubtAttachment.removeAttachment
+                                                      ? 'bg-red-500 text-white'
+                                                      : 'bg-white/15 text-white hover:bg-white/25'
+                                                  }`}
+                                                >
+                                                  {editingDoubtAttachment.removeAttachment
+                                                    ? 'Marked for Delete'
+                                                    : 'Delete Existing'}
+                                                </button>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center justify-end gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingDoubtAttachment(null)}
+                                                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={savingDoubtAttachment}
+                                                onClick={() => void handleSaveDoubtAttachmentEdit(q)}
+                                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                              >
+                                                <Check className="w-3 h-3" />
+                                                <span>{savingDoubtAttachment ? 'Saving...' : 'Save'}</span>
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <>
+                                            {q.admin_reply && (
+                                              <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
+                                                {q.admin_reply}
+                                              </p>
+                                            )}
+                                            {q.admin_attachment_path && (
+                                              <div className="pt-1">
+                                                {q.admin_attachment_type === 'image' ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      void handleOpenDoubtAttachment(
+                                                        q.admin_attachment_path!,
+                                                        q.admin_attachment_name || 'Reply Image',
+                                                        'image',
+                                                        q.admin_attachment_bucket
+                                                      )
+                                                    }
+                                                    onContextMenu={(e) => e.preventDefault()}
+                                                    className="block rounded-xl overflow-hidden border border-white/30 cursor-pointer"
+                                                  >
+                                                    {adminImgUrl ? (
+                                                      <img
+                                                        src={adminImgUrl}
+                                                        alt={q.admin_attachment_name || 'Reply attachment'}
+                                                        draggable={false}
+                                                        onContextMenu={(e) => e.preventDefault()}
+                                                        className="max-h-48 max-w-[240px] object-cover select-none"
+                                                      />
+                                                    ) : (
+                                                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-white">
+                                                        <Eye className="w-3.5 h-3.5" />
+                                                        <span>
+                                                          View Image: {q.admin_attachment_name || 'Image'}
+                                                        </span>
+                                                      </span>
+                                                    )}
+                                                  </button>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      void handleOpenDoubtAttachment(
+                                                        q.admin_attachment_path!,
+                                                        q.admin_attachment_name || 'Reply Document.pdf',
+                                                        'pdf',
+                                                        q.admin_attachment_bucket
+                                                      )
+                                                    }
+                                                    onContextMenu={(e) => e.preventDefault()}
+                                                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-[11.5px] font-semibold text-white hover:bg-white/25 cursor-pointer"
+                                                  >
+                                                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                                                    <span className="truncate max-w-[200px]">
+                                                      {q.admin_attachment_name || 'Attachment.pdf'}
+                                                    </span>
+                                                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                                                  </button>
+                                                )}
+                                              </div>
+                                            )}
+                                          </>
+                                        )}
                                       </div>
                                     </div>
                                   )}
@@ -6855,7 +8302,7 @@ export default function Dashboard(props: DashboardProps) {
                                     ? 'Updating reply to: '
                                     : 'Replying to: '}
                                   <strong className="text-[#0F172A] dark:text-white">
-                                    "{resolvedTargetQuery.message}"
+                                    "{resolvedTargetQuery.message || resolvedTargetQuery.student_attachment_name || 'Attachment'}"
                                   </strong>
                                 </span>
                                 {activeReplyQueryId && (
@@ -6869,7 +8316,16 @@ export default function Dashboard(props: DashboardProps) {
                                 )}
                               </div>
                               <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => headerAttachInputRef.current?.click()}
+                                  title="Attach JPG, PNG, or PDF"
+                                  className="h-10 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#7C3AED] cursor-pointer shrink-0 flex items-center justify-center"
+                                >
+                                  <Paperclip className="w-4 h-4" />
+                                </button>
                                 <input
+                                  ref={adminReplyInputRef}
                                   type="text"
                                   value={adminReplyInputs[resolvedTargetQuery.id] ?? ''}
                                   onChange={(e) =>
@@ -6931,7 +8387,10 @@ export default function Dashboard(props: DashboardProps) {
                         </div>
 
                         {/* Student WhatsApp-Style Chat Thread */}
-                        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
+                        <div
+                          ref={studentChatScrollRef}
+                          className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5"
+                        >
                           {queriesLoading ? (
                             <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
                               Loading your messages...
@@ -6943,13 +8402,27 @@ export default function Dashboard(props: DashboardProps) {
                           ) : (
                             studentChronological.map((q) => {
                               const status = getStudentQueryStatus(q);
-                              const hasReply = Boolean(q.admin_reply.trim());
+                              const hasReply = Boolean(
+                                q.admin_reply.trim() || q.admin_attachment_path
+                              );
+                              const studentAttKey = q.student_attachment_path
+                                ? `${q.student_attachment_bucket || ''}::${q.student_attachment_path}`
+                                : '';
+                              const studentImgUrl = studentAttKey
+                                ? doubtAttachmentUrls[studentAttKey]
+                                : '';
+                              const adminAttKey = q.admin_attachment_path
+                                ? `${q.admin_attachment_bucket || ''}::${q.admin_attachment_path}`
+                                : '';
+                              const adminImgUrl = adminAttKey
+                                ? doubtAttachmentUrls[adminAttKey]
+                                : '';
                               return (
                                 <div key={q.id} className="space-y-2.5">
                                   {/* Student's Own Message (Right Side) */}
                                   <div className="flex justify-end">
                                     <div
-                                      className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1"
+                                      className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1.5"
                                       style={{
                                         background:
                                           'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
@@ -6960,9 +8433,67 @@ export default function Dashboard(props: DashboardProps) {
                                           {q.subject}
                                         </span>
                                       )}
-                                      <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
-                                        {q.message}
-                                      </p>
+                                      {q.message && (
+                                        <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
+                                          {q.message}
+                                        </p>
+                                      )}
+                                      {q.student_attachment_path && (
+                                        <div className="pt-0.5">
+                                          {q.student_attachment_type === 'image' ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleOpenDoubtAttachment(
+                                                  q.student_attachment_path!,
+                                                  q.student_attachment_name || 'Your Image',
+                                                  'image',
+                                                  q.student_attachment_bucket
+                                                )
+                                              }
+                                              onContextMenu={(e) => e.preventDefault()}
+                                              className="block rounded-xl overflow-hidden border border-white/30 cursor-pointer"
+                                            >
+                                              {studentImgUrl ? (
+                                                <img
+                                                  src={studentImgUrl}
+                                                  alt={q.student_attachment_name || 'Your attachment'}
+                                                  draggable={false}
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="max-h-48 max-w-[240px] object-cover select-none"
+                                                />
+                                              ) : (
+                                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-white">
+                                                  <Eye className="w-3.5 h-3.5" />
+                                                  <span>
+                                                    View Image: {q.student_attachment_name || 'Image'}
+                                                  </span>
+                                                </span>
+                                              )}
+                                            </button>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleOpenDoubtAttachment(
+                                                  q.student_attachment_path!,
+                                                  q.student_attachment_name || 'Document.pdf',
+                                                  'pdf',
+                                                  q.student_attachment_bucket
+                                                )
+                                              }
+                                              onContextMenu={(e) => e.preventDefault()}
+                                              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-[11.5px] font-semibold text-white hover:bg-white/25 cursor-pointer"
+                                            >
+                                              <FileText className="w-3.5 h-3.5 shrink-0" />
+                                              <span className="truncate max-w-[200px]">
+                                                {q.student_attachment_name || 'Attachment.pdf'}
+                                              </span>
+                                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
                                       <div className="flex items-center justify-end gap-2 text-[10px] text-white/80">
                                         <span className="font-semibold">{status}</span>
                                       </div>
@@ -6972,7 +8503,7 @@ export default function Dashboard(props: DashboardProps) {
                                   {/* Nayan's Reply (Left Side) */}
                                   {hasReply && (
                                     <div className="flex justify-start">
-                                      <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1">
+                                      <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1.5">
                                         <div className="flex items-center justify-between gap-3">
                                           <span className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
                                             Nayan
@@ -6989,9 +8520,67 @@ export default function Dashboard(props: DashboardProps) {
                                             </button>
                                           )}
                                         </div>
-                                        <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
-                                          {q.admin_reply}
-                                        </p>
+                                        {q.admin_reply && (
+                                          <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
+                                            {q.admin_reply}
+                                          </p>
+                                        )}
+                                        {q.admin_attachment_path && (
+                                          <div className="pt-0.5">
+                                            {q.admin_attachment_type === 'image' ? (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleOpenDoubtAttachment(
+                                                    q.admin_attachment_path!,
+                                                    q.admin_attachment_name || 'Nayan Image',
+                                                    'image',
+                                                    q.admin_attachment_bucket
+                                                  )
+                                                }
+                                                onContextMenu={(e) => e.preventDefault()}
+                                                className="block rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#2E3B7D] cursor-pointer"
+                                              >
+                                                {adminImgUrl ? (
+                                                  <img
+                                                    src={adminImgUrl}
+                                                    alt={q.admin_attachment_name || 'Reply attachment'}
+                                                    draggable={false}
+                                                    onContextMenu={(e) => e.preventDefault()}
+                                                    className="max-h-48 max-w-[240px] object-cover select-none"
+                                                  />
+                                                ) : (
+                                                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                                    <Eye className="w-3.5 h-3.5" />
+                                                    <span>
+                                                      View Image: {q.admin_attachment_name || 'Image'}
+                                                    </span>
+                                                  </span>
+                                                )}
+                                              </button>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleOpenDoubtAttachment(
+                                                    q.admin_attachment_path!,
+                                                    q.admin_attachment_name || 'Reply Document.pdf',
+                                                    'pdf',
+                                                    q.admin_attachment_bucket
+                                                  )
+                                                }
+                                                onContextMenu={(e) => e.preventDefault()}
+                                                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                              >
+                                                <FileText className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                                                <span className="truncate max-w-[200px]">
+                                                  {q.admin_attachment_name || 'Attachment.pdf'}
+                                                </span>
+                                                <Eye className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   )}
@@ -7015,7 +8604,16 @@ export default function Dashboard(props: DashboardProps) {
                               className="sm:col-span-3 h-10 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white shadow-inner"
                             />
                             <div className="sm:col-span-9 flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => headerAttachInputRef.current?.click()}
+                                title="Attach JPG, PNG, or PDF"
+                                className="h-10 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#7C3AED] cursor-pointer shrink-0 flex items-center justify-center"
+                              >
+                                <Paperclip className="w-4 h-4" />
+                              </button>
                               <input
+                                ref={studentQueryInputRef}
                                 type="text"
                                 value={queryInput}
                                 onChange={(e) => setQueryInput(e.target.value)}
@@ -7042,6 +8640,8 @@ export default function Dashboard(props: DashboardProps) {
                   })()
                 )}
               </section>
+                );
+              })()
             ) : activeTab === 'holidays' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
                 <div className="flex items-center gap-2.5">
@@ -7395,7 +8995,7 @@ export default function Dashboard(props: DashboardProps) {
                     {studentLicenseLoading ? (
                       <div className="w-7 h-7 rounded-full border-3 border-blue-400 border-t-transparent animate-spin" />
                     ) : (
-                      <LicenseTab student={studentLicense} />
+                      <LicenseTab student={effectiveStudentLicense} />
                     )}
                   </div>
                 </section>
@@ -7657,6 +9257,49 @@ export default function Dashboard(props: DashboardProps) {
                         )}
                       </div>
                     </form>
+
+                    {/* Account License Status Card (My Profile) */}
+                    <div
+                      aria-label="Account License Status"
+                      onCopy={(e) => e.preventDefault()}
+                      onCut={(e) => e.preventDefault()}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0 select-none"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ShieldCheck className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                        <span className="text-[12.5px] font-bold text-[#0F172A] dark:text-white">
+                          License Status:
+                        </span>
+                        {effectiveStudentLicense.status === 'ACTIVATED' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11.5px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                            <Check className="w-3 h-3 stroke-[2.75]" />
+                            <span>Activated</span>
+                          </span>
+                        ) : effectiveStudentLicense.status === 'DEACTIVATED' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11.5px] font-extrabold text-red-700 dark:text-red-300">
+                            Deactivated
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11.5px] font-extrabold text-amber-800 dark:text-amber-300">
+                            Awaiting
+                          </span>
+                        )}
+                      </div>
+
+                      {effectiveStudentLicense.status === 'ACTIVATED' && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
+                          {effectiveStudentLicense.licenseKey && (
+                            <span className="font-mono font-bold tracking-wider text-[#0F172A] dark:text-white tabular-nums">
+                              {effectiveStudentLicense.licenseKey}
+                            </span>
+                          )}
+                          <span className="font-semibold text-[#64748B] dark:text-slate-300 tabular-nums">
+                            Valid till {effectiveStudentLicense.validTill || DEFAULT_LICENSE_VALID_TILL}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -7961,6 +9604,44 @@ export default function Dashboard(props: DashboardProps) {
             onClose={() => setViewingHubFile(null)}
           />
         </Suspense>
+      )}
+
+      {/* Doubt Desk Protected Image Viewer Modal */}
+      {viewingDoubtImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={viewingDoubtImage.title}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed inset-0 z-50 flex flex-col bg-black/85 backdrop-blur-sm p-3 sm:p-5 select-none"
+        >
+          <div className="flex items-center justify-between gap-3 text-white pb-3 shrink-0">
+            <span className="text-[14px] font-bold truncate">
+              {viewingDoubtImage.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewingDoubtImage(null)}
+              aria-label="Close image preview"
+              className="p-2 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div
+            onClick={() => setViewingDoubtImage(null)}
+            className="flex-1 min-h-0 flex items-center justify-center overflow-auto"
+          >
+            <img
+              src={viewingDoubtImage.url}
+              alt={viewingDoubtImage.title}
+              draggable={false}
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              className="max-w-full max-h-full rounded-xl object-contain shadow-2xl select-none"
+            />
+          </div>
+        </div>
       )}
 
       {/* Admin Edit EVS Project PDF Title / File Modal */}
@@ -8780,6 +10461,17 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 right-4 z-[9995] flex items-center gap-2 rounded-xl bg-emerald-600 text-white px-4 py-2.5 text-[12.5px] font-bold shadow-[0_12px_28px_rgba(16,185,129,0.35)] border border-emerald-400/50"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toastMessage}</span>
         </div>
       )}
     </div>

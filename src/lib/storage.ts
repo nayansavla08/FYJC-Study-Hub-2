@@ -32,7 +32,7 @@ export function buildStudentProfilePayload(
     rollNo: (profile.roll_no || '').trim() || '--',
     division: (profile.division || profile.class_name || '').trim() || '--',
     studentId:
-      profile.id !== undefined && !profile.is_demo
+      profile.id !== undefined
         ? String(profile.id)
         : undefined,
     email: profile.email || undefined,

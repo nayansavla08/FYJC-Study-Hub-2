@@ -10,7 +10,6 @@ import {
   Shield,
   ShieldCheck,
   Star,
-  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -18,8 +17,6 @@ import {
   loginAccount,
   loginAdminOnly,
   requestPasswordReset,
-  createDemoStudentProfile,
-  saveSession,
   type AuthActionResult,
 } from '../lib/supabase';
 
@@ -31,6 +28,8 @@ interface AuthPanelProps {
   onLoginSuccess?: (
     result: Extract<AuthActionResult, { ok: true }>
   ) => void;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
 }
 
 type AdminModalStep = 'closed' | 'portal' | 'login';
@@ -39,6 +38,8 @@ export default function AuthPanel({
   mode,
   onToggleMode,
   onLoginSuccess,
+  externalError,
+  onClearExternalError,
 }: AuthPanelProps) {
 
   // Registration state (Strict Order: Email ID -> Password -> Confirm Password -> Terms -> Register Now -> Email Verification Notice)
@@ -86,6 +87,7 @@ export default function AuthPanel({
     setLoginSuccessMsg('');
     setVerifyNotice('');
     setPendingVerifyEmail(null);
+    onClearExternalError?.();
     onToggleMode(target);
   };
 
@@ -157,6 +159,7 @@ export default function AuthPanel({
     e.preventDefault();
     setLoginError('');
     setLoginSuccessMsg('');
+    onClearExternalError?.();
 
     const normalizedEmail = loginEmail.trim().toLowerCase();
     if (!normalizedEmail || !loginPassword) {
@@ -179,26 +182,6 @@ export default function AuthPanel({
       setLoginError('Invalid Login Details');
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleDemoLogin = () => {
-    setLoginError('');
-    setLoginSuccessMsg('');
-    const demoStudent = createDemoStudentProfile();
-    saveSession({
-      role: 'student',
-      email: demoStudent.email,
-      id: demoStudent.id,
-      is_demo: true,
-    });
-    if (onLoginSuccess) {
-      onLoginSuccess({
-        ok: true,
-        role: 'student',
-        message: 'Demo login successful.',
-        student: demoStudent,
-      });
     }
   };
 
@@ -590,7 +573,7 @@ export default function AuthPanel({
                     </div>
                   </form>
                 ) : (
-                  /* LOGIN FORM (All links active: Login, Forgot Password, Login as Demo Student, Admin Login, Register Now) */
+                  /* LOGIN FORM (All links active: Login, Forgot Password, Admin Login, Register Now) */
                   <form onSubmit={handleLoginSubmit} noValidate className="space-y-2 lg:space-y-2.5">
                     {loginSuccessMsg && (
                       <div
@@ -601,13 +584,13 @@ export default function AuthPanel({
                         <span>{loginSuccessMsg}</span>
                       </div>
                     )}
-                    {loginError && (
+                    {(loginError || externalError) && (
                       <div
                         role="status"
                         className="flex items-center gap-2 text-[11px] text-rose-200 bg-rose-500/15 border border-rose-400/30 rounded-lg px-3 py-2"
                       >
                         <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                        <span>{loginError}</span>
+                        <span>{loginError || externalError}</span>
                       </div>
                     )}
 
@@ -680,17 +663,6 @@ export default function AuthPanel({
                     >
                       <span>{isSubmitting ? 'Logging in...' : 'Login'}</span>
                       <ArrowRight className="w-4 h-4" />
-                    </button>
-
-                    {/* Login as Demo Student */}
-                    <button
-                      type="button"
-                      onClick={handleDemoLogin}
-                      disabled={isSubmitting}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/20 px-4 py-2 text-xs sm:text-sm font-medium text-white transition-colors cursor-pointer disabled:opacity-65 whitespace-nowrap"
-                    >
-                      <UserCheck className="w-4 h-4 text-cyan-300" />
-                      <span>Login as Demo Student</span>
                     </button>
 
                     {/* Admin Login & Register Now Links */}

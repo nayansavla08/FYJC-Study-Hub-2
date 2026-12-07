@@ -57,31 +57,68 @@ export default function BrowserProtection({
       }, WARNING_VISIBLE_MS);
     };
 
+    document.body.classList.add('student-copy-shield');
+
+    const isEditableActiveOrTarget = (target: EventTarget | null) =>
+      isEditableElement(target) || isEditableElement(document.activeElement);
+
     const handleContextMenu = (e: MouseEvent) => {
-      if (isEditableElement(e.target)) {
+      if (isEditableActiveOrTarget(e.target)) {
         return;
       }
       e.preventDefault();
       showThrottledWarning('Right-click inspection is disabled on this portal.');
     };
 
+    const handleCopyOrCut = (e: ClipboardEvent) => {
+      if (isEditableActiveOrTarget(e.target)) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      showThrottledWarning('Copying portal content is disabled.');
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (isEditableActiveOrTarget(e.target)) {
+        return;
+      }
+      e.preventDefault();
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const rawKey = typeof e.key === 'string' ? e.key : '';
       const key = rawKey.toLowerCase();
       const isF12 = rawKey === 'F12' || e.code === 'F12';
+      const hasModifier = e.ctrlKey || e.metaKey;
 
-      // DevTools & View Source: F12, Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U (+ macOS Cmd+Option+I/J, Cmd+U)
+      // DevTools & View Source: F12, Ctrl+Shift+I/J/C, Ctrl+U (+ macOS Cmd+Option+I/J/C, Cmd+U)
       const isInspectShortcut =
         isF12 ||
-        (e.ctrlKey && e.shiftKey && !e.altKey && (key === 'i' || key === 'j')) ||
-        (e.metaKey && e.altKey && (key === 'i' || key === 'j')) ||
+        (e.ctrlKey && e.shiftKey && !e.altKey && (key === 'i' || key === 'j' || key === 'c')) ||
+        (e.metaKey && e.altKey && (key === 'i' || key === 'j' || key === 'c')) ||
         (e.ctrlKey && !e.shiftKey && !e.altKey && key === 'u') ||
         (e.metaKey && !e.shiftKey && key === 'u');
 
-      // Save / Save As: Ctrl+S, Ctrl+Shift+S (+ macOS Cmd+S, Cmd+Shift+S)
-      const isSaveShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && key === 's';
+      // Save / Save As & Print: Ctrl+S, Ctrl+P (+ macOS Cmd+S, Cmd+P)
+      const isSaveShortcut = hasModifier && !e.altKey && key === 's';
+      const isPrintShortcut =
+        (hasModifier && !e.altKey && key === 'p') || rawKey === 'PrintScreen';
 
-      if (!isInspectShortcut && !isSaveShortcut) {
+      // Copy / Cut / Select All outside editable fields
+      const isCopyOrSelectShortcut =
+        hasModifier &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (key === 'c' || key === 'x' || key === 'a') &&
+        !isEditableActiveOrTarget(e.target);
+
+      if (
+        !isInspectShortcut &&
+        !isSaveShortcut &&
+        !isPrintShortcut &&
+        !isCopyOrSelectShortcut
+      ) {
         return;
       }
 
@@ -90,6 +127,10 @@ export default function BrowserProtection({
 
       if (isSaveShortcut) {
         showThrottledWarning('Saving portal pages is disabled.');
+      } else if (isPrintShortcut) {
+        showThrottledWarning('Printing portal pages is disabled.');
+      } else if (isCopyOrSelectShortcut) {
+        showThrottledWarning('Copying portal content is disabled.');
       } else {
         showThrottledWarning(
           'Developer inspection shortcuts are disabled on this portal.'
@@ -98,10 +139,17 @@ export default function BrowserProtection({
     };
 
     document.addEventListener('contextmenu', handleContextMenu, true);
+    document.addEventListener('copy', handleCopyOrCut, true);
+    document.addEventListener('cut', handleCopyOrCut, true);
+    document.addEventListener('dragstart', handleDragStart, true);
     window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
+      document.body.classList.remove('student-copy-shield');
       document.removeEventListener('contextmenu', handleContextMenu, true);
+      document.removeEventListener('copy', handleCopyOrCut, true);
+      document.removeEventListener('cut', handleCopyOrCut, true);
+      document.removeEventListener('dragstart', handleDragStart, true);
       window.removeEventListener('keydown', handleKeyDown, true);
       if (hideTimerRef.current !== null) {
         window.clearTimeout(hideTimerRef.current);
