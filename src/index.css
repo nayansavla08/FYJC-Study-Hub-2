@@ -90,6 +90,14 @@ body.student-copy-shield [role="textbox"] {
   -webkit-touch-callout: default;
 }
 
+.student-pdf-protected,
+.student-pdf-protected * {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+}
+
 input.no-spinner::-webkit-outer-spin-button,
 input.no-spinner::-webkit-inner-spin-button {
   -webkit-appearance: none;

@@ -6074,14 +6074,14 @@ export default function Dashboard(props: DashboardProps) {
                           <div className="h-3 w-full rounded bg-slate-200 dark:bg-[#232D61]" />
                           <div className="h-3 w-4/5 rounded bg-slate-200 dark:bg-[#232D61]" />
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div className="flex flex-col gap-2">
                           {[0, 1, 2].map((idx) => (
                             <div
                               key={idx}
-                              className="rounded-2xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-3"
+                              className="w-full h-11 rounded-xl bg-[#161F4D]/80 border border-[#253066] px-3.5 flex items-center justify-between gap-3"
                             >
-                              <div className="h-[200px] rounded-xl bg-white dark:bg-[#10173D]" />
-                              <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                              <div className="h-3.5 w-2/3 rounded bg-white/20" />
+                              <div className="h-7 w-[82px] rounded-lg bg-white/30 shrink-0" />
                             </div>
                           ))}
                         </div>
@@ -6151,7 +6151,7 @@ export default function Dashboard(props: DashboardProps) {
                         {/* PDF Cards BELOW (in exact Admin-saved order) */}
                         {orderedEvsFileItems.length > 0 && (
                           <>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                            <div className="flex flex-col gap-2">
                               {orderedEvsFileItems
                                 .slice(0, evsFilesVisibleCount)
                                 .map((item) => (
@@ -6813,7 +6813,13 @@ export default function Dashboard(props: DashboardProps) {
                   return (
                     <div className="space-y-4">
                       {pdfTimetables.length > 0 && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div
+                          className={
+                            isAdmin
+                              ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                              : 'flex flex-col gap-2'
+                          }
+                        >
                           {pdfTimetables.map((item) => (
                             <MemoExamTimetablePdfCard
                               key={item.id}

@@ -11,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   GlobalWorkerOptions,
@@ -41,6 +42,7 @@ interface PdfCanvasPageProps {
   defaultAspectRatio: number;
   scrollRoot: HTMLDivElement | null;
   isAdmin: boolean;
+  onProtectedAttempt?: () => void;
   onRegisterNode?: (pageNumber: number, node: HTMLDivElement | null) => void;
 }
 
@@ -51,6 +53,7 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
   defaultAspectRatio,
   scrollRoot,
   isAdmin,
+  onProtectedAttempt,
   onRegisterNode,
 }: PdfCanvasPageProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -174,9 +177,17 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
       ref={setRefs}
       data-page-number={pageNumber}
       onContextMenu={(e) => {
+        if (!isAdmin) {
+          e.preventDefault();
+          onProtectedAttempt?.();
+        }
+      }}
+      onDragStart={(e) => {
         if (!isAdmin) e.preventDefault();
       }}
-      className="relative mx-auto bg-white shadow-md rounded-sm overflow-hidden border border-slate-200/80"
+      className={`relative mx-auto bg-white shadow-md rounded-sm overflow-hidden border border-slate-200/80 ${
+        !isAdmin ? 'student-pdf-protected' : ''
+      }`}
       style={{
         width: `${safeWidthPx}px`,
         minHeight: rendered ? undefined : `${placeholderHeightPx}px`,
@@ -195,9 +206,20 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
         ref={canvasRef}
         draggable={false}
         className={`block select-none ${rendered ? 'opacity-100' : 'opacity-0 h-0'} ${
-          !isAdmin ? 'pointer-events-none' : ''
+          !isAdmin ? 'pointer-events-none student-pdf-protected' : ''
         }`}
       />
+      {!isAdmin && (
+        <div
+          aria-hidden="true"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onProtectedAttempt?.();
+          }}
+          onDragStart={(e) => e.preventDefault()}
+          className="absolute inset-0 z-[1] student-pdf-protected"
+        />
+      )}
     </div>
   );
 });
@@ -232,6 +254,28 @@ export default function PdfViewerModal({
   const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(1.414);
   const [isPrintingBlank, setIsPrintingBlank] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [protectedNotice, setProtectedNotice] = useState(false);
+  const protectedTimerRef = useRef<number | null>(null);
+
+  const triggerProtectedNotice = useCallback(() => {
+    if (isAdmin) return;
+    setProtectedNotice(true);
+    if (protectedTimerRef.current !== null) {
+      window.clearTimeout(protectedTimerRef.current);
+    }
+    protectedTimerRef.current = window.setTimeout(() => {
+      setProtectedNotice(false);
+      protectedTimerRef.current = null;
+    }, 2400);
+  }, [isAdmin]);
+
+  useEffect(() => {
+    return () => {
+      if (protectedTimerRef.current !== null) {
+        window.clearTimeout(protectedTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setActiveUrl(url);
@@ -307,7 +351,7 @@ export default function PdfViewerModal({
     return () => window.removeEventListener('resize', updateWidth);
   }, [isFullscreen]);
 
-  // Student-only strict Print, Save & Right-Click Protection (Blank Page on Print)
+  // Student-only strict Print, Save, Copy, Drag & Right-Click Protection
   useEffect(() => {
     if (isAdmin) return;
 
@@ -316,14 +360,42 @@ export default function PdfViewerModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       const hasModifier = e.ctrlKey || e.metaKey;
+      const isDevToolsShortcut =
+        e.key === 'F12' ||
+        (hasModifier && e.shiftKey && (key === 'i' || key === 'j' || key === 'c'));
+      const isBlockedShortcut =
+        (hasModifier &&
+          (key === 'p' ||
+            key === 's' ||
+            key === 'u' ||
+            key === 'c' ||
+            key === 'x' ||
+            key === 'a')) ||
+        e.key === 'PrintScreen' ||
+        isDevToolsShortcut;
 
-      if (
-        (hasModifier && (key === 'p' || key === 's' || key === 'u')) ||
-        e.key === 'PrintScreen'
-      ) {
+      if (isBlockedShortcut) {
         e.preventDefault();
         e.stopPropagation();
+        triggerProtectedNotice();
       }
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerProtectedNotice();
+    };
+
+    const handleClipboardBlock = (e: ClipboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerProtectedNotice();
+    };
+
+    const handleSelectOrDragBlock = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
     };
 
     const handleBeforePrint = () => {
@@ -335,16 +407,26 @@ export default function PdfViewerModal({
     };
 
     window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('contextmenu', handleContextMenu, { capture: true });
+    window.addEventListener('copy', handleClipboardBlock, { capture: true });
+    window.addEventListener('cut', handleClipboardBlock, { capture: true });
+    window.addEventListener('selectstart', handleSelectOrDragBlock, { capture: true });
+    window.addEventListener('dragstart', handleSelectOrDragBlock, { capture: true });
     window.addEventListener('beforeprint', handleBeforePrint);
     window.addEventListener('afterprint', handleAfterPrint);
 
     return () => {
       document.body.classList.remove('student-pdf-secure-print');
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('contextmenu', handleContextMenu, { capture: true });
+      window.removeEventListener('copy', handleClipboardBlock, { capture: true });
+      window.removeEventListener('cut', handleClipboardBlock, { capture: true });
+      window.removeEventListener('selectstart', handleSelectOrDragBlock, { capture: true });
+      window.removeEventListener('dragstart', handleSelectOrDragBlock, { capture: true });
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
     };
-  }, [isAdmin]);
+  }, [isAdmin, triggerProtectedNotice]);
 
   // Load PDF document in-app via pdfjs-dist with ArrayBuffer & no-worker WebView fallbacks
   useEffect(() => {
@@ -568,12 +650,28 @@ export default function PdfViewerModal({
       aria-modal="true"
       aria-label={safeTitle}
       onContextMenu={(e) => {
+        if (!isAdmin) {
+          e.preventDefault();
+          triggerProtectedNotice();
+        }
+      }}
+      onDragStart={(e) => {
         if (!isAdmin) e.preventDefault();
       }}
       className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 select-none ${
         isFullscreen ? 'p-0' : 'p-1.5 sm:p-4'
-      } ${!isAdmin ? 'student-secure-print-hide' : ''}`}
+      } ${!isAdmin ? 'student-secure-print-hide student-pdf-protected' : ''}`}
     >
+      {protectedNotice && !isAdmin && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[60] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#0F172A]/95 text-white border border-white/20 shadow-xl text-[12.5px] font-bold tracking-wide"
+        >
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>This content is protected</span>
+        </div>
+      )}
       <div
         ref={modalBoxRef}
         className={`bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl flex flex-col overflow-hidden ${
@@ -704,9 +802,14 @@ export default function PdfViewerModal({
           ref={scrollContainerRef}
           onScroll={handleScrollTrackPage}
           onContextMenu={(e) => {
-            if (!isAdmin) e.preventDefault();
+            if (!isAdmin) {
+              e.preventDefault();
+              triggerProtectedNotice();
+            }
           }}
-          className="relative w-full flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-slate-100 dark:bg-[#0B102B]"
+          className={`relative w-full flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-slate-100 dark:bg-[#0B102B] ${
+            !isAdmin ? 'student-pdf-protected' : ''
+          }`}
         >
           {isPrintingBlank && !isAdmin ? (
             <div className="w-full h-full bg-white" />
@@ -742,7 +845,20 @@ export default function PdfViewerModal({
                   </button>
                 </div>
               ) : isImageFile && safeDirectUrl ? (
-                <div className="w-full min-h-full flex items-center justify-center p-4">
+                <div
+                  onContextMenu={(e) => {
+                    if (!isAdmin) {
+                      e.preventDefault();
+                      triggerProtectedNotice();
+                    }
+                  }}
+                  onDragStart={(e) => {
+                    if (!isAdmin) e.preventDefault();
+                  }}
+                  className={`relative w-full min-h-full flex items-center justify-center p-4 ${
+                    !isAdmin ? 'student-pdf-protected' : ''
+                  }`}
+                >
                   <img
                     src={safeDirectUrl}
                     alt={safeTitle}
@@ -755,9 +871,20 @@ export default function PdfViewerModal({
                       );
                     }}
                     className={`max-w-full max-h-[82vh] object-contain rounded-lg shadow-md select-none ${
-                      !isAdmin ? 'pointer-events-none' : ''
+                      !isAdmin ? 'pointer-events-none student-pdf-protected' : ''
                     }`}
                   />
+                  {!isAdmin && (
+                    <div
+                      aria-hidden="true"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        triggerProtectedNotice();
+                      }}
+                      onDragStart={(e) => e.preventDefault()}
+                      className="absolute inset-0 z-[1] student-pdf-protected"
+                    />
+                  )}
                 </div>
               ) : pdfDoc && numPages > 0 ? (
                 <div className="py-4 px-2 sm:px-4 space-y-4">
@@ -770,6 +897,7 @@ export default function PdfViewerModal({
                       defaultAspectRatio={defaultAspectRatio}
                       scrollRoot={scrollContainerRef.current}
                       isAdmin={isAdmin}
+                      onProtectedAttempt={triggerProtectedNotice}
                       onRegisterNode={registerPageNode}
                     />
                   ))}

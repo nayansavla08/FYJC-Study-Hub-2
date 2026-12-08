@@ -1518,17 +1518,31 @@ export default function GoogleClassroomSection({
 
       {/* Content Area */}
       {(tabsLoading || loading) && items.length === 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[0, 1, 2].map((idx) => (
-            <div
-              key={idx}
-              className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-2.5 animate-pulse"
-            >
-              <div className="w-full h-[238px] rounded-lg bg-slate-200 dark:bg-[#253066]" />
-              <div className="h-4 w-3/4 mx-auto rounded bg-slate-200 dark:bg-[#253066]" />
-            </div>
-          ))}
-        </div>
+        isAdmin || activeSubTab === 'videos' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-2.5 animate-pulse"
+              >
+                <div className="w-full h-[238px] rounded-lg bg-slate-200 dark:bg-[#253066]" />
+                <div className="h-4 w-3/4 mx-auto rounded bg-slate-200 dark:bg-[#253066]" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2" aria-label="Loading notes">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="w-full h-11 rounded-xl bg-[#161F4D]/80 border border-[#253066] px-3.5 flex items-center justify-between gap-3 animate-pulse"
+              >
+                <div className="h-3.5 w-2/3 rounded bg-white/20" />
+                <div className="h-7 w-[82px] rounded-lg bg-white/30 shrink-0" />
+              </div>
+            ))}
+          </div>
+        )
       ) : visibleSubTabs.length === 0 ? (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-10 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
           No Google Classroom Notes or Videos published for {subjectName} yet.
@@ -1635,7 +1649,13 @@ export default function GoogleClassroomSection({
 
             {/* 2) Ordered Note PDF Cards BELOW */}
             {orderedNotePdfItems.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div
+                className={
+                  isAdmin
+                    ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                    : 'flex flex-col gap-2'
+                }
+              >
                 {visibleNotePdfs.map((item) => {
                   const fullIdx = orderedNotePdfItems.findIndex((x) => x.id === item.id);
                   return (

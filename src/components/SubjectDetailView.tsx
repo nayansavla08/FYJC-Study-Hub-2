@@ -2525,18 +2525,32 @@ export default function SubjectDetailView({
           {/* Info Text + Links ON TOP, PDFs BELOW */}
           <div>
             {papersLoading && orderedSamplePapers.length === 0 && paperTextNotes.length === 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Loading PDFs">
-                {[0, 1, 2].map((idx) => (
-                  <div
-                    key={idx}
-                    className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-2.5 pt-2 pb-2.5 flex flex-col gap-2 animate-pulse"
-                  >
-                    <div className="h-4 w-3/4 mx-auto rounded bg-slate-200 dark:bg-[#253066]" />
-                    <div className="w-full h-[238px] sm:h-[256px] rounded-lg bg-white/80 dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]" />
-                    <div className="h-8 w-28 mx-auto rounded-lg bg-slate-200 dark:bg-[#253066]" />
-                  </div>
-                ))}
-              </div>
+              canManage ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Loading PDFs">
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-2.5 pt-2 pb-2.5 flex flex-col gap-2 animate-pulse"
+                    >
+                      <div className="h-4 w-3/4 mx-auto rounded bg-slate-200 dark:bg-[#253066]" />
+                      <div className="w-full h-[238px] sm:h-[256px] rounded-lg bg-white/80 dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]" />
+                      <div className="h-8 w-28 mx-auto rounded-lg bg-slate-200 dark:bg-[#253066]" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2" aria-label="Loading PDFs">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="w-full h-11 rounded-xl bg-[#161F4D]/80 border border-[#253066] px-3.5 flex items-center justify-between gap-3 animate-pulse"
+                    >
+                      <div className="h-3.5 w-2/3 rounded bg-white/20" />
+                      <div className="h-7 w-[82px] rounded-lg bg-white/30 shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              )
             ) : orderedSamplePapers.length === 0 && paperTextNotes.length === 0 ? (
               <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
                 No Sample Practice Papers uploaded yet.
@@ -2647,7 +2661,13 @@ export default function SubjectDetailView({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div
+                      className={
+                        canManage
+                          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                          : 'flex flex-col gap-2'
+                      }
+                    >
                       {visiblePapers.map((paper, idx) => (
                         <MemoSubjectPaperCard
                           key={paper.id}
@@ -2979,7 +2999,13 @@ export default function SubjectDetailView({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div
+                      className={
+                        canManage
+                          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                          : 'flex flex-col gap-2'
+                      }
+                    >
                       {visibleEvalFilePortions.map((item, idx) => (
                         <MemoPortionPdfCard
                           key={item.id}

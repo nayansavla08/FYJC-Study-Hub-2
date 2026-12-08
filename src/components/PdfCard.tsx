@@ -275,19 +275,20 @@ function PdfCardBase({
     Boolean(previewCache.get(effectiveKey))
   );
 
-  // Sync state when effectiveKey changes across recycled cards
+  // Sync state when effectiveKey changes across recycled cards (Admin preview only)
   useEffect(() => {
+    if (!isAdmin) return;
     const cached = previewCache.get(effectiveKey) ?? null;
     setPreviewSrc(cached);
     setPreviewFailed(!cached && failedPreviewKeys.has(effectiveKey));
     if (cached) {
       setIsVisible(true);
     }
-  }, [effectiveKey]);
+  }, [isAdmin, effectiveKey]);
 
-  // Trigger preview load only when card enters or nears viewport
+  // Trigger preview load only when card enters or nears viewport (Admin preview only)
   useEffect(() => {
-    if (previewSrc || previewFailed || isVisible) return;
+    if (!isAdmin || previewSrc || previewFailed || isVisible) return;
     const node = cardRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
       setIsVisible(true);
@@ -305,11 +306,11 @@ function PdfCardBase({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [previewSrc, previewFailed, isVisible]);
+  }, [isAdmin, previewSrc, previewFailed, isVisible]);
 
-  // Fetch & render Page 1 thumbnail once per unique PDF and cache it globally
+  // Fetch & render Page 1 thumbnail once per unique PDF and cache it globally (Admin only)
   useEffect(() => {
-    if (!isVisible || previewSrc || previewFailed || !resolveUrlRef.current) return;
+    if (!isAdmin || !isVisible || previewSrc || previewFailed || !resolveUrlRef.current) return;
     let cancelled = false;
 
     void getOrGeneratePreview(effectiveKey, fileName, () =>
@@ -327,7 +328,46 @@ function PdfCardBase({
     return () => {
       cancelled = true;
     };
-  }, [isVisible, previewSrc, previewFailed, effectiveKey, fileName]);
+  }, [isAdmin, isVisible, previewSrc, previewFailed, effectiveKey, fileName]);
+
+  if (!isAdmin) {
+    return (
+      <div
+        onContextMenu={(e) => e.preventDefault()}
+        className="w-full rounded-xl bg-[#161F4D] border border-[#253066] hover:border-[#3B82F6]/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-sm transition-colors select-none"
+      >
+        <div className="flex-1 min-w-0">
+          <h3 className="text-[13.5px] sm:text-[14px] font-semibold text-white leading-snug line-clamp-2 break-words text-left">
+            {cleanLabel}
+          </h3>
+        </div>
+
+        <div className="shrink-0 flex items-center gap-2">
+          {safeExternalUrl && (
+            <a
+              href={safeExternalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-[11.5px] font-semibold text-white hover:bg-white/20 whitespace-nowrap transition-colors"
+            >
+              <ExternalLink className="w-3 h-3 shrink-0" />
+              <span>Open Link</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={onView}
+            aria-label={`View ${cleanLabel}`}
+            className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-white text-[#0A2463] text-[12px] font-extrabold tracking-wide uppercase hover:bg-slate-100 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span>VIEW</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
