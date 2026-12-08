@@ -52,12 +52,15 @@ import {
   Check,
   ShieldBan,
   Archive,
+  Radio,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
 const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
 const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
+const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
+import LiveTickerBar from './LiveTickerBar';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
   import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
@@ -279,8 +282,15 @@ import {
   sanitizeExternalUrl,
   validateExternalUrlInput,
 } from '../lib/urlUtils';
+import {
+  fetchLiveTickerConfig,
+  getPublishedTickerLinesForDisplay,
+  readLocalLiveTickerConfig,
+  subscribeLiveTickerConfig,
+  type LiveTickerConfig,
+} from '../lib/liveTicker';
 
-type NavTab = SidebarMenuTabId | 'evs_project' | 'rules';
+type NavTab = SidebarMenuTabId | 'evs_project' | 'rules' | 'live_announcement';
 
 type DashboardProps =
   | {
@@ -503,6 +513,15 @@ export default function Dashboard(props: DashboardProps) {
     text: string;
   } | null>(null);
   const isDark = globalTheme === 'dark';
+
+  // Admin-controlled News-Style Live Announcement Ticker
+  const [liveTickerConfig, setLiveTickerConfig] = useState<LiveTickerConfig>(() =>
+    readLocalLiveTickerConfig()
+  );
+  const publishedTickerLines = useMemo(
+    () => getPublishedTickerLinesForDisplay(liveTickerConfig),
+    [liveTickerConfig]
+  );
 
   // Admin-managed Left Sidebar Menu Order, Visibility, Labels & Custom Tabs
   const [menuConfig, setMenuConfig] = useState<SidebarMenuConfig>(() =>
@@ -1799,6 +1818,27 @@ export default function Dashboard(props: DashboardProps) {
     };
   }, []);
 
+  // Live subscription for Admin-controlled Student Dashboard News Ticker
+  useEffect(() => {
+    let active = true;
+    void fetchLiveTickerConfig().then((res) => {
+      if (active && res.ok) {
+        setLiveTickerConfig(res.config);
+      }
+    });
+
+    const unsubscribe = subscribeLiveTickerConfig((nextCfg) => {
+      if (active) {
+        setLiveTickerConfig(nextCfg);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hasLiveAccount, student?.id, isAdmin]);
+
   const handleSaveGlobalTheme = async () => {
     if (!isAdmin || themeSaving) return;
     setThemeSaving(true);
@@ -1941,6 +1981,12 @@ export default function Dashboard(props: DashboardProps) {
   };
 
   const handleSelectNav = (tab: NavTab) => {
+    if (!isAdmin && tab === 'live_announcement') {
+      setActiveTab('dashboard');
+      setSelectedSubjectId(null);
+      setMobileMenuOpen(false);
+      return;
+    }
     if (isBlockedStudent) {
       setActiveTab(tab === 'license' ? 'license' : 'profile');
       setSelectedSubjectId(null);
@@ -4425,10 +4471,31 @@ export default function Dashboard(props: DashboardProps) {
             { id: 'profile' as SidebarMenuTabId, label: 'My Profile', icon: User },
           ];
     }
-    return menuConfig.order
+    const orderedItems: Array<{
+      id: NavTab;
+      label: string;
+      icon: typeof Home;
+      badge?: number;
+    }> = menuConfig.order
       .map((id) => baseNavItemMap.get(id))
       .filter((item): item is (typeof baseNavItems)[number] => Boolean(item))
       .filter((item) => !menuConfig.hiddenIds.includes(item.id));
+
+    if (isAdmin) {
+      const announcementsIdx = orderedItems.findIndex((item) => item.id === 'announcements');
+      const liveItem = {
+        id: 'live_announcement' as NavTab,
+        label: 'Live Announcement',
+        icon: Radio,
+      };
+      if (announcementsIdx >= 0) {
+        orderedItems.splice(announcementsIdx + 1, 0, liveItem);
+      } else {
+        orderedItems.splice(Math.min(1, orderedItems.length), 0, liveItem);
+      }
+    }
+
+    return orderedItems;
   }, [
     menuConfig,
     isAdmin,
@@ -4445,6 +4512,10 @@ export default function Dashboard(props: DashboardProps) {
       if (activeTab !== 'profile' && activeTab !== 'license') {
         setActiveTab('profile');
       }
+      return;
+    }
+    if (!isAdmin && activeTab === 'live_announcement') {
+      setActiveTab('dashboard');
       return;
     }
     if (
@@ -5856,8 +5927,14 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 </div>
 
-                {/* 2. RESERVED EMPTY VERTICAL SPACER BELOW BANNER */}
-                <div aria-hidden="true" className="shrink-0 h-6 sm:h-10 lg:h-14" />
+                {/* 2. RESERVED EMPTY VERTICAL SPACER / LIVE MOVING TICKER */}
+                {!isAdmin && publishedTickerLines.length > 0 ? (
+                  <div className="shrink-0 h-6 sm:h-10 lg:h-14 w-full flex items-center justify-center overflow-hidden">
+                    <LiveTickerBar lines={publishedTickerLines} />
+                  </div>
+                ) : (
+                  <div aria-hidden="true" className="shrink-0 h-6 sm:h-10 lg:h-14" />
+                )}
 
                 {/* 3. YOUR SUBJECTS SECTION - Centered on Desktop & Mobile */}
                 <section
@@ -7279,6 +7356,15 @@ export default function Dashboard(props: DashboardProps) {
                   onOpenPdf={(filePath, title, bucket) =>
                     handleOpenHubFile(filePath, title, bucket)
                   }
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'live_announcement' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminLiveAnnouncementSection
+                  config={liveTickerConfig}
+                  isAdmin={isAdmin}
+                  onConfigChange={setLiveTickerConfig}
+                  onBack={() => handleSelectNav('dashboard')}
                 />
               </Suspense>
             ) : activeTab === 'announcements' ? (
