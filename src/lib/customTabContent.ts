@@ -4,6 +4,7 @@ import { getHubFileViewUrl, downloadHubFile } from './hubContent';
 import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile } from './pdfUtils';
+import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
 export interface TabTextBlock {
   id: string;
@@ -351,7 +352,14 @@ export async function deleteTabTextBlock(
 async function uploadTabPdfFile(
   tabId: string,
   file: File
-): Promise<{ ok: boolean; path?: string; fileName?: string; bucket?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  path?: string;
+  fileName?: string;
+  bucket?: string;
+  compression?: PdfCompressionResult;
+  error?: string;
+}> {
   if (!supabase) {
     return { ok: false, error: 'Service is currently unavailable.' };
   }
@@ -365,11 +373,14 @@ async function uploadTabPdfFile(
     return { ok: false, error: resolved.error || 'File storage is currently unavailable.' };
   }
 
+  const compression = await compressPdfSmart(file, file.name);
+  const uploadFile = compression.ok ? compression.file : file;
+
   const safeFolder = tabId.replace(/[^a-zA-Z0-9_-]+/g, '_');
   const safeName = sanitizeFileName(file.name);
   const path = `custom-tabs/${safeFolder}/${Date.now()}_${safeName}`;
 
-  const { error } = await supabase.storage.from(resolved.bucket).upload(path, file, {
+  const { error } = await supabase.storage.from(resolved.bucket).upload(path, uploadFile, {
     contentType: 'application/pdf',
     upsert: false,
   });
@@ -383,6 +394,7 @@ async function uploadTabPdfFile(
     path,
     fileName: file.name || safeName,
     bucket: resolved.bucket,
+    compression,
   };
 }
 
@@ -390,7 +402,12 @@ export async function addTabPdfItem(params: {
   tabId: string;
   title: string;
   file: File;
-}): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  store: CustomTabContentStore;
+  compression?: PdfCompressionResult;
+  error?: string;
+}> {
   const uploaded = await uploadTabPdfFile(params.tabId, params.file);
   if (!uploaded.ok || !uploaded.path) {
     return {
@@ -426,13 +443,18 @@ export async function addTabPdfItem(params: {
   if (!saved.ok) {
     await removeStorageObject(uploaded.path, uploaded.bucket);
   }
-  return saved;
+  return { ...saved, compression: uploaded.compression };
 }
 
 export async function updateTabPdfItem(
   item: TabPdfItem,
   params: { title: string; file?: File | null }
-): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
+): Promise<{
+  ok: boolean;
+  store: CustomTabContentStore;
+  compression?: PdfCompressionResult;
+  error?: string;
+}> {
   const cleanTitle =
     stripPdfExtension(params.title.trim()) ||
     stripPdfExtension(item.fileName) ||
@@ -449,6 +471,7 @@ export async function updateTabPdfItem(
   let nextName = item.fileName;
   let nextBucket = item.storageBucket;
   let uploadedNew = false;
+  let compression: PdfCompressionResult | undefined;
 
   if (params.file) {
     const uploaded = await uploadTabPdfFile(item.tabId, params.file);
@@ -462,6 +485,7 @@ export async function updateTabPdfItem(
     nextPath = uploaded.path;
     nextName = uploaded.fileName || params.file.name;
     nextBucket = uploaded.bucket;
+    compression = uploaded.compression;
     uploadedNew = true;
   }
 
@@ -496,7 +520,7 @@ export async function updateTabPdfItem(
     await removeStorageObject(item.filePath, item.storageBucket);
   }
 
-  return saved;
+  return { ...saved, compression };
 }
 
 export async function deleteTabPdfItem(

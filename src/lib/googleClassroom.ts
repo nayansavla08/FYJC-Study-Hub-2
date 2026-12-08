@@ -4,6 +4,7 @@ import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { sanitizeErrorMessage } from './errorUtils';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
 import { cachedFetch, invalidateCache } from './queryCache';
+import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
 export type GoogleClassroomItemType = 'note' | 'video';
 
@@ -789,11 +790,19 @@ export async function uploadGoogleClassroomNotePdf(params: {
   title: string;
   file: File;
   isPublished: boolean;
-}): Promise<{ ok: boolean; item?: GoogleClassroomItem; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  item?: GoogleClassroomItem;
+  compression?: PdfCompressionResult;
+  error?: string;
+}> {
   const pdfCheck = await validatePdfFile(params.file);
   if (!pdfCheck.valid) {
     return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
   }
+
+  const compression = await compressPdfSmart(params.file, params.file.name);
+  const uploadFile = compression.ok ? compression.file : params.file;
 
   const cleanTitle =
     params.title.trim() || params.file.name.replace(/\.pdf$/i, '').trim() || 'Class Notes';
@@ -801,7 +810,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
   if (!supabase) {
     const id = `local-gc-note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const fakePath = `local/gc_notes/${id}.pdf`;
-    localPreviewBlobs.set(fakePath, params.file);
+    localPreviewBlobs.set(fakePath, uploadFile);
     const item: GoogleClassroomItem = {
       id,
       subjectId: params.subjectId,
@@ -813,7 +822,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
       storageBucket: 'local',
       thumbnailPath: null,
       mimeType: 'application/pdf',
-      fileSize: params.file.size,
+      fileSize: uploadFile.size,
       isPublished: params.isPublished,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -821,7 +830,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
     const existing = readLocalItemsMap()[params.subjectId] ?? [];
     writeLocalSubjectItems(params.subjectId, [item, ...existing]);
     broadcastGoogleClassroomChange(params.subjectId);
-    return { ok: true, item };
+    return { ok: true, item, compression };
   }
 
   if (!(await ensureAuthenticatedSupabaseSession())) {
@@ -841,7 +850,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
 
   const { error: upErr } = await supabase.storage
     .from(bucket)
-    .upload(filePath, params.file, {
+    .upload(filePath, uploadFile, {
       contentType: 'application/pdf',
       upsert: false,
     });
@@ -853,7 +862,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
     };
   }
 
-  return insertClassroomRecord({
+  const inserted = await insertClassroomRecord({
     subjectId: params.subjectId,
     itemType: 'note',
     title: cleanTitle,
@@ -863,9 +872,10 @@ export async function uploadGoogleClassroomNotePdf(params: {
     storageBucket: bucket,
     thumbnailPath: null,
     mimeType: 'application/pdf',
-    fileSize: params.file.size,
+    fileSize: uploadFile.size,
     isPublished: params.isPublished,
   });
+  return { ...inserted, compression };
 }
 
 async function uploadVideoSmart(params: {
@@ -1620,7 +1630,7 @@ export async function updateGoogleClassroomItem(params: {
   isPublished?: boolean;
   replacementFile?: File | null;
   onProgress?: (progress: VideoUploadProgress) => void;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; compression?: PdfCompressionResult; error?: string }> {
   const cleanTopic =
     params.item.itemType === 'video'
       ? (params.relatedTopic ?? '').trim()
@@ -1642,12 +1652,18 @@ export async function updateGoogleClassroomItem(params: {
   let nextThumbnailPath = params.item.thumbnailPath;
   let nextMimeType = params.item.mimeType;
   let nextFileSize = params.item.fileSize;
+  let compression: PdfCompressionResult | undefined;
 
   if (params.replacementFile) {
+    let uploadReplacementFile = params.replacementFile;
     if (params.item.itemType === 'note') {
       const pdfCheck = await validatePdfFile(params.replacementFile);
       if (!pdfCheck.valid) {
         return { ok: false, error: pdfCheck.error || 'Invalid PDF file.' };
+      }
+      compression = await compressPdfSmart(params.replacementFile, params.replacementFile.name);
+      if (compression.ok) {
+        uploadReplacementFile = compression.file;
       }
       nextMimeType = 'application/pdf';
     } else {
@@ -1659,9 +1675,9 @@ export async function updateGoogleClassroomItem(params: {
     }
 
     if (!supabase) {
-      localPreviewBlobs.set(nextFilePath, params.replacementFile);
+      localPreviewBlobs.set(nextFilePath, uploadReplacementFile);
       nextFileName = params.replacementFile.name;
-      nextFileSize = params.replacementFile.size;
+      nextFileSize = uploadReplacementFile.size;
       if (params.item.itemType === 'video') {
         const thumb = await captureVideoThumbnail(params.replacementFile);
         if (thumb && nextThumbnailPath) {
@@ -1685,7 +1701,7 @@ export async function updateGoogleClassroomItem(params: {
         const uploadedPath = `google-classroom/${params.item.subjectId}/notes/${ts}_${safeName}`;
         const { error: upErr } = await supabase.storage
           .from(bucket)
-          .upload(uploadedPath, params.replacementFile, {
+          .upload(uploadedPath, uploadReplacementFile, {
             contentType: nextMimeType,
             cacheControl: '3600',
             upsert: false,
@@ -1704,7 +1720,7 @@ export async function updateGoogleClassroomItem(params: {
         nextFilePath = uploadedPath;
         nextFileName = params.replacementFile.name || safeName;
         nextBucket = bucket;
-        nextFileSize = params.replacementFile.size;
+        nextFileSize = uploadReplacementFile.size;
       } else {
         const safeName = sanitizeStorageFileName(params.replacementFile.name, '.mp4');
         const thumb = await captureVideoThumbnail(params.replacementFile);
@@ -1789,7 +1805,7 @@ export async function updateGoogleClassroomItem(params: {
       )
     );
     broadcastGoogleClassroomChange(params.item.subjectId);
-    return { ok: true };
+    return { ok: true, compression };
   }
 
   if (!(await ensureAuthenticatedSupabaseSession())) {
@@ -1862,7 +1878,7 @@ export async function updateGoogleClassroomItem(params: {
       return { ok: false, error: sanitizeErrorMessage(sErr.message, 'Unable to update item.') };
     }
     broadcastGoogleClassroomChange(params.item.subjectId);
-    return { ok: true };
+    return { ok: true, compression };
   }
 
   if (error) {
@@ -1870,7 +1886,7 @@ export async function updateGoogleClassroomItem(params: {
   }
 
   broadcastGoogleClassroomChange(params.item.subjectId);
-  return { ok: true };
+  return { ok: true, compression };
 }
 
 export async function toggleGoogleClassroomPublish(

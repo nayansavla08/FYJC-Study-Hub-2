@@ -43,6 +43,7 @@ import {
 } from '../lib/pyqSubTabs';
 import PdfViewerModal from './PdfViewerModal';
 import { validatePdfFile } from '../lib/pdfUtils';
+import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 const PAGE_SIZE = 9;
 
 interface PyqSubTabsSectionProps {
@@ -600,10 +601,22 @@ export default function PyqSubTabsSection({
     setFormFiles([]);
     setFormNoteHtml('');
     setShowAddForm(false);
+    let compInfo = '';
+    if (res.compressionResults && res.compressionResults.length > 0) {
+      if (res.compressionResults.length === 1) {
+        compInfo = ` (${formatCompressionSummary(res.compressionResults[0])})`;
+      } else {
+        const beforeTotal = res.compressionResults.reduce((acc, r) => acc + r.originalBytes, 0);
+        const afterTotal = res.compressionResults.reduce((acc, r) => acc + r.compressedBytes, 0);
+        const savedPct =
+          beforeTotal > 0 ? Math.max(0, Math.round(((beforeTotal - afterTotal) / beforeTotal) * 100)) : 0;
+        compInfo = ` (Before: ${formatFileSize(beforeTotal)} -> After: ${formatFileSize(afterTotal)} | Saved: ${savedPct}%)`;
+      }
+    }
     setSuccessMsg(
-      formPublishNow
+      (formPublishNow
         ? `${res.count} Question Paper item(s) saved & published (Toggle ON).`
-        : `${res.count} Question Paper item(s) saved as draft (Toggle OFF).`
+        : `${res.count} Question Paper item(s) saved as draft (Toggle OFF).`) + compInfo
     );
     await loadData();
   };
@@ -703,7 +716,8 @@ export default function PyqSubTabsSection({
 
     setEditingItem(null);
     setEditFile(null);
-    setSuccessMsg('Question Paper updated successfully.');
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setSuccessMsg(`Question Paper updated successfully.${compInfo}`);
     await loadData();
   };
 

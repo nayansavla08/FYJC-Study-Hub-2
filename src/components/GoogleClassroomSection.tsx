@@ -43,6 +43,7 @@ import PdfViewerModal from './PdfViewerModal';
 import VideoPlayerModal from './VideoPlayerModal';
 import { validatePdfFile } from '../lib/pdfUtils';
 import { stripPdfExtension } from '../lib/subjectResources';
+import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 
 const ITEMS_PAGE_SIZE = 9;
 
@@ -466,6 +467,8 @@ export default function GoogleClassroomSection({
 
     setUploading(true);
     let uploadedCount = 0;
+    let totalBefore = 0;
+    let totalAfter = 0;
     for (let i = 0; i < noteFiles.length; i++) {
       const f = noteFiles[i];
       const titleForFile =
@@ -485,16 +488,29 @@ export default function GoogleClassroomSection({
         setErrorMsg(res.error || 'Failed to upload PDF.');
         return;
       }
+      if (res.compression) {
+        totalBefore += res.compression.originalBytes;
+        totalAfter += res.compression.compressedBytes;
+      } else {
+        totalBefore += f.size;
+        totalAfter += f.size;
+      }
       uploadedCount += 1;
     }
     setUploading(false);
     setNoteTitleInput('');
     setNoteFiles([]);
     setShowAddForm(false);
+    const savedPct =
+      totalBefore > 0 ? Math.max(0, Math.round(((totalBefore - totalAfter) / totalBefore) * 100)) : 0;
+    const compInfo =
+      totalBefore > 0
+        ? ` (Before: ${formatFileSize(totalBefore)} -> After: ${formatFileSize(totalAfter)} | Saved: ${savedPct}%)`
+        : '';
     setSuccessMsg(
-      notePublishNow
+      (notePublishNow
         ? `${uploadedCount} PDF note(s) uploaded and published for students.`
-        : `${uploadedCount} PDF note(s) saved as draft (only visible to Admin).`
+        : `${uploadedCount} PDF note(s) saved as draft (only visible to Admin).`) + compInfo
     );
     await loadData();
   };
@@ -623,7 +639,8 @@ export default function GoogleClassroomSection({
 
     setEditingItem(null);
     setEditFile(null);
-    setSuccessMsg('Updated successfully.');
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setSuccessMsg(`Updated successfully.${compInfo}`);
     await loadData();
   };
 

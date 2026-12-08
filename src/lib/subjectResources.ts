@@ -3,6 +3,7 @@ import { supabase } from './supabase';
 import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
+import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
 export type PaperCategory = 'pyq' | 'sample';
 
@@ -15,6 +16,7 @@ export interface SubjectPaper {
   fileName: string;
   path: string;
   bucket: string;
+  fileSize?: number;
   createdAt?: string;
 }
 
@@ -310,6 +312,11 @@ export async function fetchSubjectPapers(
         }
       }
 
+      const metaObj = (item.metadata && typeof item.metadata === 'object'
+        ? (item.metadata as Record<string, unknown>)
+        : null);
+      const rawSize = metaObj && typeof metaObj.size === 'number' ? metaObj.size : undefined;
+
       papers.push({
         id: itemPath,
         subjectId,
@@ -319,6 +326,7 @@ export async function fetchSubjectPapers(
         fileName: `${stripPdfExtension(title).replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
         path: itemPath,
         bucket: bucketName,
+        fileSize: rawSize,
         createdAt: item.created_at ?? undefined,
       });
     }
@@ -347,7 +355,7 @@ export async function uploadSubjectPaper(params: {
   title: string;
   year?: string;
   file: File;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   if (!supabase) {
     return { ok: false, error: 'File service is currently unavailable.' };
   }
@@ -363,6 +371,9 @@ export async function uploadSubjectPaper(params: {
     return { ok: false, error: resolved.error };
   }
 
+  const compression = await compressPdfSmart(file, file.name);
+  const uploadFile = compression.ok ? compression.file : file;
+
   const cleanTitle =
     stripPdfExtension(title.trim()) ||
     stripPdfExtension(file.name) ||
@@ -374,7 +385,7 @@ export async function uploadSubjectPaper(params: {
   });
   const path = `${subjectId}/${category}/${Date.now()}__${encoded}.pdf`;
 
-  const { error } = await supabase.storage.from(resolved.bucket).upload(path, file, {
+  const { error } = await supabase.storage.from(resolved.bucket).upload(path, uploadFile, {
     contentType: 'application/pdf',
     upsert: false,
   });
@@ -384,7 +395,7 @@ export async function uploadSubjectPaper(params: {
   }
 
   notifySubjectPapersChange();
-  return { ok: true };
+  return { ok: true, compression };
 }
 
 export async function publishSubjectPaperFromDraft(params: {
@@ -434,7 +445,7 @@ export async function publishSubjectPaperFromDraft(params: {
 export async function updateSubjectPaper(
   paper: SubjectPaper,
   params: { title: string; year?: string; file?: File | null }
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   if (!supabase) {
     return { ok: false, error: 'File service is currently unavailable.' };
   }
@@ -446,11 +457,15 @@ export async function updateSubjectPaper(
     stripPdfExtension(paper.title) ||
     'Question Paper';
 
+  let compression: PdfCompressionResult | undefined;
+  let uploadFile: File | null | undefined = params.file;
   if (params.file) {
     const pdfCheck = await validatePdfFile(params.file);
     if (!pdfCheck.valid) {
       return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
     }
+    compression = await compressPdfSmart(params.file, params.file.name);
+    uploadFile = compression.ok ? compression.file : params.file;
   }
 
   const encoded = encodeMeta({
@@ -459,10 +474,10 @@ export async function updateSubjectPaper(
   });
   const newPath = `${paper.subjectId}/${paper.category}/${Date.now()}__${encoded}.pdf`;
 
-  if (params.file) {
+  if (uploadFile) {
     const { error: upError } = await supabase.storage
       .from(paper.bucket)
-      .upload(newPath, params.file, {
+      .upload(newPath, uploadFile, {
         contentType: 'application/pdf',
         upsert: false,
       });
@@ -479,7 +494,7 @@ export async function updateSubjectPaper(
     }
 
     notifySubjectPapersChange();
-    return { ok: true };
+    return { ok: true, compression };
   }
 
   if (paper.path !== newPath) {

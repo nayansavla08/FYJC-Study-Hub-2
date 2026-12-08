@@ -34,6 +34,7 @@ import {
   downloadHubFile,
 } from '../lib/customTabContent';
 import { validatePdfFile } from '../lib/pdfUtils';
+import { formatCompressionSummary } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
 let cachedCustomTabStore: CustomTabContentStore | null = null;
@@ -230,6 +231,7 @@ export default function CustomTabContentView({
           return;
         }
       }
+      let attachCompText = '';
       if (textPdfFile) {
         const pdfRes = await addTabPdfItem({
           tabId,
@@ -244,6 +246,9 @@ export default function CustomTabContentView({
           setFeedback({ type: 'error', text: pdfRes.error || 'Unable to attach PDF.' });
           return;
         }
+        if (pdfRes.compression) {
+          attachCompText = ` (${formatCompressionSummary(pdfRes.compression)})`;
+        }
       }
       setSavingText(false);
       cachedCustomTabStore = latestStore;
@@ -254,7 +259,7 @@ export default function CustomTabContentView({
       setTextPdfFile(null);
       setFeedback({
         type: 'success',
-        text: 'Content updated successfully.',
+        text: `Content updated successfully.${attachCompText}`,
       });
       return;
     }
@@ -276,6 +281,7 @@ export default function CustomTabContentView({
       }
     }
 
+    let compInfo = '';
     if (textPdfFile) {
       const pdfRes = await addTabPdfItem({
         tabId,
@@ -290,6 +296,9 @@ export default function CustomTabContentView({
         setFeedback({ type: 'error', text: pdfRes.error || 'Unable to attach PDF.' });
         return;
       }
+      if (pdfRes.compression) {
+        compInfo = ` (${formatCompressionSummary(pdfRes.compression)})`;
+      }
     }
 
     setSavingText(false);
@@ -301,11 +310,11 @@ export default function CustomTabContentView({
     setFeedback({
       type: 'success',
       text:
-        hasText && textPdfFile
+        (hasText && textPdfFile
           ? 'Content and PDF added successfully.'
           : textPdfFile
           ? 'PDF attached successfully.'
-          : 'Heading / Paragraph added successfully.',
+          : 'Heading / Paragraph added successfully.') + compInfo,
     });
   };
 
@@ -371,7 +380,8 @@ export default function CustomTabContentView({
     }
     setPdfTitleInput('');
     setPdfFileInput(null);
-    setFeedback({ type: 'success', text: 'PDF attached successfully.' });
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setFeedback({ type: 'success', text: `PDF attached successfully.${compInfo}` });
   };
 
   const handleSavePdfEdit = async (e: FormEvent) => {
@@ -393,7 +403,8 @@ export default function CustomTabContentView({
     setEditingPdf(null);
     setEditPdfTitle('');
     setEditPdfNewFile(null);
-    setFeedback({ type: 'success', text: 'PDF updated successfully.' });
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setFeedback({ type: 'success', text: `PDF updated successfully.${compInfo}` });
   };
 
   const handleViewPdf = useCallback(

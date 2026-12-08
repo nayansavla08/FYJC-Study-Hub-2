@@ -4,6 +4,7 @@ import { createApprovedAnnouncement } from './announcements';
 import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
+import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
 export type EvsItemType = 'instruction' | 'file';
 
@@ -212,10 +213,20 @@ function isMissingRelationOrColumn(message: string, code?: string): boolean {
 async function uploadHubFile(
   folder: string,
   file: File
-): Promise<{ ok: boolean; path?: string; fileName?: string; bucket?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  path?: string;
+  fileName?: string;
+  bucket?: string;
+  compression?: PdfCompressionResult;
+  error?: string;
+}> {
   if (!supabase) {
     return { ok: false, error: 'Service is currently unavailable.' };
   }
+
+  let fileToUpload = file;
+  let compression: PdfCompressionResult | undefined;
 
   const isPdfCandidate =
     file.type === 'application/pdf' ||
@@ -225,6 +236,10 @@ async function uploadHubFile(
     const pdfCheck = await validatePdfFile(file);
     if (!pdfCheck.valid) {
       return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+    }
+    compression = await compressPdfSmart(file, file.name);
+    if (compression.ok) {
+      fileToUpload = compression.file;
     }
   } else if (file.size <= 0) {
     return { ok: false, error: 'Selected file is empty or corrupted.' };
@@ -240,7 +255,7 @@ async function uploadHubFile(
   const contentType =
     file.type || (safeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
 
-  const { error } = await supabase.storage.from(resolved.bucket).upload(path, file, {
+  const { error } = await supabase.storage.from(resolved.bucket).upload(path, fileToUpload, {
     contentType,
     upsert: false,
   });
@@ -249,7 +264,7 @@ async function uploadHubFile(
     return { ok: false, error: sanitizeUiError(error.message) };
   }
 
-  return { ok: true, path, fileName: file.name || safeName, bucket: resolved.bucket };
+  return { ok: true, path, fileName: file.name || safeName, bucket: resolved.bucket, compression };
 }
 
 async function removeHubFile(
@@ -1052,12 +1067,13 @@ export async function saveExamPortion(params: {
   title: string;
   instructions: string;
   file?: File | null;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
 
   let filePath: string | null | undefined = undefined;
   let fileName: string | null | undefined = undefined;
   let storageBucket: string | undefined = undefined;
+  let compression: PdfCompressionResult | undefined;
 
   if (params.file) {
     const uploaded = await uploadHubFile(`exam-portion/${params.subjectId}`, params.file);
@@ -1067,6 +1083,7 @@ export async function saveExamPortion(params: {
     filePath = uploaded.path;
     fileName = uploaded.fileName || params.file.name;
     storageBucket = uploaded.bucket;
+    compression = uploaded.compression;
   }
 
   const cleanTitle =
@@ -1110,7 +1127,7 @@ export async function saveExamPortion(params: {
       if (filePath) await removeHubFile(filePath, storageBucket);
       return { ok: false, error: sanitizeUiError(error.message) };
     }
-    return { ok: true };
+    return { ok: true, compression };
   }
 
   const baseInsert = {
@@ -1138,7 +1155,7 @@ export async function saveExamPortion(params: {
     if (filePath) await removeHubFile(filePath, storageBucket);
     return { ok: false, error: sanitizeUiError(error.message) };
   }
-  return { ok: true };
+  return { ok: true, compression };
 }
 
 export async function saveExamPortionFromExisting(params: {

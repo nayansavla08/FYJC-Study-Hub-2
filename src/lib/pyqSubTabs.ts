@@ -12,6 +12,7 @@ import {
   type SubjectPaper,
 } from './subjectResources';
 import { sanitizePdfViewUrl, validatePdfFile } from './pdfUtils';
+import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
 export interface PyqSubTabDef {
   id: string;
@@ -696,7 +697,12 @@ export async function savePyqSubTabItem(params: {
   noteHtml: string;
   files: File[];
   isPublished: boolean;
-}): Promise<{ ok: boolean; count: number; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  count: number;
+  error?: string;
+  compressionResults?: PdfCompressionResult[];
+}> {
   const cleanYear = (params.year || '').trim();
   const cleanTitle = stripPdfExtension((params.title || '').trim());
   const cleanNote = (params.noteHtml || '').trim();
@@ -776,12 +782,17 @@ export async function savePyqSubTabItem(params: {
 
   // 1 or more PDFs selected
   let savedCount = 0;
+  const compressionResults: PdfCompressionResult[] = [];
   for (let i = 0; i < files.length; i++) {
-    const file = files[i];
+    const rawFile = files[i];
+    const compression = await compressPdfSmart(rawFile, rawFile.name);
+    compressionResults.push(compression);
+    const file = compression.ok ? compression.file : rawFile;
+
     const perFileTitle =
       cleanTitle && files.length > 1
         ? `${cleanTitle} (${i + 1})`
-        : cleanTitle || stripPdfExtension(file.name);
+        : cleanTitle || stripPdfExtension(rawFile.name);
 
     if (!supabase) {
       const id = `local-pyq-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
@@ -795,7 +806,7 @@ export async function savePyqSubTabItem(params: {
         year: cleanYear,
         noteHtml: cleanNote,
         filePath: fakePath,
-        fileName: file.name,
+        fileName: rawFile.name,
         storageBucket: 'local',
         isPublished: params.isPublished,
         createdAt: new Date().toISOString(),
@@ -824,7 +835,7 @@ export async function savePyqSubTabItem(params: {
       };
     }
 
-    const safeName = sanitizeFileName(file.name);
+    const safeName = sanitizeFileName(rawFile.name);
     const storagePath = `${params.subjectId}/pyq_${params.subTabId}/${Date.now()}_${i}_${safeName}`;
 
     const { error: upErr } = await supabase.storage
@@ -854,10 +865,10 @@ export async function savePyqSubTabItem(params: {
     const { error: dbErr } = await supabase.from('exam_portions').insert([
       {
         subject_id: `${PYQ_ITEM_SENTINEL_PREFIX}${params.subjectId}__${params.subTabId}`,
-        title: perFileTitle || cleanYear || stripPdfExtension(file.name) || 'Question Paper',
+        title: perFileTitle || cleanYear || stripPdfExtension(rawFile.name) || 'Question Paper',
         instructions: payload,
         file_path: storagePath,
-        file_name: file.name || safeName,
+        file_name: rawFile.name || safeName,
         created_by: authData?.user?.id || null,
       },
     ]);
@@ -873,7 +884,7 @@ export async function savePyqSubTabItem(params: {
   }
 
   broadcastPyqChange(params.subjectId);
-  return { ok: true, count: savedCount };
+  return { ok: true, count: savedCount, compressionResults };
 }
 
 export async function updatePyqSubTabItem(params: {
@@ -883,7 +894,7 @@ export async function updatePyqSubTabItem(params: {
   noteHtml: string;
   isPublished: boolean;
   replacementFile?: File | null;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   const cleanYear = (params.year || '').trim();
   const cleanTitle = stripPdfExtension((params.title || '').trim());
   const cleanNote = (params.noteHtml || '').trim();
@@ -903,22 +914,25 @@ export async function updatePyqSubTabItem(params: {
     );
     if (!pub.ok) return pub;
     broadcastPyqChange(params.item.subjectId);
-    return { ok: true };
+    return { ok: true, compression: upd.compression };
   }
 
   let nextFilePath = params.item.filePath;
   let nextFileName = params.item.fileName;
   let nextBucket = params.item.storageBucket;
+  let compression: PdfCompressionResult | undefined;
 
   if (params.replacementFile) {
     const v = await validatePdfFile(params.replacementFile);
     if (!v.valid) {
       return { ok: false, error: v.error || 'Please select a valid PDF file.' };
     }
+    compression = await compressPdfSmart(params.replacementFile, params.replacementFile.name);
+    const compressedFile = compression.ok ? compression.file : params.replacementFile;
 
     if (!supabase) {
       const fakePath = nextFilePath || `local/pyq/local_${Date.now()}.pdf`;
-      localPyqBlobs.set(fakePath, params.replacementFile);
+      localPyqBlobs.set(fakePath, compressedFile);
       nextFilePath = fakePath;
       nextFileName = params.replacementFile.name;
     } else {
@@ -933,7 +947,7 @@ export async function updatePyqSubTabItem(params: {
       const newPath = `${params.item.subjectId}/pyq_${params.item.subTabId}/${Date.now()}_${safeName}`;
       const { error: upErr } = await supabase.storage
         .from(resolved.bucket)
-        .upload(newPath, params.replacementFile, {
+        .upload(newPath, compressedFile, {
           contentType: 'application/pdf',
           upsert: false,
         });
@@ -1011,7 +1025,7 @@ export async function updatePyqSubTabItem(params: {
   }
 
   broadcastPyqChange(params.item.subjectId);
-  return { ok: true };
+  return { ok: true, compression };
 }
 
 export async function togglePyqSubTabItemPublish(

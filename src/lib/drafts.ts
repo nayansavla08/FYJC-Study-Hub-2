@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { sanitizeErrorMessage } from './errorUtils';
 import { resolveStorageBucket } from './subjectResources';
+import { compressPdfSmart } from './pdfCompressor';
 
 export type DraftSectionType =
   | 'paper_pyq'
@@ -65,10 +66,21 @@ export async function uploadDraftFile(
   }
   const safeName = sanitizeDraftFileName(file.name);
   const path = `${folder}/${Date.now()}_${safeName}`;
+  const isPdf =
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    (file.name || '').toLowerCase().endsWith('.pdf');
+  let fileToUpload = file;
+  if (isPdf) {
+    const comp = await compressPdfSmart(file, file.name);
+    if (comp.ok) {
+      fileToUpload = comp.file;
+    }
+  }
   const contentType =
     file.type || (safeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
 
-  const { error } = await supabase.storage.from(resolved.bucket).upload(path, file, {
+  const { error } = await supabase.storage.from(resolved.bucket).upload(path, fileToUpload, {
     contentType,
     upsert: false,
   });

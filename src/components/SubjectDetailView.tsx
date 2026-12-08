@@ -80,6 +80,7 @@ import {
 import { createApprovedAnnouncement } from '../lib/announcements';
 import { saveContentDraft, uploadDraftFile } from '../lib/drafts';
 import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
+import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
 const subjectPapersCache = new Map<
@@ -864,7 +865,8 @@ export default function SubjectDetailView({
     setEditingPaper(null);
     setEditPaperTitle('');
     setEditPaperFile(null);
-    setPaperSuccess('PDF updated successfully.');
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setPaperSuccess(`PDF updated successfully.${compInfo}`);
     await loadAllPapers(true);
   };
 
@@ -908,7 +910,8 @@ export default function SubjectDetailView({
     setEditEvalTitle('');
     setEditEvalNotes('');
     setEditEvalFile(null);
-    setPortionSuccess(`${activeSectionLabel} updated successfully.`);
+    const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+    setPortionSuccess(`${activeSectionLabel} updated successfully.${compInfo}`);
     await loadExamPortions(activeSectionSubjectKey, true);
   };
 
@@ -958,7 +961,8 @@ export default function SubjectDetailView({
       setPortionTitle('');
       setPortionInstructions('');
       setPortionFile(null);
-      setPortionSuccess(`${sectionLabel} updated.`);
+      const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+      setPortionSuccess(`${sectionLabel} updated.${compInfo}`);
       await loadExamPortions(targetSubjectKey, true);
       return;
     }
@@ -1321,6 +1325,8 @@ export default function SubjectDetailView({
     if (pendingPublish.payload.kind === 'paper') {
       const { category, year, title, notes, files } = pendingPublish.payload;
       setUploading(true);
+      let totalBefore = 0;
+      let totalAfter = 0;
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const baseTitle =
@@ -1339,6 +1345,13 @@ export default function SubjectDetailView({
         if (!res.ok) {
           setUploading(false);
           return { ok: false, error: res.error || 'Unable to upload PDF.' };
+        }
+        if (res.compression) {
+          totalBefore += res.compression.originalBytes;
+          totalAfter += res.compression.compressedBytes;
+        } else {
+          totalBefore += file.size;
+          totalAfter += file.size;
         }
       }
 
@@ -1384,6 +1397,13 @@ export default function SubjectDetailView({
         files.map((f) => stripPdfExtension(f.name)).join(', ') ||
         (category === 'pyq' ? 'Previous Year Paper' : 'Sample Practice Paper');
 
+      const savedPct =
+        totalBefore > 0 ? Math.max(0, Math.round(((totalBefore - totalAfter) / totalBefore) * 100)) : 0;
+      const compInfo =
+        files.length > 0 && totalBefore > 0
+          ? ` (Before: ${formatFileSize(totalBefore)} -> After: ${formatFileSize(totalAfter)} | Saved: ${savedPct}%)`
+          : '';
+
       if (announcementMessage) {
         const annRes = await createApprovedAnnouncement({
           section_name: category === 'pyq' ? 'Paper' : 'Sample Paper',
@@ -1395,9 +1415,9 @@ export default function SubjectDetailView({
         });
         if (!annRes.ok) {
           setPaperSuccess(
-            files.length > 1
+            (files.length > 1
               ? `${files.length} PDFs uploaded.`
-              : 'Content published successfully.'
+              : 'Content published successfully.') + compInfo
           );
           return {
             ok: true,
@@ -1407,15 +1427,15 @@ export default function SubjectDetailView({
           };
         }
         setPaperSuccess(
-          files.length > 1
+          (files.length > 1
             ? `${files.length} PDFs published and announced to Students.`
-            : 'Published and announced to Students.'
+            : 'Published and announced to Students.') + compInfo
         );
       } else {
         setPaperSuccess(
-          files.length > 1
+          (files.length > 1
             ? `${files.length} PDFs published.`
-            : 'Published successfully.'
+            : 'Published successfully.') + compInfo
         );
       }
       return { ok: true };
@@ -1447,6 +1467,8 @@ export default function SubjectDetailView({
     setPortionFile(null);
     await loadExamPortions(targetSubjectKey, true);
 
+    const portionCompInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
+
     if (announcementMessage) {
       const annRes = await createApprovedAnnouncement({
         section_name: sectionLabel,
@@ -1457,7 +1479,7 @@ export default function SubjectDetailView({
         message: announcementMessage,
       });
       if (!annRes.ok) {
-        setPortionSuccess(`${sectionLabel} published.`);
+        setPortionSuccess(`${sectionLabel} published.${portionCompInfo}`);
         return {
           ok: true,
           warning:
@@ -1465,9 +1487,9 @@ export default function SubjectDetailView({
             `${sectionLabel} was published, but the announcement could not be sent.`,
         };
       }
-      setPortionSuccess(`${sectionLabel} published and announced to Students.`);
+      setPortionSuccess(`${sectionLabel} published and announced to Students.${portionCompInfo}`);
     } else {
-      setPortionSuccess(`${sectionLabel} published.`);
+      setPortionSuccess(`${sectionLabel} published.${portionCompInfo}`);
     }
 
     return { ok: true };

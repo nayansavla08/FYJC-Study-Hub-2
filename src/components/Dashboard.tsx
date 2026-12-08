@@ -49,11 +49,13 @@ import {
   SlidersHorizontal,
   Check,
   ShieldBan,
+  Archive,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
 const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
+const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
   import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
@@ -663,7 +665,7 @@ export default function Dashboard(props: DashboardProps) {
   const [subjectsCatalog, setSubjectsCatalog] = useState<SubjectItem[]>(() =>
     readLocalSubjectsCatalog()
   );
-  const [subjectsSubTab, setSubjectsSubTab] = useState<'list' | 'manage'>('list');
+  const [subjectsSubTab, setSubjectsSubTab] = useState<'list' | 'manage' | 'pdf_compress'>('list');
   const [newSubjectName, setNewSubjectName] = useState('');
   const [newSubjectIconKey, setNewSubjectIconKey] =
     useState<SubjectItem['iconKey']>('bookkeeping');
@@ -5545,13 +5547,13 @@ export default function Dashboard(props: DashboardProps) {
               <>
                 {/* TOP BANNER (Compact) */}
                 <div
-                  className="relative rounded-2xl overflow-hidden shrink-0 px-4 py-1.5 lg:px-5 lg:py-1.5 xl:py-2 flex items-center justify-between gap-3 text-white shadow-sm"
+                  className="relative rounded-2xl overflow-hidden shrink-0 px-4 py-2 lg:px-5 lg:py-2 xl:py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3 text-white shadow-sm"
                   style={{
                     background:
                       'linear-gradient(90deg, #1E1B4B 0%, #3730A3 48%, #6D28D9 100%)',
                   }}
                 >
-                  <div className="relative z-10 flex-1 min-w-0 pr-2">
+                  <div className="relative z-10 min-w-0 pr-2 shrink-0">
                     <h1 className="text-[17px] sm:text-[18px] lg:text-[19px] xl:text-[21px] font-extrabold tracking-tight leading-tight text-white">
                       Hello,{' '}
                       <span className="text-[#C4B5FD]">{firstName}!</span>{' '}
@@ -5576,6 +5578,38 @@ export default function Dashboard(props: DashboardProps) {
                     </div>
                   </div>
 
+                  {/* Center of Blue Banner: License Status Pill ONLY (no License Key or Valid Till) */}
+                  {!isAdmin && student && (
+                    <div
+                      aria-label="Student License Status"
+                      className="relative z-10 w-full md:w-auto md:flex-1 flex items-center justify-center select-none"
+                      onCopy={(e) => e.preventDefault()}
+                      onCut={(e) => e.preventDefault()}
+                      onContextMenu={(e) => e.preventDefault()}
+                    >
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/95 dark:bg-[#11183C]/95 border border-white/30 dark:border-[#2A356B] shadow-sm whitespace-nowrap">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                        <span className="text-[11.5px] font-bold text-[#64748B] dark:text-slate-300">
+                          License Status:
+                        </span>
+                        {effectiveStudentLicense.status === 'ACTIVATED' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                            <Check className="w-3 h-3 stroke-[2.75]" />
+                            <span>Activated</span>
+                          </span>
+                        ) : effectiveStudentLicense.status === 'DEACTIVATED' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11px] font-extrabold text-red-700 dark:text-red-300">
+                            Deactivated
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-300">
+                            Awaiting
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Right Side of Banner: Graduation Cap on Books + College Building */}
                   <div className="hidden sm:block relative h-[48px] lg:h-[52px] xl:h-[58px] w-[140px] md:w-[160px] lg:w-[175px] xl:w-[210px] shrink-0 rounded-xl overflow-hidden">
                     {!bannerImgError ? (
@@ -5599,57 +5633,12 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 </div>
 
-                {/* STUDENT LICENSE STATUS BAR (Dashboard Home) */}
-                {!isAdmin && student && (
-                  <div
-                    aria-label="Student License Status"
-                    className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.03)] select-none"
-                    onCopy={(e) => e.preventDefault()}
-                    onCut={(e) => e.preventDefault()}
-                    onContextMenu={(e) => e.preventDefault()}
-                  >
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <ShieldCheck className="w-4 h-4 text-[#7C3AED] shrink-0" />
-                      <span className="text-[12px] font-bold text-[#64748B] dark:text-slate-300">
-                        License Status:
-                      </span>
-                      {effectiveStudentLicense.status === 'ACTIVATED' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11.5px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                          <Check className="w-3 h-3 stroke-[2.75]" />
-                          <span>Activated</span>
-                        </span>
-                      ) : effectiveStudentLicense.status === 'DEACTIVATED' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11.5px] font-extrabold text-red-700 dark:text-red-300">
-                          Deactivated
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11.5px] font-extrabold text-amber-800 dark:text-amber-300">
-                          Awaiting
-                        </span>
-                      )}
-                    </div>
-
-                    {effectiveStudentLicense.status === 'ACTIVATED' && (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
-                        {effectiveStudentLicense.licenseKey && (
-                          <span className="font-mono font-bold tracking-wider text-[#0F172A] dark:text-white tabular-nums">
-                            {effectiveStudentLicense.licenseKey}
-                          </span>
-                        )}
-                        <span className="font-semibold text-[#64748B] dark:text-slate-300 tabular-nums">
-                          Valid till {effectiveStudentLicense.validTill || DEFAULT_LICENSE_VALID_TILL}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* YOUR SUBJECTS SECTION - 4x2 Grid */}
+                {/* YOUR SUBJECTS SECTION - Sleek 4x2 Landscape Rectangles */}
                 <section
                   aria-label="Your Subjects"
-                  className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-2.5 sm:p-3 xl:p-3.5 flex flex-col justify-between shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                  className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] px-4 py-4 sm:px-5 sm:py-5 flex flex-col gap-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
                 >
-                  <div className="flex items-center justify-between gap-3 mb-2 shrink-0">
+                  <div className="flex items-center justify-between gap-3 shrink-0">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <BookOpen className="w-4 h-4 xl:w-5 xl:h-5 text-[#7C3AED] shrink-0" />
                       <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
@@ -5666,7 +5655,7 @@ export default function Dashboard(props: DashboardProps) {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:grid-rows-2 auto-rows-fr items-stretch gap-2 xl:gap-2.5 flex-1 min-h-0">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 xl:gap-6 py-2 sm:py-3">
                     {filteredSubjects.map((subject) => {
                       const isYellow = subject.id === 'physical-education';
                       const isLongName = subject.name.length >= 19;
@@ -5675,7 +5664,7 @@ export default function Dashboard(props: DashboardProps) {
                           key={subject.id}
                           type="button"
                           onClick={() => handleOpenSubject(subject.id)}
-                          className={`group relative h-full w-full rounded-xl px-2.5 py-2.5 xl:px-3 xl:py-3 flex items-center gap-2 xl:gap-2.5 text-left shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer min-h-[72px] overflow-hidden ${
+                          className={`group relative h-[76px] sm:h-[80px] xl:h-[84px] w-full rounded-xl px-3 py-2.5 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer overflow-hidden ${
                             isYellow ? 'text-[#0F172A]' : 'text-white'
                           }`}
                           style={{ background: subject.gradient }}
@@ -5684,8 +5673,8 @@ export default function Dashboard(props: DashboardProps) {
                           <span
                             className={`font-extrabold leading-tight whitespace-nowrap ${
                               isLongName
-                                ? 'text-[14px] sm:text-[14.5px] lg:text-[12px] xl:text-[13.5px] 2xl:text-[15.5px] tracking-[-0.02em]'
-                                : 'text-[15px] sm:text-[15.5px] lg:text-[13px] xl:text-[15px] 2xl:text-[17px] tracking-[-0.01em]'
+                                ? 'text-[13px] sm:text-[13.5px] lg:text-[11.5px] xl:text-[12.5px] 2xl:text-[14px] tracking-[-0.02em]'
+                                : 'text-[14.5px] sm:text-[15px] lg:text-[12.5px] xl:text-[14px] 2xl:text-[15.5px] tracking-[-0.01em]'
                             } ${isYellow ? 'text-[#0F172A]' : 'text-white'}`}
                           >
                             {subject.name}
@@ -6507,12 +6496,16 @@ export default function Dashboard(props: DashboardProps) {
                         <ArrowLeft className="w-4 h-4" />
                       </button>
                       <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
-                        {isAdmin && subjectsSubTab === 'manage' ? 'Manage Subjects' : 'Your Subjects'}
+                        {isAdmin && subjectsSubTab === 'manage'
+                          ? 'Manage Subjects'
+                          : isAdmin && subjectsSubTab === 'pdf_compress'
+                            ? 'Compress Old PDFs'
+                            : 'Your Subjects'}
                       </h2>
                     </div>
 
                     {isAdmin && (
-                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066]">
+                      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066]">
                         <button
                           type="button"
                           onClick={() => setSubjectsSubTab('list')}
@@ -6539,11 +6532,36 @@ export default function Dashboard(props: DashboardProps) {
                           <SlidersHorizontal className="w-3.5 h-3.5" />
                           <span>Manage Subjects</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubjectsSubTab('pdf_compress');
+                            setSubjectCatalogFeedback(null);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                            subjectsSubTab === 'pdf_compress'
+                              ? 'bg-[#7C3AED] text-white shadow-sm'
+                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          <span>Compress Old PDFs</span>
+                        </button>
                       </div>
                     )}
                   </div>
 
-                  {isAdmin && subjectsSubTab === 'manage' ? (
+                  {isAdmin && subjectsSubTab === 'pdf_compress' ? (
+                    <Suspense
+                      fallback={
+                        <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                          Loading Old PDFs Compression Manager...
+                        </div>
+                      }
+                    >
+                      <AdminPdfCompressorPanel subjects={subjectsCatalog} isAdmin={isAdmin} />
+                    </Suspense>
+                  ) : isAdmin && subjectsSubTab === 'manage' ? (
                     <div className="space-y-4">
                       {subjectCatalogFeedback && (
                         <div
