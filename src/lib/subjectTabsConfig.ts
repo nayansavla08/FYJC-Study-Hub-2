@@ -355,6 +355,16 @@ function normalizeStore(raw: unknown): SubjectTabsConfigStore {
   };
 }
 
+export function clearStaleSubjectTabsCache(): void {
+  invalidateCache('subject_tabs_config');
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_SUBJECT_TABS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function readLocalSubjectTabsStore(): SubjectTabsConfigStore {
   if (typeof window === 'undefined') return { bySubject: {}, byAdminAndSubject: {} };
   try {
@@ -401,127 +411,132 @@ export async function fetchSubjectTabsConfigStore(): Promise<{
   ok: boolean;
   store: SubjectTabsConfigStore;
 }> {
-  const local = readLocalSubjectTabsStore();
   if (!supabase) {
-    return { ok: true, store: local };
+    return { ok: true, store: readLocalSubjectTabsStore() };
   }
 
-  return cachedFetch('subject_tabs_config', 60_000, async () => {
-    if (!supabase) return { ok: true, store: local };
-    let resolvedStore: SubjectTabsConfigStore | null = null;
+  let storageStore: SubjectTabsConfigStore | null = null;
+  const dbStore: SubjectTabsConfigStore = { bySubject: {}, byAdminAndSubject: {} };
+  let hasDbRows = false;
 
-    // 1. Storage JSON read
-    try {
-      const buckets = await resolveReadBuckets();
-      for (const bucket of buckets) {
-        const { data: listed, error: listErr } = await supabase.storage
-          .from(bucket)
-          .list(STORAGE_FOLDER, { limit: 30, search: STORAGE_FILE });
+  // 1. Primary Single Source of Truth: Postgres `exam_portions` sentinel rows
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session?.user) {
+      const { data: dbRows, error: dbErr } = await supabase
+        .from('exam_portions')
+        .select('id, title, instructions, updated_at')
+        .eq('subject_id', SUBJECT_TABS_DB_SENTINEL)
+        .order('updated_at', { ascending: false });
 
-        if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
-          continue;
+      if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+        hasDbRows = true;
+        for (const row of dbRows as Array<Record<string, unknown>>) {
+          const subjKey = typeof row.title === 'string' ? row.title.trim() : '';
+          const rawJson = typeof row.instructions === 'string' ? row.instructions.trim() : '';
+          if (!subjKey || !rawJson) continue;
+          try {
+            const parsed = JSON.parse(rawJson) as {
+              subjectConfig?: unknown;
+              adminKey?: unknown;
+              byAdmin?: Record<string, unknown>;
+            };
+            if (subjKey === '__all_store__') {
+              const allNormalized = normalizeStore(parsed);
+              Object.assign(dbStore.bySubject, allNormalized.bySubject);
+              dbStore.byAdminAndSubject = {
+                ...dbStore.byAdminAndSubject,
+                ...(allNormalized.byAdminAndSubject || {}),
+              };
+            } else if (parsed && typeof parsed === 'object') {
+              if (parsed.subjectConfig) {
+                dbStore.bySubject[subjKey] = normalizeSubjectTabsConfig(
+                  subjKey,
+                  parsed.subjectConfig
+                );
+              }
+              if (parsed.byAdmin && typeof parsed.byAdmin === 'object') {
+                for (const [ak, av] of Object.entries(parsed.byAdmin)) {
+                  const cleanAdmin = ak.trim().toLowerCase();
+                  if (!cleanAdmin) continue;
+                  if (!dbStore.byAdminAndSubject) dbStore.byAdminAndSubject = {};
+                  dbStore.byAdminAndSubject[cleanAdmin] = {
+                    ...(dbStore.byAdminAndSubject[cleanAdmin] || {}),
+                    [subjKey]: normalizeSubjectTabsConfig(subjKey, av),
+                  };
+                }
+              }
+            }
+          } catch {
+            // Skip malformed row
+          }
         }
+      }
+    }
+  } catch {
+    // Continue to Storage fallback check
+  }
 
-        const { data: blob, error: dlErr } = await supabase.storage
-          .from(bucket)
-          .download(STORAGE_PATH);
+  // 2. Storage JSON read (for any subject not yet saved in DB rows)
+  try {
+    const buckets = await resolveReadBuckets();
+    for (const bucket of buckets) {
+      const { data: listed, error: listErr } = await supabase.storage
+        .from(bucket)
+        .list(STORAGE_FOLDER, { limit: 30, search: STORAGE_FILE });
 
-        if (!dlErr && blob) {
-          const text = await blob.text();
-          resolvedStore = normalizeStore(JSON.parse(text));
+      if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
+        continue;
+      }
+
+      const { data: blob, error: dlErr } = await supabase.storage
+        .from(bucket)
+        .download(STORAGE_PATH);
+
+      if (!dlErr && blob) {
+        const text = await blob.text();
+        storageStore = normalizeStore(JSON.parse(text));
+        break;
+      }
+
+      const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
+      if (pub?.publicUrl) {
+        const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
+        if (resp.ok) {
+          const parsed = (await resp.json()) as unknown;
+          storageStore = normalizeStore(parsed);
           break;
         }
-
-        const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
-        if (pub?.publicUrl) {
-          const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-          if (resp.ok) {
-            const parsed = (await resp.json()) as unknown;
-            resolvedStore = normalizeStore(parsed);
-            break;
-          }
-        }
       }
-    } catch {
-      // Continue to DB read
+    }
+  } catch {
+    // Continue with DB store
+  }
+
+  if (hasDbRows || storageStore) {
+    const mergedAdminMap: Record<string, Record<string, SubjectTabsConfig>> = {
+      ...(storageStore?.byAdminAndSubject || {}),
+    };
+    for (const [ak, subjMap] of Object.entries(dbStore.byAdminAndSubject || {})) {
+      mergedAdminMap[ak] = {
+        ...(mergedAdminMap[ak] || {}),
+        ...subjMap,
+      };
     }
 
-    // 2. Database read from exam_portions sentinel rows (live across devices & realtime)
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      if (sessionData?.session?.user) {
-        const { data: dbRows, error: dbErr } = await supabase
-          .from('exam_portions')
-          .select('id, title, instructions, updated_at')
-          .eq('subject_id', SUBJECT_TABS_DB_SENTINEL)
-          .order('updated_at', { ascending: false });
+    const finalStore = normalizeStore({
+      bySubject: {
+        ...(storageStore?.bySubject || {}),
+        ...dbStore.bySubject,
+      },
+      byAdminAndSubject: mergedAdminMap,
+      updatedAt: dbStore.updatedAt || storageStore?.updatedAt,
+    });
+    writeLocalSubjectTabsStore(finalStore);
+    return { ok: true, store: finalStore };
+  }
 
-        if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
-          const merged = resolvedStore
-            ? {
-                bySubject: { ...resolvedStore.bySubject },
-                byAdminAndSubject: { ...(resolvedStore.byAdminAndSubject || {}) },
-                updatedAt: resolvedStore.updatedAt,
-              }
-            : {
-                bySubject: { ...local.bySubject },
-                byAdminAndSubject: { ...(local.byAdminAndSubject || {}) },
-                updatedAt: local.updatedAt,
-              };
-
-          for (const row of dbRows as Array<Record<string, unknown>>) {
-            const subjKey = typeof row.title === 'string' ? row.title.trim() : '';
-            const rawJson = typeof row.instructions === 'string' ? row.instructions.trim() : '';
-            if (!subjKey || !rawJson) continue;
-            try {
-              const parsed = JSON.parse(rawJson) as {
-                subjectConfig?: unknown;
-                adminKey?: unknown;
-                byAdmin?: Record<string, unknown>;
-              };
-              if (subjKey === '__all_store__') {
-                const allNormalized = normalizeStore(parsed);
-                Object.assign(merged.bySubject, allNormalized.bySubject);
-                merged.byAdminAndSubject = {
-                  ...merged.byAdminAndSubject,
-                  ...(allNormalized.byAdminAndSubject || {}),
-                };
-              } else if (parsed && typeof parsed === 'object') {
-                if (parsed.subjectConfig) {
-                  merged.bySubject[subjKey] = normalizeSubjectTabsConfig(
-                    subjKey,
-                    parsed.subjectConfig
-                  );
-                }
-                if (parsed.byAdmin && typeof parsed.byAdmin === 'object') {
-                  for (const [ak, av] of Object.entries(parsed.byAdmin)) {
-                    const cleanAdmin = ak.trim().toLowerCase();
-                    if (!cleanAdmin) continue;
-                    merged.byAdminAndSubject[cleanAdmin] = {
-                      ...(merged.byAdminAndSubject[cleanAdmin] || {}),
-                      [subjKey]: normalizeSubjectTabsConfig(subjKey, av),
-                    };
-                  }
-                }
-              }
-            } catch {
-              // Skip malformed row
-            }
-          }
-          resolvedStore = normalizeStore(merged);
-        }
-      }
-    } catch {
-      // Graceful fallback
-    }
-
-    if (resolvedStore) {
-      writeLocalSubjectTabsStore(resolvedStore);
-      return { ok: true, store: resolvedStore };
-    }
-
-    return { ok: true, store: local };
-  });
+  return { ok: true, store: { bySubject: {}, byAdminAndSubject: {} } };
 }
 
 export async function saveSubjectTabsForSubject(

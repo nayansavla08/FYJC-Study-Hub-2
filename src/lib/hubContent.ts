@@ -5,6 +5,7 @@ import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
+import { buildContentWithLink, parseContentWithLink } from './urlUtils';
 
 export type EvsItemType = 'instruction' | 'file';
 
@@ -14,6 +15,7 @@ export interface EvsProjectItem {
   title: string;
   display_title: string;
   content: string;
+  linkUrl?: string;
   file_path: string | null;
   file_name: string | null;
   storage_bucket?: string;
@@ -40,6 +42,7 @@ export interface ExamPortionItem {
   title: string;
   display_title: string;
   instructions: string;
+  linkUrl?: string;
   file_path: string | null;
   file_name: string | null;
   storage_bucket?: string;
@@ -432,12 +435,14 @@ export async function fetchEvsProjectItems(): Promise<{
   const items = rows.map((row) => {
     const rawTitle = typeof row.title === 'string' ? row.title : '';
     const rawDisplay = typeof row.display_title === 'string' && row.display_title.trim() ? row.display_title : rawTitle;
+    const parsedContent = parseContentWithLink(typeof row.content === 'string' ? row.content : '');
     return {
       id: String(row.id ?? ''),
       item_type: (row.item_type === 'file' ? 'file' : 'instruction') as EvsItemType,
       title: rawTitle,
       display_title: stripPdfExtension(rawDisplay) || 'Document',
-      content: typeof row.content === 'string' ? row.content : '',
+      content: parsedContent.content,
+      ...(parsedContent.linkUrl ? { linkUrl: parsedContent.linkUrl } : {}),
       file_path: typeof row.file_path === 'string' ? row.file_path : null,
       file_name: typeof row.file_name === 'string' ? row.file_name : null,
       storage_bucket: typeof row.storage_bucket === 'string' ? row.storage_bucket : undefined,
@@ -452,6 +457,7 @@ export async function fetchEvsProjectItems(): Promise<{
 export async function createEvsInstruction(params: {
   title?: string;
   content?: string;
+  linkUrl?: string;
   file?: File | null;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
@@ -474,10 +480,11 @@ export async function createEvsInstruction(params: {
     stripPdfExtension(rawTitle) ||
     (fileName ? stripPdfExtension(fileName) : '') ||
     'EVS Project - Information';
+  const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const baseRow = {
     item_type: 'instruction',
     title: cleanTitle,
-    content: (params.content || '').trim(),
+    content: storedContent,
     file_path: filePath,
     file_name: fileName,
   };
@@ -495,7 +502,7 @@ export async function createEvsInstruction(params: {
       {
         item_type: 'instruction',
         title: cleanTitle,
-        content: (params.content || '').trim(),
+        content: storedContent,
       },
     ]);
     error = retry.error;
@@ -510,13 +517,14 @@ export async function createEvsInstruction(params: {
 
 export async function updateEvsInstruction(
   id: string,
-  params: { title?: string; content?: string; file?: File | null }
+  params: { title?: string; content?: string; linkUrl?: string; file?: File | null }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
   const cleanTitle = stripPdfExtension((params.title || '').trim()) || 'EVS Project - Information';
+  const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const patch: Record<string, unknown> = {
     title: cleanTitle,
-    content: (params.content || '').trim(),
+    content: storedContent,
     updated_at: new Date().toISOString(),
   };
 
@@ -544,7 +552,7 @@ export async function updateEvsInstruction(
       .from('evs_project_items')
       .update({
         title: cleanTitle,
-        content: (params.content || '').trim(),
+        content: storedContent,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id);
@@ -560,6 +568,8 @@ export async function updateEvsInstruction(
 
 export async function uploadEvsProjectFile(params: {
   title: string;
+  content?: string;
+  linkUrl?: string;
   file: File;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
@@ -569,10 +579,11 @@ export async function uploadEvsProjectFile(params: {
   }
 
   const cleanTitle = stripPdfExtension(params.title.trim() || params.file.name.replace(/\.[^.]+$/, ''));
+  const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const baseRow = {
     item_type: 'file',
     title: cleanTitle,
-    content: '',
+    content: storedContent,
     file_path: uploaded.path,
     file_name: uploaded.fileName || params.file.name,
   };
@@ -599,16 +610,19 @@ export async function uploadEvsProjectFile(params: {
 
 export async function createEvsFileFromExisting(params: {
   title: string;
+  notes?: string;
+  linkUrl?: string;
   filePath: string;
   fileName: string;
   storageBucket?: string;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
   const cleanTitle = stripPdfExtension(params.title.trim() || params.fileName.replace(/\.[^.]+$/, ''));
+  const storedContent = buildContentWithLink(params.notes, params.linkUrl);
   const baseRow = {
     item_type: 'file',
     title: cleanTitle,
-    content: '',
+    content: storedContent,
     file_path: params.filePath,
     file_name: params.fileName,
   };
@@ -631,7 +645,7 @@ export async function createEvsFileFromExisting(params: {
 
 export async function updateEvsProjectFile(
   item: EvsProjectItem,
-  params: { title: string; file?: File | null }
+  params: { title: string; content?: string; linkUrl?: string; file?: File | null }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
 
@@ -656,8 +670,13 @@ export async function updateEvsProjectFile(
     newBucket = uploaded.bucket;
   }
 
+  const nextContentRaw = params.content !== undefined ? params.content : item.content;
+  const nextLinkRaw = params.linkUrl !== undefined ? params.linkUrl : item.linkUrl;
   const basePatch: Record<string, unknown> = {
     title: cleanTitle,
+    ...(params.content !== undefined || params.linkUrl !== undefined
+      ? { content: buildContentWithLink(nextContentRaw, nextLinkRaw) }
+      : {}),
     updated_at: new Date().toISOString(),
   };
   if (newFilePath !== undefined) {
@@ -1044,12 +1063,14 @@ export async function fetchExamPortions(subjectId: string): Promise<{
   const items = rows.map((row) => {
     const rawTitle = typeof row.title === 'string' ? row.title : '';
     const rawDisplay = typeof row.display_title === 'string' && row.display_title.trim() ? row.display_title : rawTitle;
+    const parsedInstr = parseContentWithLink(typeof row.instructions === 'string' ? row.instructions : '');
     return {
       id: String(row.id ?? ''),
       subject_id: typeof row.subject_id === 'string' ? row.subject_id : subjectId,
       title: rawTitle,
       display_title: stripPdfExtension(rawDisplay) || 'Exam Portion',
-      instructions: typeof row.instructions === 'string' ? row.instructions : '',
+      instructions: parsedInstr.content,
+      ...(parsedInstr.linkUrl ? { linkUrl: parsedInstr.linkUrl } : {}),
       file_path: typeof row.file_path === 'string' ? row.file_path : null,
       file_name: typeof row.file_name === 'string' ? row.file_name : null,
       storage_bucket: typeof row.storage_bucket === 'string' ? row.storage_bucket : undefined,
@@ -1066,6 +1087,7 @@ export async function saveExamPortion(params: {
   subjectId: string;
   title: string;
   instructions: string;
+  linkUrl?: string;
   file?: File | null;
 }): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
@@ -1090,11 +1112,12 @@ export async function saveExamPortion(params: {
     stripPdfExtension(params.title.trim()) ||
     (fileName ? stripPdfExtension(fileName) : '') ||
     'Details';
+  const storedInstructions = buildContentWithLink(params.instructions, params.linkUrl);
 
   if (params.id) {
     const basePatch: Record<string, unknown> = {
       title: cleanTitle,
-      instructions: params.instructions.trim(),
+      instructions: storedInstructions,
       updated_at: new Date().toISOString(),
     };
     if (filePath !== undefined) {
@@ -1133,7 +1156,7 @@ export async function saveExamPortion(params: {
   const baseInsert = {
     subject_id: params.subjectId,
     title: cleanTitle,
-    instructions: params.instructions.trim(),
+    instructions: storedInstructions,
     file_path: filePath ?? null,
     file_name: fileName ?? null,
   };

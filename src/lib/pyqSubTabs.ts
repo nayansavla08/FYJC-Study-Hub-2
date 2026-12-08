@@ -14,6 +14,8 @@ import {
 import { sanitizePdfViewUrl, validatePdfFile } from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 
+import { sanitizeExternalUrl } from './urlUtils';
+
 export interface PyqSubTabDef {
   id: string;
   label: string;
@@ -27,6 +29,7 @@ export interface PyqSubTabItem {
   title: string;
   year: string;
   noteHtml: string;
+  linkUrl?: string;
   filePath: string;
   fileName: string;
   storageBucket: string;
@@ -40,12 +43,12 @@ export interface PyqSubTabItem {
 export const DEFAULT_PYQ_SUB_TABS: PyqSubTabDef[] = [
   {
     id: 'kj_somaiya',
-    label: 'KJ Somaiya Previous Year Question Paper',
+    label: 'Paper Set 1',
     isBuiltIn: true,
   },
   {
     id: 'other_colleges',
-    label: 'Other Colleges Previous Year Question Paper',
+    label: 'Paper Set 2',
     isBuiltIn: true,
   },
 ];
@@ -58,6 +61,17 @@ const PYQ_CHANNEL = 'fyjc_pyq_subtabs_updates';
 const PYQ_TABS_SENTINEL_PREFIX = '__pyq_tabs__';
 const PYQ_ITEM_SENTINEL_PREFIX = '__pyq_item__';
 const PYQ_LEGACY_STATE_PREFIX = '__pyq_legacy_state__';
+
+export function clearStalePyqTabsCache(): void {
+  invalidateCache('pyq_tabs::');
+  invalidateCache('pyq_items::');
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_PYQ_TABS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const localPyqBlobs = new Map<string, Blob>();
 
@@ -299,34 +313,35 @@ async function ensureAuthenticatedSupabaseSession(): Promise<boolean> {
 }
 
 export async function fetchPyqSubTabs(subjectId: string): Promise<PyqSubTabDef[]> {
-  const local = readLocalTabsMap()[subjectId];
-  const fallback = local ? normalizePyqTabs(local) : DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }));
+  if (!supabase) {
+    const local = readLocalTabsMap()[subjectId];
+    return local ? normalizePyqTabs(local) : DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }));
+  }
 
-  if (!supabase) return fallback;
+  const defaults = DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }));
+  if (!(await ensureAuthenticatedSupabaseSession())) {
+    return defaults;
+  }
 
-  return cachedFetch(`pyq_tabs::${subjectId}`, 60_000, async () => {
-    if (!supabase) return fallback;
-    if (!(await ensureAuthenticatedSupabaseSession())) return fallback;
-    try {
-      const { data, error } = await supabase
-        .from('exam_portions')
-        .select('instructions, updated_at')
-        .eq('subject_id', `${PYQ_TABS_SENTINEL_PREFIX}${subjectId}`)
-        .order('updated_at', { ascending: false })
-        .limit(1);
+  try {
+    const { data, error } = await supabase
+      .from('exam_portions')
+      .select('instructions, updated_at')
+      .eq('subject_id', `${PYQ_TABS_SENTINEL_PREFIX}${subjectId}`)
+      .order('updated_at', { ascending: false })
+      .limit(1);
 
-      const latest = Array.isArray(data) ? data[0] : null;
-      if (!error && latest && typeof latest.instructions === 'string') {
-        const parsed = JSON.parse(latest.instructions) as { tabs?: unknown };
-        const normalized = normalizePyqTabs(parsed?.tabs);
-        writeLocalTabs(subjectId, normalized);
-        return normalized;
-      }
-    } catch {
-      // Fallback
+    const latest = Array.isArray(data) ? data[0] : null;
+    if (!error && latest && typeof latest.instructions === 'string') {
+      const parsed = JSON.parse(latest.instructions) as { tabs?: unknown };
+      const normalized = normalizePyqTabs(parsed?.tabs);
+      writeLocalTabs(subjectId, normalized);
+      return normalized;
     }
-    return fallback;
-  });
+  } catch {
+    // Return defaults when DB has no custom rows yet
+  }
+  return defaults;
 }
 
 export async function savePyqSubTabs(
@@ -594,6 +609,7 @@ export async function fetchPyqSubTabItems(
 
         let year = '';
         let noteHtml = '';
+        let linkUrl = '';
         let isPublished = true;
         let storageBucket = 'fyfc-files';
         let parsedTitle: string | undefined;
@@ -604,12 +620,14 @@ export async function fetchPyqSubTabItems(
             const parsed = JSON.parse(rawInstr) as {
               year?: unknown;
               noteHtml?: unknown;
+              linkUrl?: unknown;
               isPublished?: unknown;
               storageBucket?: unknown;
               title?: unknown;
             };
             year = typeof parsed.year === 'string' ? parsed.year : '';
             noteHtml = typeof parsed.noteHtml === 'string' ? parsed.noteHtml : '';
+            linkUrl = typeof parsed.linkUrl === 'string' ? sanitizeExternalUrl(parsed.linkUrl) : '';
             isPublished =
               typeof parsed.isPublished === 'boolean' ? parsed.isPublished : true;
             storageBucket =
@@ -629,6 +647,7 @@ export async function fetchPyqSubTabItems(
           title: parsedTitle !== undefined ? parsedTitle : String(row.title || ''),
           year,
           noteHtml,
+          ...(linkUrl ? { linkUrl } : {}),
           filePath: typeof row.file_path === 'string' ? row.file_path : '',
           fileName: typeof row.file_name === 'string' ? row.file_name : '',
           storageBucket,
@@ -639,7 +658,7 @@ export async function fetchPyqSubTabItems(
       }
     }
 
-    // Include any pre-existing PYQ PDFs uploaded before sub-tabs under Tab 1 (KJ Somaiya)
+    // Include any pre-existing legacy PYQ PDFs under first sub-tab
     if (legacyRes.ok && legacyRes.papers.length > 0) {
       const existingPaths = new Set(items.map((it) => it.filePath).filter(Boolean));
       for (const paper of legacyRes.papers) {
@@ -695,6 +714,7 @@ export async function savePyqSubTabItem(params: {
   year: string;
   title: string;
   noteHtml: string;
+  linkUrl?: string;
   files: File[];
   isPublished: boolean;
 }): Promise<{
@@ -706,6 +726,7 @@ export async function savePyqSubTabItem(params: {
   const cleanYear = (params.year || '').trim();
   const cleanTitle = stripPdfExtension((params.title || '').trim());
   const cleanNote = (params.noteHtml || '').trim();
+  const cleanLink = sanitizeExternalUrl(params.linkUrl);
   const files = Array.isArray(params.files) ? params.files : [];
 
   // Validate any selected PDF files, but NEVER block if 0 files were selected
@@ -728,6 +749,7 @@ export async function savePyqSubTabItem(params: {
         title: cleanTitle,
         year: cleanYear,
         noteHtml: cleanNote,
+        ...(cleanLink ? { linkUrl: cleanLink } : {}),
         filePath: '',
         fileName: '',
         storageBucket: 'local',
@@ -754,6 +776,7 @@ export async function savePyqSubTabItem(params: {
       year: cleanYear,
       title: cleanTitle,
       noteHtml: cleanNote,
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
       isPublished: params.isPublished,
       storageBucket: 'fyfc-files',
     });
@@ -805,6 +828,7 @@ export async function savePyqSubTabItem(params: {
         title: perFileTitle,
         year: cleanYear,
         noteHtml: cleanNote,
+        ...(cleanLink ? { linkUrl: cleanLink } : {}),
         filePath: fakePath,
         fileName: rawFile.name,
         storageBucket: 'local',
@@ -858,6 +882,7 @@ export async function savePyqSubTabItem(params: {
       year: cleanYear,
       title: perFileTitle,
       noteHtml: cleanNote,
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
       isPublished: params.isPublished,
       storageBucket: resolved.bucket,
     });
@@ -892,12 +917,17 @@ export async function updatePyqSubTabItem(params: {
   year: string;
   title: string;
   noteHtml: string;
+  linkUrl?: string;
   isPublished: boolean;
   replacementFile?: File | null;
 }): Promise<{ ok: boolean; error?: string; compression?: PdfCompressionResult }> {
   const cleanYear = (params.year || '').trim();
   const cleanTitle = stripPdfExtension((params.title || '').trim());
   const cleanNote = (params.noteHtml || '').trim();
+  const cleanLink =
+    params.linkUrl !== undefined
+      ? sanitizeExternalUrl(params.linkUrl)
+      : sanitizeExternalUrl(params.item.linkUrl);
 
   if (params.item.isLegacy && params.item.legacyPaper) {
     const legacy = params.item.legacyPaper;
@@ -979,6 +1009,7 @@ export async function updatePyqSubTabItem(params: {
               title: cleanTitle,
               year: cleanYear,
               noteHtml: cleanNote,
+              linkUrl: cleanLink || undefined,
               filePath: nextFilePath,
               fileName: nextFileName,
               storageBucket: nextBucket,
@@ -996,6 +1027,7 @@ export async function updatePyqSubTabItem(params: {
     year: cleanYear,
     title: cleanTitle,
     noteHtml: cleanNote,
+    ...(cleanLink ? { linkUrl: cleanLink } : {}),
     isPublished: params.isPublished,
     storageBucket: nextBucket,
   });
@@ -1040,6 +1072,7 @@ export async function togglePyqSubTabItemPublish(
     year: item.year,
     title: item.title,
     noteHtml: item.noteHtml,
+    linkUrl: item.linkUrl,
     isPublished,
   });
 }

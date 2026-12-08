@@ -5,12 +5,14 @@ import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile } from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
+import { sanitizeExternalUrl } from './urlUtils';
 
 export interface TabTextBlock {
   id: string;
   tabId: string;
   heading: string;
   content: string;
+  linkUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -19,6 +21,7 @@ export interface TabPdfItem {
   id: string;
   tabId: string;
   title: string;
+  linkUrl?: string;
   filePath: string;
   fileName: string;
   storageBucket?: string;
@@ -63,13 +66,15 @@ function normalizeStore(raw: unknown): CustomTabContentStore {
       const tabId = typeof r.tabId === 'string' && r.tabId.trim() ? r.tabId.trim() : '';
       const heading = typeof r.heading === 'string' ? r.heading : '';
       const content = typeof r.content === 'string' ? r.content : '';
-      if (!id || !tabId || (!heading.trim() && !content.trim())) continue;
+      const linkUrl = typeof r.linkUrl === 'string' ? sanitizeExternalUrl(r.linkUrl) : '';
+      if (!id || !tabId || (!heading.trim() && !content.trim() && !linkUrl)) continue;
       const nowIso = new Date().toISOString();
       textBlocks.push({
         id,
         tabId,
         heading,
         content,
+        ...(linkUrl ? { linkUrl } : {}),
         createdAt: typeof r.createdAt === 'string' ? r.createdAt : nowIso,
         updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : nowIso,
       });
@@ -88,10 +93,12 @@ function normalizeStore(raw: unknown): CustomTabContentStore {
       const nowIso = new Date().toISOString();
       const rawTitle = typeof r.title === 'string' ? r.title : '';
       const fileName = typeof r.fileName === 'string' && r.fileName.trim() ? r.fileName : 'document.pdf';
+      const linkUrl = typeof r.linkUrl === 'string' ? sanitizeExternalUrl(r.linkUrl) : '';
       pdfItems.push({
         id,
         tabId,
         title: stripPdfExtension(rawTitle) || stripPdfExtension(fileName) || 'Document',
+        ...(linkUrl ? { linkUrl } : {}),
         filePath,
         fileName,
         storageBucket: typeof r.storageBucket === 'string' ? r.storageBucket : undefined,
@@ -106,6 +113,15 @@ function normalizeStore(raw: unknown): CustomTabContentStore {
     pdfItems,
     updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined,
   };
+}
+
+export function clearStaleCustomTabCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_STORE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function readLocalCustomTabStore(): CustomTabContentStore {
@@ -172,9 +188,8 @@ export async function fetchCustomTabStore(): Promise<{
   if (await isCurrentSessionBlockedStudent()) {
     return { ok: false, store: emptyStore() };
   }
-  const cached = readLocalCustomTabStore();
   if (!supabase) {
-    return { ok: true, store: cached };
+    return { ok: true, store: readLocalCustomTabStore() };
   }
 
   try {
@@ -214,10 +229,10 @@ export async function fetchCustomTabStore(): Promise<{
       }
     }
   } catch {
-    // Graceful fallback to local cache
+    // Graceful empty fallback when Supabase has no saved config yet
   }
 
-  return { ok: true, store: cached };
+  return { ok: true, store: emptyStore() };
 }
 
 async function persistCustomTabStore(
@@ -300,14 +315,17 @@ export async function addTabTextBlock(params: {
   tabId: string;
   heading: string;
   content: string;
+  linkUrl?: string;
 }): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
   const latest = await fetchCustomTabStore();
   const nowIso = new Date().toISOString();
+  const cleanLink = sanitizeExternalUrl(params.linkUrl);
   const block: TabTextBlock = {
     id: `txt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     tabId: params.tabId,
     heading: params.heading.trim(),
     content: params.content.trim(),
+    ...(cleanLink ? { linkUrl: cleanLink } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -319,16 +337,19 @@ export async function addTabTextBlock(params: {
 
 export async function updateTabTextBlock(
   id: string,
-  params: { heading: string; content: string }
+  params: { heading: string; content: string; linkUrl?: string }
 ): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
   const latest = await fetchCustomTabStore();
   const nowIso = new Date().toISOString();
+  const cleanLink =
+    params.linkUrl !== undefined ? sanitizeExternalUrl(params.linkUrl) : undefined;
   const textBlocks = latest.store.textBlocks.map((b) =>
     b.id === id
       ? {
           ...b,
           heading: params.heading.trim(),
           content: params.content.trim(),
+          linkUrl: cleanLink !== undefined ? cleanLink || undefined : b.linkUrl,
           updatedAt: nowIso,
         }
       : b
@@ -401,6 +422,7 @@ async function uploadTabPdfFile(
 export async function addTabPdfItem(params: {
   tabId: string;
   title: string;
+  linkUrl?: string;
   file: File;
 }): Promise<{
   ok: boolean;
@@ -423,11 +445,13 @@ export async function addTabPdfItem(params: {
     stripPdfExtension(params.title.trim()) ||
     stripPdfExtension(params.file.name) ||
     'Document';
+  const cleanLink = sanitizeExternalUrl(params.linkUrl);
 
   const nextPdf: TabPdfItem = {
     id: `pdf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     tabId: params.tabId,
     title: cleanTitle,
+    ...(cleanLink ? { linkUrl: cleanLink } : {}),
     filePath: uploaded.path,
     fileName: uploaded.fileName || params.file.name,
     storageBucket: uploaded.bucket,
@@ -448,7 +472,7 @@ export async function addTabPdfItem(params: {
 
 export async function updateTabPdfItem(
   item: TabPdfItem,
-  params: { title: string; file?: File | null }
+  params: { title: string; linkUrl?: string; file?: File | null }
 ): Promise<{
   ok: boolean;
   store: CustomTabContentStore;
@@ -491,11 +515,14 @@ export async function updateTabPdfItem(
 
   const latest = await fetchCustomTabStore();
   const nowIso = new Date().toISOString();
+  const cleanLink =
+    params.linkUrl !== undefined ? sanitizeExternalUrl(params.linkUrl) : undefined;
   const pdfItems = latest.store.pdfItems.map((p) =>
     p.id === item.id
       ? {
           ...p,
           title: cleanTitle,
+          linkUrl: cleanLink !== undefined ? cleanLink || undefined : p.linkUrl,
           filePath: nextPath,
           fileName: nextName,
           storageBucket: nextBucket,

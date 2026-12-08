@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import {
@@ -14,14 +15,18 @@ import {
   Upload,
   FileText,
   X,
+  ExternalLink,
+  Check,
+  GripHorizontal,
 } from 'lucide-react';
 import PdfCard from './PdfCard';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 import {
   type TabTextBlock,
   type TabPdfItem,
   type CustomTabContentStore,
-  readLocalCustomTabStore,
+  clearStaleCustomTabCache,
   fetchCustomTabStore,
   addTabTextBlock,
   updateTabTextBlock,
@@ -33,30 +38,61 @@ import {
   getHubFileViewUrl,
   downloadHubFile,
 } from '../lib/customTabContent';
+import {
+  applySavedOrder,
+  fetchPdfOrder,
+  reorderKeysByIndex,
+  reorderKeysByStep,
+  savePdfOrder,
+  subscribePdfOrder,
+} from '../lib/pdfOrder';
+import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import { validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
-let cachedCustomTabStore: CustomTabContentStore | null = null;
+const EMPTY_STORE: CustomTabContentStore = { textBlocks: [], pdfItems: [] };
 
 interface MemoCustomTabPdfCardProps {
   item: TabPdfItem;
   isAdmin: boolean;
   deleting: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onView: (item: TabPdfItem) => void;
   onEdit: (item: TabPdfItem) => void;
   onDownload: (item: TabPdfItem) => void;
   onDelete: (item: TabPdfItem) => void;
+  onMoveLeft: (id: string) => void;
+  onMoveRight: (id: string) => void;
+  onDragStartItem: (id: string) => void;
+  onDragOverItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragLeaveItem: (id: string) => void;
+  onDropOnItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoCustomTabPdfCard = memo(function MemoCustomTabPdfCard({
   item,
   isAdmin,
   deleting,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onView,
   onEdit,
   onDownload,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropOnItem,
+  onDragEndItem,
 }: MemoCustomTabPdfCardProps) {
   const handleResolveUrl = useCallback(async () => {
     const res = await getHubFileViewUrl(item.filePath, item.storageBucket);
@@ -79,10 +115,19 @@ const MemoCustomTabPdfCard = memo(function MemoCustomTabPdfCard({
     onDelete(item);
   }, [onDelete, item]);
 
+  const handleLeft = useCallback(() => {
+    onMoveLeft(item.id);
+  }, [onMoveLeft, item.id]);
+
+  const handleRight = useCallback(() => {
+    onMoveRight(item.id);
+  }, [onMoveRight, item.id]);
+
   return (
     <PdfCard
       title={item.title}
       fileName={item.fileName}
+      externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.filePath}`}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
@@ -91,6 +136,19 @@ const MemoCustomTabPdfCard = memo(function MemoCustomTabPdfCard({
       onDownload={isAdmin ? handleDownload : undefined}
       onDelete={isAdmin ? handleDelete : undefined}
       deleting={deleting}
+      showReorderControls={isAdmin}
+      canMoveLeft={canMoveLeft}
+      canMoveRight={canMoveRight}
+      onMoveLeft={isAdmin ? handleLeft : undefined}
+      onMoveRight={isAdmin ? handleRight : undefined}
+      draggable={isAdmin}
+      onDragStart={isAdmin ? () => onDragStartItem(item.id) : undefined}
+      onDragOver={isAdmin ? (e) => onDragOverItem(e, item.id) : undefined}
+      onDragLeave={isAdmin ? () => onDragLeaveItem(item.id) : undefined}
+      onDrop={isAdmin ? (e) => onDropOnItem(e, item.id) : undefined}
+      onDragEnd={isAdmin ? onDragEndItem : undefined}
+      isDragging={isDragging}
+      isDropTarget={isDropTarget}
     />
   );
 });
@@ -112,28 +170,26 @@ export default function CustomTabContentView({
   onOpenPdf,
   embedded = false,
 }: CustomTabContentViewProps) {
-  const [store, setStore] = useState<CustomTabContentStore>(
-    () => cachedCustomTabStore ?? readLocalCustomTabStore()
-  );
-  const [loading, setLoading] = useState<boolean>(
-    () => cachedCustomTabStore === null
-  );
+  const [store, setStore] = useState<CustomTabContentStore>(EMPTY_STORE);
+  const [loading, setLoading] = useState<boolean>(true);
   const [visiblePdfCount, setVisiblePdfCount] = useState(PDF_PAGE_SIZE);
   const [feedback, setFeedback] = useState<{
     type: 'error' | 'success';
     text: string;
   } | null>(null);
 
-  // Heading + Paragraph form state (with optional PDF attachment)
+  // Heading + Paragraph + optional Link + optional PDF form state
   const [headingInput, setHeadingInput] = useState('');
   const [paragraphInput, setParagraphInput] = useState('');
+  const [textLinkInput, setTextLinkInput] = useState('');
   const [textPdfFile, setTextPdfFile] = useState<File | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [savingText, setSavingText] = useState(false);
   const [deletingTextId, setDeletingTextId] = useState<string | null>(null);
 
-  // PDF upload form state
+  // PDF upload form state (with optional Link)
   const [pdfTitleInput, setPdfTitleInput] = useState('');
+  const [pdfLinkInput, setPdfLinkInput] = useState('');
   const [pdfFileInput, setPdfFileInput] = useState<File | null>(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [deletingPdfId, setDeletingPdfId] = useState<string | null>(null);
@@ -141,27 +197,37 @@ export default function CustomTabContentView({
   // PDF Edit modal state
   const [editingPdf, setEditingPdf] = useState<TabPdfItem | null>(null);
   const [editPdfTitle, setEditPdfTitle] = useState('');
+  const [editPdfLink, setEditPdfLink] = useState('');
   const [editPdfNewFile, setEditPdfNewFile] = useState<File | null>(null);
   const [savingPdfEdit, setSavingPdfEdit] = useState(false);
 
-  // Fetch custom tab store once (with module-level cache); never flicker on tab switch
+  // Admin PDF order state (persisted in Supabase)
+  const orderScopeKey = `customtab::${tabId}`;
+  const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>([]);
+  const [draftPdfOrder, setDraftPdfOrder] = useState<string[] | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [draggingPdfId, setDraggingPdfId] = useState<string | null>(null);
+  const [dragOverPdfId, setDragOverPdfId] = useState<string | null>(null);
+
+  // In-app delete confirmation modal
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
+    | { kind: 'text'; item: TabTextBlock }
+    | { kind: 'pdf'; item: TabPdfItem }
+    | null
+  >(null);
+
+  // Always fetch fresh store from Supabase (no stale local/module cache flash)
   useEffect(() => {
     let mounted = true;
+    clearStaleCustomTabCache();
+    setLoading(true);
     const syncStore = async () => {
       const res = await fetchCustomTabStore();
       if (!mounted) return;
-      cachedCustomTabStore = res.store;
-      setStore((prev) =>
-        JSON.stringify(prev) === JSON.stringify(res.store) ? prev : res.store
-      );
+      setStore(res.store);
       setLoading(false);
     };
-
-    if (cachedCustomTabStore === null) {
-      void syncStore();
-    } else {
-      setLoading(false);
-    }
+    void syncStore();
 
     const unsub = subscribeCustomTabStore(() => {
       void syncStore();
@@ -171,45 +237,175 @@ export default function CustomTabContentView({
       mounted = false;
       unsub();
     };
-  }, []);
+  }, [tabId]);
+
+  useEffect(() => {
+    let mounted = true;
+    setSavedPdfOrder([]);
+    setDraftPdfOrder(null);
+    setDraggingPdfId(null);
+    setDragOverPdfId(null);
+
+    const loadOrder = async () => {
+      const order = await fetchPdfOrder(orderScopeKey);
+      if (!mounted) return;
+      setSavedPdfOrder(order);
+    };
+    void loadOrder();
+
+    const unsub = subscribePdfOrder(orderScopeKey, () => {
+      void loadOrder();
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [orderScopeKey]);
 
   useEffect(() => {
     setFeedback(null);
     setEditingTextId(null);
     setHeadingInput('');
     setParagraphInput('');
+    setTextLinkInput('');
     setTextPdfFile(null);
     setPdfTitleInput('');
+    setPdfLinkInput('');
     setPdfFileInput(null);
     setVisiblePdfCount(PDF_PAGE_SIZE);
+    setConfirmDeleteTarget(null);
   }, [tabId]);
 
   const textBlocks = useMemo(
     () => store.textBlocks.filter((item) => item.tabId === tabId),
     [store.textBlocks, tabId]
   );
-  const pdfItems = useMemo(
+  const rawPdfItems = useMemo(
     () => store.pdfItems.filter((item) => item.tabId === tabId),
     [store.pdfItems, tabId]
   );
-  const visiblePdfItems = useMemo(
-    () => pdfItems.slice(0, visiblePdfCount),
-    [pdfItems, visiblePdfCount]
+  const orderedPdfItems = useMemo(
+    () => applySavedOrder(rawPdfItems, draftPdfOrder ?? savedPdfOrder, (item) => item.id),
+    [rawPdfItems, draftPdfOrder, savedPdfOrder]
   );
+  const visiblePdfItems = useMemo(
+    () => orderedPdfItems.slice(0, visiblePdfCount),
+    [orderedPdfItems, visiblePdfCount]
+  );
+
+  const hasOrderChanges = useMemo(
+    () =>
+      Boolean(
+        draftPdfOrder &&
+          JSON.stringify(draftPdfOrder) !== JSON.stringify(savedPdfOrder)
+      ),
+    [draftPdfOrder, savedPdfOrder]
+  );
+
+  const handleMovePdfStep = useCallback(
+    (id: string, direction: -1 | 1) => {
+      if (!isAdmin) return;
+      const baseKeys = orderedPdfItems.map((p) => p.id);
+      const next = reorderKeysByStep(baseKeys, baseKeys.indexOf(id), direction);
+      if (next !== baseKeys) {
+        setDraftPdfOrder(next);
+        setFeedback(null);
+      }
+    },
+    [isAdmin, orderedPdfItems]
+  );
+
+  const handleDragStartItem = useCallback(
+    (id: string) => {
+      if (!isAdmin) return;
+      setDraggingPdfId(id);
+    },
+    [isAdmin]
+  );
+
+  const handleDragOverItem = useCallback(
+    (e: DragEvent<HTMLElement>, id: string) => {
+      if (!isAdmin || !draggingPdfId) return;
+      e.preventDefault();
+      if (dragOverPdfId !== id) {
+        setDragOverPdfId(id);
+      }
+    },
+    [isAdmin, draggingPdfId, dragOverPdfId]
+  );
+
+  const handleDragLeaveItem = useCallback(
+    (id: string) => {
+      if (dragOverPdfId === id) {
+        setDragOverPdfId(null);
+      }
+    },
+    [dragOverPdfId]
+  );
+
+  const handleDropOnItem = useCallback(
+    (e: DragEvent<HTMLElement>, targetId: string) => {
+      e.preventDefault();
+      if (!isAdmin || !draggingPdfId || draggingPdfId === targetId) {
+        setDraggingPdfId(null);
+        setDragOverPdfId(null);
+        return;
+      }
+      const baseKeys = orderedPdfItems.map((p) => p.id);
+      const next = reorderKeysByIndex(
+        baseKeys,
+        baseKeys.indexOf(draggingPdfId),
+        baseKeys.indexOf(targetId)
+      );
+      setDraftPdfOrder(next);
+      setDraggingPdfId(null);
+      setDragOverPdfId(null);
+      setFeedback(null);
+    },
+    [isAdmin, draggingPdfId, orderedPdfItems]
+  );
+
+  const handleDragEndItem = useCallback(() => {
+    setDraggingPdfId(null);
+    setDragOverPdfId(null);
+  }, []);
+
+  const handleSavePdfOrder = async () => {
+    if (!isAdmin) return;
+    const keys = draftPdfOrder ?? orderedPdfItems.map((p) => p.id);
+    setSavingOrder(true);
+    setFeedback(null);
+    const res = await savePdfOrder(orderScopeKey, keys);
+    setSavingOrder(false);
+    if (!res.ok) {
+      setFeedback({ type: 'error', text: res.error || 'Unable to save PDF order.' });
+      return;
+    }
+    setSavedPdfOrder(keys);
+    setDraftPdfOrder(null);
+    setFeedback({ type: 'success', text: 'Saved Successfully' });
+  };
 
   const handleSaveText = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
     setFeedback(null);
 
+    const linkCheck = validateExternalUrlInput(textLinkInput);
+    if (!linkCheck.valid) {
+      setFeedback({ type: 'error', text: linkCheck.error || 'Invalid link URL.' });
+      return;
+    }
+
     const hasHeading = Boolean(headingInput.trim());
     const hasParagraph = Boolean(stripRichText(paragraphInput));
-    const hasText = hasHeading || hasParagraph;
+    const hasLink = Boolean(linkCheck.url);
+    const hasText = hasHeading || hasParagraph || hasLink;
 
     if (!hasText && !textPdfFile) {
       setFeedback({
         type: 'error',
-        text: 'Please write text/details or attach a PDF before saving.',
+        text: 'Please add Title, Info Text, Link, or a PDF before saving.',
       });
       return;
     }
@@ -221,11 +417,11 @@ export default function CustomTabContentView({
         const res = await updateTabTextBlock(editingTextId, {
           heading: headingInput,
           content: paragraphInput,
+          linkUrl: linkCheck.url,
         });
         latestStore = res.store;
         if (!res.ok) {
           setSavingText(false);
-          cachedCustomTabStore = latestStore;
           setStore(latestStore);
           setFeedback({ type: 'error', text: res.error || 'Unable to update.' });
           return;
@@ -236,12 +432,12 @@ export default function CustomTabContentView({
         const pdfRes = await addTabPdfItem({
           tabId,
           title: headingInput.trim(),
+          linkUrl: linkCheck.url || undefined,
           file: textPdfFile,
         });
         latestStore = pdfRes.store;
         if (!pdfRes.ok) {
           setSavingText(false);
-          cachedCustomTabStore = latestStore;
           setStore(latestStore);
           setFeedback({ type: 'error', text: pdfRes.error || 'Unable to attach PDF.' });
           return;
@@ -251,15 +447,15 @@ export default function CustomTabContentView({
         }
       }
       setSavingText(false);
-      cachedCustomTabStore = latestStore;
       setStore(latestStore);
       setEditingTextId(null);
       setHeadingInput('');
       setParagraphInput('');
+      setTextLinkInput('');
       setTextPdfFile(null);
       setFeedback({
         type: 'success',
-        text: `Content updated successfully.${attachCompText}`,
+        text: `Saved Successfully${attachCompText}`,
       });
       return;
     }
@@ -270,11 +466,11 @@ export default function CustomTabContentView({
         tabId,
         heading: headingInput,
         content: paragraphInput,
+        linkUrl: linkCheck.url || undefined,
       });
       latestStore = res.store;
       if (!res.ok) {
         setSavingText(false);
-        cachedCustomTabStore = latestStore;
         setStore(latestStore);
         setFeedback({ type: 'error', text: res.error || 'Unable to save.' });
         return;
@@ -286,12 +482,12 @@ export default function CustomTabContentView({
       const pdfRes = await addTabPdfItem({
         tabId,
         title: headingInput.trim(),
+        linkUrl: !hasText && linkCheck.url ? linkCheck.url : undefined,
         file: textPdfFile,
       });
       latestStore = pdfRes.store;
       if (!pdfRes.ok) {
         setSavingText(false);
-        cachedCustomTabStore = latestStore;
         setStore(latestStore);
         setFeedback({ type: 'error', text: pdfRes.error || 'Unable to attach PDF.' });
         return;
@@ -302,48 +498,33 @@ export default function CustomTabContentView({
     }
 
     setSavingText(false);
-    cachedCustomTabStore = latestStore;
     setStore(latestStore);
     setHeadingInput('');
     setParagraphInput('');
+    setTextLinkInput('');
     setTextPdfFile(null);
     setFeedback({
       type: 'success',
-      text:
-        (hasText && textPdfFile
-          ? 'Content and PDF added successfully.'
-          : textPdfFile
-          ? 'PDF attached successfully.'
-          : 'Heading / Paragraph added successfully.') + compInfo,
+      text: `Saved Successfully${compInfo}`,
     });
-  };
-
-  const handleDeleteText = async (block: TabTextBlock) => {
-    if (!isAdmin) return;
-    setDeletingTextId(block.id);
-    setFeedback(null);
-    const res = await deleteTabTextBlock(block.id);
-    setDeletingTextId(null);
-    cachedCustomTabStore = res.store;
-    setStore(res.store);
-    if (!res.ok) {
-      setFeedback({ type: 'error', text: res.error || 'Unable to delete.' });
-      return;
-    }
-    if (editingTextId === block.id) {
-      setEditingTextId(null);
-      setHeadingInput('');
-      setParagraphInput('');
-    }
-    setFeedback({ type: 'success', text: 'Deleted successfully.' });
   };
 
   const handleUploadPdf = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
     setFeedback(null);
-    if (!pdfFileInput && !pdfTitleInput.trim()) {
-      setFeedback({ type: 'error', text: 'Please enter a title or choose a PDF file.' });
+
+    const linkCheck = validateExternalUrlInput(pdfLinkInput);
+    if (!linkCheck.valid) {
+      setFeedback({ type: 'error', text: linkCheck.error || 'Invalid link URL.' });
+      return;
+    }
+
+    if (!pdfFileInput && !pdfTitleInput.trim() && !linkCheck.url) {
+      setFeedback({
+        type: 'error',
+        text: 'Please enter a Title, Link, or choose a PDF file.',
+      });
       return;
     }
 
@@ -353,48 +534,56 @@ export default function CustomTabContentView({
         tabId,
         heading: pdfTitleInput.trim(),
         content: '',
+        linkUrl: linkCheck.url || undefined,
       });
       setUploadingPdf(false);
-      cachedCustomTabStore = res.store;
       setStore(res.store);
       if (!res.ok) {
         setFeedback({ type: 'error', text: res.error || 'Unable to save.' });
         return;
       }
       setPdfTitleInput('');
-      setFeedback({ type: 'success', text: 'Added successfully.' });
+      setPdfLinkInput('');
+      setFeedback({ type: 'success', text: 'Saved Successfully' });
       return;
     }
 
     const res = await addTabPdfItem({
       tabId,
       title: pdfTitleInput,
+      linkUrl: linkCheck.url || undefined,
       file: pdfFileInput,
     });
     setUploadingPdf(false);
-    cachedCustomTabStore = res.store;
     setStore(res.store);
     if (!res.ok) {
       setFeedback({ type: 'error', text: res.error || 'Unable to attach PDF.' });
       return;
     }
     setPdfTitleInput('');
+    setPdfLinkInput('');
     setPdfFileInput(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setFeedback({ type: 'success', text: `PDF attached successfully.${compInfo}` });
+    setFeedback({ type: 'success', text: `Saved Successfully${compInfo}` });
   };
 
   const handleSavePdfEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !editingPdf) return;
 
+    const linkCheck = validateExternalUrlInput(editPdfLink);
+    if (!linkCheck.valid) {
+      setFeedback({ type: 'error', text: linkCheck.error || 'Invalid link URL.' });
+      return;
+    }
+
     setSavingPdfEdit(true);
     const res = await updateTabPdfItem(editingPdf, {
       title: editPdfTitle,
+      linkUrl: linkCheck.url,
       file: editPdfNewFile,
     });
     setSavingPdfEdit(false);
-    cachedCustomTabStore = res.store;
     setStore(res.store);
     if (!res.ok) {
       setFeedback({ type: 'error', text: res.error || 'Unable to update PDF.' });
@@ -402,9 +591,10 @@ export default function CustomTabContentView({
     }
     setEditingPdf(null);
     setEditPdfTitle('');
+    setEditPdfLink('');
     setEditPdfNewFile(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setFeedback({ type: 'success', text: `PDF updated successfully.${compInfo}` });
+    setFeedback({ type: 'success', text: `Saved Successfully${compInfo}` });
   };
 
   const handleViewPdf = useCallback(
@@ -417,6 +607,7 @@ export default function CustomTabContentView({
   const handleEditPdf = useCallback((item: TabPdfItem) => {
     setEditingPdf(item);
     setEditPdfTitle(item.title);
+    setEditPdfLink(item.linkUrl || '');
     setEditPdfNewFile(null);
     setFeedback(null);
   }, []);
@@ -429,23 +620,60 @@ export default function CustomTabContentView({
     );
   }, []);
 
-  const handleDeletePdf = useCallback(
-    async (item: TabPdfItem) => {
+  const handleRequestDeleteText = useCallback(
+    (block: TabTextBlock) => {
       if (!isAdmin) return;
-      setDeletingPdfId(item.id);
-      setFeedback(null);
-      const res = await deleteTabPdfItem(item);
-      setDeletingPdfId(null);
-      cachedCustomTabStore = res.store;
-      setStore(res.store);
-      if (!res.ok) {
-        setFeedback({ type: 'error', text: res.error || 'Unable to delete PDF.' });
-        return;
-      }
-      setFeedback({ type: 'success', text: 'PDF deleted successfully.' });
+      setConfirmDeleteTarget({ kind: 'text', item: block });
     },
     [isAdmin]
   );
+
+  const handleRequestDeletePdf = useCallback(
+    (item: TabPdfItem) => {
+      if (!isAdmin) return;
+      setConfirmDeleteTarget({ kind: 'pdf', item });
+    },
+    [isAdmin]
+  );
+
+  const handleConfirmDelete = async () => {
+    if (!isAdmin || !confirmDeleteTarget) return;
+    setFeedback(null);
+
+    if (confirmDeleteTarget.kind === 'text') {
+      const block = confirmDeleteTarget.item;
+      setDeletingTextId(block.id);
+      const res = await deleteTabTextBlock(block.id);
+      setDeletingTextId(null);
+      setStore(res.store);
+      setConfirmDeleteTarget(null);
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: res.error || 'Unable to delete.' });
+        return;
+      }
+      if (editingTextId === block.id) {
+        setEditingTextId(null);
+        setHeadingInput('');
+        setParagraphInput('');
+        setTextLinkInput('');
+        setTextPdfFile(null);
+      }
+      setFeedback({ type: 'success', text: 'Deleted successfully.' });
+      return;
+    }
+
+    const item = confirmDeleteTarget.item;
+    setDeletingPdfId(item.id);
+    const res = await deleteTabPdfItem(item);
+    setDeletingPdfId(null);
+    setStore(res.store);
+    setConfirmDeleteTarget(null);
+    if (!res.ok) {
+      setFeedback({ type: 'error', text: res.error || 'Unable to delete PDF.' });
+      return;
+    }
+    setFeedback({ type: 'success', text: 'Deleted successfully.' });
+  };
 
   const wrapperClass = embedded
     ? 'flex-1 min-h-0 flex flex-col gap-3.5'
@@ -481,7 +709,7 @@ export default function CustomTabContentView({
         </div>
       )}
 
-      {/* Admin-Only Forms: Write Heading/Paragraph & Attach PDF */}
+      {/* Admin-Only Forms: Info Text + Link + Optional PDF */}
       {isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 shrink-0">
           <form
@@ -489,19 +717,28 @@ export default function CustomTabContentView({
             className="lg:col-span-7 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
           >
             <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-              {editingTextId ? 'Update Heading & Paragraph' : 'Add Heading & Paragraph'}
+              {editingTextId ? 'Edit Info / Notes & Link' : 'Add Info / Notes & Link'}
             </div>
-            <input
-              type="text"
-              value={headingInput}
-              onChange={(e) => setHeadingInput(e.target.value)}
-              placeholder="Heading (e.g. Important Notice)"
-              className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={headingInput}
+                onChange={(e) => setHeadingInput(e.target.value)}
+                placeholder="Title / Heading (Optional)"
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+              <input
+                type="url"
+                value={textLinkInput}
+                onChange={(e) => setTextLinkInput(e.target.value)}
+                placeholder="Link URL (Optional, https://...)"
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
             <RichTextEditor
               value={paragraphInput}
               onChange={setParagraphInput}
-              placeholder="Write paragraph or details here..."
+              placeholder="Write info text, notes, or details here (Optional)..."
               minRows={3}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -555,6 +792,7 @@ export default function CustomTabContentView({
                       setEditingTextId(null);
                       setHeadingInput('');
                       setParagraphInput('');
+                      setTextLinkInput('');
                       setTextPdfFile(null);
                     }}
                     className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
@@ -572,7 +810,7 @@ export default function CustomTabContentView({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>
-                    {savingText ? 'Saving...' : editingTextId ? 'Update' : 'Add Content'}
+                    {savingText ? 'Saving...' : editingTextId ? 'Save Changes' : 'Add'}
                   </span>
                 </button>
               </div>
@@ -583,20 +821,27 @@ export default function CustomTabContentView({
             onSubmit={handleUploadPdf}
             className="lg:col-span-5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 flex flex-col justify-between gap-2.5"
           >
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                Attach PDF
+                Add PDF / Link
               </div>
               <input
                 type="text"
                 value={pdfTitleInput}
                 onChange={(e) => setPdfTitleInput(e.target.value)}
-                placeholder="PDF Title (e.g. Notice 2026)"
+                placeholder="Title (Optional, e.g. Notice 2026)"
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+              />
+              <input
+                type="url"
+                value={pdfLinkInput}
+                onChange={(e) => setPdfLinkInput(e.target.value)}
+                placeholder="Link URL (Optional, https://...)"
                 className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
               />
               <label className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
                 <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                <span className="truncate">{pdfFileInput?.name || 'Choose PDF File'}</span>
+                <span className="truncate">{pdfFileInput?.name || 'Choose PDF File (Optional)'}</span>
                 <input
                   type="file"
                   accept="application/pdf,.pdf"
@@ -634,15 +879,15 @@ export default function CustomTabContentView({
                 }}
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingPdf ? 'Uploading...' : 'Attach PDF'}</span>
+                <span>{uploadingPdf ? 'Saving...' : 'Add'}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Content Display */}
-      {loading && textBlocks.length === 0 && pdfItems.length === 0 ? (
+      {/* Content Display: Info Text + Link ON TOP, PDFs BELOW */}
+      {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label={`Loading ${tabTitle}`}>
           {[0, 1, 2].map((idx) => (
             <div
@@ -655,95 +900,160 @@ export default function CustomTabContentView({
             </div>
           ))}
         </div>
-      ) : textBlocks.length === 0 && pdfItems.length === 0 ? (
+      ) : textBlocks.length === 0 && orderedPdfItems.length === 0 ? (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300 flex flex-col items-center gap-2">
           <FileText className="w-6 h-6 text-[#7C3AED]/70" />
           <span>No content or PDFs added to {tabTitle} yet.</span>
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Headings & Paragraphs */}
+          {/* Info Text + Links ON TOP */}
           {textBlocks.length > 0 && (
             <div className="space-y-2.5">
-              {textBlocks.map((block) => (
-                <div
-                  key={block.id}
-                  className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-1.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    {block.heading ? (
-                      <h3 className="text-[14.5px] font-bold text-[#0F172A] dark:text-white">
-                        {block.heading}
-                      </h3>
-                    ) : (
-                      <div />
+              {textBlocks.map((block) => {
+                const safeLink = sanitizeExternalUrl(block.linkUrl);
+                return (
+                  <div
+                    key={block.id}
+                    className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      {block.heading ? (
+                        <h3 className="text-[14.5px] font-bold text-[#0F172A] dark:text-white">
+                          {block.heading}
+                        </h3>
+                      ) : (
+                        <div />
+                      )}
+
+                      {isAdmin && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTextId(block.id);
+                              setHeadingInput(block.heading);
+                              setParagraphInput(block.content);
+                              setTextLinkInput(block.linkUrl || '');
+                              setTextPdfFile(null);
+                              setFeedback(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                            aria-label="Edit info item"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingTextId === block.id}
+                            onClick={() => handleRequestDeleteText(block)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] cursor-pointer disabled:opacity-50"
+                            aria-label="Delete info item"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {block.content && (
+                      <RichTextDisplay
+                        value={block.content}
+                        className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
+                      />
                     )}
 
-                    {isAdmin && (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingTextId(block.id);
-                            setHeadingInput(block.heading);
-                            setParagraphInput(block.content);
-                            setFeedback(null);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                          aria-label="Edit paragraph"
+                    {safeLink && (
+                      <div>
+                        <a
+                          href={safeLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
                         >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingTextId === block.id}
-                          onClick={() => handleDeleteText(block)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] cursor-pointer disabled:opacity-50"
-                          aria-label="Delete paragraph"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
-                        </button>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          <span>Open Link</span>
+                        </a>
                       </div>
                     )}
                   </div>
-
-                  {block.content && (
-                    <RichTextDisplay
-                      value={block.content}
-                      className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
-                    />
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          {/* Attached PDFs */}
-          {pdfItems.length > 0 && (
+          {/* Attached PDFs BELOW */}
+          {orderedPdfItems.length > 0 && (
             <div className="space-y-4">
+              {isAdmin && orderedPdfItems.length > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2">
+                  <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#64748B] dark:text-slate-300">
+                    <GripHorizontal className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                    <span>
+                      Use Left / Right arrows or Drag &amp; Drop PDFs to reorder, then click SAVE ORDER.
+                    </span>
+                  </div>
+                  {hasOrderChanges && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={savingOrder}
+                        onClick={() => setDraftPdfOrder(null)}
+                        className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                      >
+                        Discard
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingOrder}
+                        onClick={() => void handleSavePdfOrder()}
+                        className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                        style={{
+                          background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {visiblePdfItems.map((item) => (
+                {visiblePdfItems.map((item, idx) => (
                   <MemoCustomTabPdfCard
                     key={item.id}
                     item={item}
                     isAdmin={isAdmin}
                     deleting={deletingPdfId === item.id}
+                    canMoveLeft={isAdmin && idx > 0}
+                    canMoveRight={isAdmin && idx < orderedPdfItems.length - 1}
+                    isDragging={draggingPdfId === item.id}
+                    isDropTarget={dragOverPdfId === item.id && draggingPdfId !== item.id}
                     onView={handleViewPdf}
                     onEdit={handleEditPdf}
                     onDownload={handleDownloadPdf}
-                    onDelete={handleDeletePdf}
+                    onDelete={handleRequestDeletePdf}
+                    onMoveLeft={(id) => handleMovePdfStep(id, -1)}
+                    onMoveRight={(id) => handleMovePdfStep(id, 1)}
+                    onDragStartItem={handleDragStartItem}
+                    onDragOverItem={handleDragOverItem}
+                    onDragLeaveItem={handleDragLeaveItem}
+                    onDropOnItem={handleDropOnItem}
+                    onDragEndItem={handleDragEndItem}
                   />
                 ))}
               </div>
 
-              {pdfItems.length > PDF_PAGE_SIZE && (
+              {orderedPdfItems.length > PDF_PAGE_SIZE && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                    Showing {visiblePdfItems.length} of {pdfItems.length} PDFs
+                    Showing {visiblePdfItems.length} of {orderedPdfItems.length} PDFs
                   </span>
-                  {visiblePdfCount < pdfItems.length && (
+                  {visiblePdfCount < orderedPdfItems.length && (
                     <button
                       type="button"
                       onClick={() => setVisiblePdfCount((prev) => prev + PDF_PAGE_SIZE)}
@@ -753,7 +1063,7 @@ export default function CustomTabContentView({
                           'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                       }}
                     >
-                      Load More PDFs ({pdfItems.length - visiblePdfCount} more)
+                      Load More PDFs ({orderedPdfItems.length - visiblePdfCount} more)
                     </button>
                   )}
                 </div>
@@ -784,6 +1094,7 @@ export default function CustomTabContentView({
                 onClick={() => {
                   setEditingPdf(null);
                   setEditPdfTitle('');
+                  setEditPdfLink('');
                   setEditPdfNewFile(null);
                 }}
                 className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#64748B] dark:text-slate-300 cursor-pointer"
@@ -795,13 +1106,26 @@ export default function CustomTabContentView({
 
             <div className="space-y-1">
               <label className="text-[12px] font-semibold text-[#475569] dark:text-slate-300">
-                PDF Title
+                Title (Optional)
               </label>
               <input
                 type="text"
                 value={editPdfTitle}
                 onChange={(e) => setEditPdfTitle(e.target.value)}
                 placeholder="PDF Title (Optional)"
+                className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[12px] font-semibold text-[#475569] dark:text-slate-300">
+                Link URL (Optional)
+              </label>
+              <input
+                type="url"
+                value={editPdfLink}
+                onChange={(e) => setEditPdfLink(e.target.value)}
+                placeholder="https://... (Optional)"
                 className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
               />
             </div>
@@ -848,6 +1172,7 @@ export default function CustomTabContentView({
                 onClick={() => {
                   setEditingPdf(null);
                   setEditPdfTitle('');
+                  setEditPdfLink('');
                   setEditPdfNewFile(null);
                 }}
                 className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
@@ -862,11 +1187,36 @@ export default function CustomTabContentView({
                   background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                 }}
               >
-                {savingPdfEdit ? 'Saving...' : 'Update PDF'}
+                {savingPdfEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
         </div>
+      )}
+
+      {/* Admin Delete Confirmation Modal */}
+      {isAdmin && (
+        <ConfirmDeleteModal
+          open={Boolean(confirmDeleteTarget)}
+          title={
+            confirmDeleteTarget?.kind === 'pdf' ? 'Delete PDF' : 'Delete Item'
+          }
+          message="Are you sure?"
+          itemLabel={
+            confirmDeleteTarget?.kind === 'pdf'
+              ? confirmDeleteTarget.item.title
+              : confirmDeleteTarget?.item.heading || undefined
+          }
+          confirmText="Yes"
+          cancelText="No"
+          loading={Boolean(deletingTextId || deletingPdfId)}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => {
+            if (!deletingTextId && !deletingPdfId) {
+              setConfirmDeleteTarget(null);
+            }
+          }}
+        />
       )}
     </>
   );
@@ -877,3 +1227,4 @@ export default function CustomTabContentView({
 
   return <section className={wrapperClass}>{content}</section>;
 }
+

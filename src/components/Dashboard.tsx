@@ -1,4 +1,4 @@
-import { Fragment, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo, type FormEvent } from 'react';
+import { Fragment, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo, type DragEvent, type FormEvent } from 'react';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import {
   Home,
@@ -43,6 +43,8 @@ import {
   XCircle,
   Paperclip,
   GripVertical,
+  GripHorizontal,
+  ExternalLink,
   ArrowUp,
   ArrowDown,
   EyeOff,
@@ -259,6 +261,24 @@ import {
   subscribeGlobalThemeMode,
   type GlobalThemeMode,
 } from '../lib/themeConfig';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { clearStaleSubjectTabsCache } from '../lib/subjectTabsConfig';
+import { clearStalePyqTabsCache } from '../lib/pyqSubTabs';
+import { clearStaleGcTabsCache } from '../lib/googleClassroom';
+import { clearStaleCustomTabCache } from '../lib/customTabContent';
+import {
+  applySavedOrder,
+  fetchPdfOrder,
+  reorderKeysByIndex,
+  reorderKeysByStep,
+  savePdfOrder,
+  subscribePdfOrder,
+} from '../lib/pdfOrder';
+import {
+  parseContentWithLink,
+  sanitizeExternalUrl,
+  validateExternalUrlInput,
+} from '../lib/urlUtils';
 
 type NavTab = SidebarMenuTabId | 'evs_project' | 'rules';
 
@@ -293,6 +313,19 @@ interface MemoEvsPdfCardProps {
   onOpenHubFile: (filePath: string, title: string, storageBucket?: string) => void;
   onEdit: (item: EvsProjectItem) => void;
   onDelete: (item: EvsProjectItem) => void;
+  showReorderControls?: boolean;
+  canMoveLeft?: boolean;
+  canMoveRight?: boolean;
+  onMoveLeft?: () => void;
+  onMoveRight?: () => void;
+  draggable?: boolean;
+  onDragStart?: () => void;
+  onDragOver?: (e: DragEvent<HTMLElement>) => void;
+  onDragLeave?: () => void;
+  onDrop?: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
+  isDragging?: boolean;
+  isDropTarget?: boolean;
 }
 
 const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
@@ -302,6 +335,19 @@ const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
   onOpenHubFile,
   onEdit,
   onDelete,
+  showReorderControls = false,
+  canMoveLeft = false,
+  canMoveRight = false,
+  onMoveLeft,
+  onMoveRight,
+  draggable = false,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+  isDragging = false,
+  isDropTarget = false,
 }: MemoEvsPdfCardProps) {
   const cardTitle = item.display_title || stripPdfExtension(item.title);
   const handleResolveUrl = useCallback(async () => {
@@ -336,6 +382,7 @@ const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
     <PdfCard
       title={cardTitle}
       fileName={item.file_name}
+      externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.file_path || ''}`}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
@@ -344,6 +391,19 @@ const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
       onDownload={isAdmin && item.file_path ? handleDownload : undefined}
       onDelete={isAdmin ? handleDelete : undefined}
       deleting={deleting}
+      showReorderControls={showReorderControls}
+      canMoveLeft={canMoveLeft}
+      canMoveRight={canMoveRight}
+      onMoveLeft={onMoveLeft}
+      onMoveRight={onMoveRight}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      isDragging={isDragging}
+      isDropTarget={isDropTarget}
     />
   );
 });
@@ -705,6 +765,7 @@ export default function Dashboard(props: DashboardProps) {
         defaultMessage: string;
         title: string;
         content: string;
+        linkUrl?: string;
         file?: File | null;
       }
     | {
@@ -713,6 +774,7 @@ export default function Dashboard(props: DashboardProps) {
         defaultMessage: string;
         title: string;
         notes?: string;
+        linkUrl?: string;
         file: File | null;
       }
     | {
@@ -827,17 +889,26 @@ export default function Dashboard(props: DashboardProps) {
   const [evsFeedback, setEvsFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [evsTitle, setEvsTitle] = useState('');
   const [evsContent, setEvsContent] = useState('');
+  const [evsLink, setEvsLink] = useState('');
   const [evsInstructionFile, setEvsInstructionFile] = useState<File | null>(null);
   const [editingEvsId, setEditingEvsId] = useState<string | null>(null);
   const [evsFileTitle, setEvsFileTitle] = useState('');
   const [evsFileNotes, setEvsFileNotes] = useState('');
+  const [evsFileLink, setEvsFileLink] = useState('');
   const [evsFile, setEvsFile] = useState<File | null>(null);
   const [evsSaving, setEvsSaving] = useState(false);
   const [deletingEvsId, setDeletingEvsId] = useState<string | null>(null);
+  const [confirmEvsDeleteItem, setConfirmEvsDeleteItem] = useState<EvsProjectItem | null>(null);
   const [editingEvsFileItem, setEditingEvsFileItem] = useState<EvsProjectItem | null>(null);
   const [editEvsFileTitle, setEditEvsFileTitle] = useState('');
+  const [editEvsFileLink, setEditEvsFileLink] = useState('');
   const [editEvsNewFile, setEditEvsNewFile] = useState<File | null>(null);
   const [savingEvsFileEdit, setSavingEvsFileEdit] = useState(false);
+  const [savedEvsPdfOrder, setSavedEvsPdfOrder] = useState<string[]>([]);
+  const [draftEvsPdfOrder, setDraftEvsPdfOrder] = useState<string[] | null>(null);
+  const [savingEvsOrder, setSavingEvsOrder] = useState(false);
+  const [draggingEvsId, setDraggingEvsId] = useState<string | null>(null);
+  const [dragOverEvsId, setDragOverEvsId] = useState<string | null>(null);
 
   // Examination Time Tables state
   const [examTab, setExamTab] = useState<ExamTimetableType>('unit_test_2');
@@ -980,6 +1051,14 @@ export default function Dashboard(props: DashboardProps) {
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
+  }, []);
+
+  // Wipe stale tab-name caches on load so Supabase DB acts as Single Source of Truth
+  useEffect(() => {
+    clearStaleSubjectTabsCache();
+    clearStalePyqTabsCache();
+    clearStaleGcTabsCache();
+    clearStaleCustomTabCache();
   }, []);
 
   // Load & live-sync Manage Subjects catalog
@@ -1469,18 +1548,23 @@ export default function Dashboard(props: DashboardProps) {
     };
   }, [isAdmin]);
 
-  // Load EVS Project items when viewing EVS Project section (skeleton only on first load)
+  // Load EVS Project items & PDF order when viewing EVS Project section (skeleton only on first load)
   useEffect(() => {
     if (activeTab !== 'evs_project') return;
     if (!hasLiveAccount) {
       setEvsItems([]);
+      setSavedEvsPdfOrder([]);
+      setDraftEvsPdfOrder(null);
       setEvsLoading(false);
       return;
     }
     let active = true;
     async function loadEvs(showSpinner = false) {
       if (showSpinner && active && !evsLoadedOnceRef.current) setEvsLoading(true);
-      const res = await fetchEvsProjectItems();
+      const [res, order] = await Promise.all([
+        fetchEvsProjectItems(),
+        fetchPdfOrder('evs::files'),
+      ]);
       if (!active) return;
       evsLoadedOnceRef.current = true;
       if (res.ok) {
@@ -1490,15 +1574,25 @@ export default function Dashboard(props: DashboardProps) {
       } else if (res.error) {
         setEvsFeedback({ type: 'error', text: res.error });
       }
+      setSavedEvsPdfOrder(order);
+      setDraftEvsPdfOrder(null);
       setEvsLoading(false);
     }
     void loadEvs(!evsLoadedOnceRef.current);
     const unsubscribe = subscribeEvsProjectItems(() => {
       void loadEvs(false);
     });
+    const unsubOrder = subscribePdfOrder('evs::files', () => {
+      void fetchPdfOrder('evs::files').then((nextOrder) => {
+        if (!active) return;
+        setSavedEvsPdfOrder(nextOrder);
+        setDraftEvsPdfOrder(null);
+      });
+    });
     return () => {
       active = false;
       unsubscribe();
+      unsubOrder();
     };
   }, [activeTab, hasLiveAccount]);
 
@@ -2188,6 +2282,7 @@ export default function Dashboard(props: DashboardProps) {
       const res = await createEvsInstruction({
         title: item.title,
         content: item.content,
+        linkUrl: item.linkUrl,
         file: item.file ?? null,
       });
       if (!res.ok) return { ok: false, error: res.error || 'Unable to save instruction.' };
@@ -2205,13 +2300,13 @@ export default function Dashboard(props: DashboardProps) {
       }
       setEvsTitle('');
       setEvsContent('');
+      setEvsLink('');
       setEvsInstructionFile(null);
       setEvsFeedback({
         type: 'success',
-        text: cleanAnnouncement
-          ? 'EVS content published and announced to students.'
-          : 'EVS content published.',
+        text: 'Saved Successfully',
       });
+      showDashboardToast('Saved Successfully');
       const refreshed = await fetchEvsProjectItems();
       if (refreshed.ok) setEvsItems(refreshed.items);
       return { ok: true, warning };
@@ -2221,14 +2316,17 @@ export default function Dashboard(props: DashboardProps) {
       if (item.file) {
         const res = await uploadEvsProjectFile({
           title: item.title,
+          content: item.notes || '',
+          linkUrl: item.linkUrl,
           file: item.file,
         });
         if (!res.ok) return { ok: false, error: res.error || 'Unable to upload file.' };
       }
-      if ((item.notes && stripRichText(item.notes)) || !item.file) {
+      if ((item.notes && stripRichText(item.notes)) || item.linkUrl || !item.file) {
         const textRes = await createEvsInstruction({
           title: item.title,
           content: item.notes || '',
+          linkUrl: item.linkUrl,
         });
         if (!textRes.ok) {
           return { ok: false, error: textRes.error || 'Unable to save EVS details.' };
@@ -2248,13 +2346,13 @@ export default function Dashboard(props: DashboardProps) {
       }
       setEvsFileTitle('');
       setEvsFileNotes('');
+      setEvsFileLink('');
       setEvsFile(null);
       setEvsFeedback({
         type: 'success',
-        text: cleanAnnouncement
-          ? 'EVS content published and announced to students.'
-          : 'EVS content published.',
+        text: 'Saved Successfully',
       });
+      showDashboardToast('Saved Successfully');
       const refreshed = await fetchEvsProjectItems();
       if (refreshed.ok) setEvsItems(refreshed.items);
       return { ok: true, warning };
@@ -2426,11 +2524,19 @@ export default function Dashboard(props: DashboardProps) {
         ? `${draft.subject_name} - ${draft.section_label || 'Exam Portion'}`
         : draft.section_label || 'Exam Portion';
     } else if (draft.section_type === 'evs_instruction') {
-      const res = await createEvsInstruction({ title: draft.title, content: draft.content });
+      const parsedDraft = parseContentWithLink(draft.content);
+      const draftLink = typeof meta.link_url === 'string' && meta.link_url ? meta.link_url : parsedDraft.linkUrl;
+      const res = await createEvsInstruction({
+        title: draft.title,
+        content: parsedDraft.content,
+        linkUrl: draftLink,
+      });
       if (!res.ok) return { ok: false, error: res.error || 'Unable to publish EVS Instruction.' };
       if (typeof meta.file_path === 'string' && meta.file_path) {
         await createEvsFileFromExisting({
           title: draft.title,
+          notes: parsedDraft.content,
+          linkUrl: draftLink,
           filePath: meta.file_path,
           fileName: typeof meta.file_name === 'string' ? meta.file_name : `${draft.title}.pdf`,
           storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
@@ -2439,19 +2545,24 @@ export default function Dashboard(props: DashboardProps) {
       targetTab = 'evs_project';
       sectionNameForAnn = 'EVS Project';
     } else if (draft.section_type === 'evs_file') {
+      const parsedDraft = parseContentWithLink(draft.content);
+      const draftLink = typeof meta.link_url === 'string' && meta.link_url ? meta.link_url : parsedDraft.linkUrl;
       if (typeof meta.file_path === 'string' && meta.file_path) {
         const res = await createEvsFileFromExisting({
           title: draft.title,
+          notes: parsedDraft.content,
+          linkUrl: draftLink,
           filePath: meta.file_path,
           fileName: String(meta.file_name || `${draft.title}.pdf`),
           storageBucket: typeof meta.storage_bucket === 'string' ? meta.storage_bucket : undefined,
         });
         if (!res.ok) return { ok: false, error: res.error || 'Unable to publish EVS file.' };
       }
-      if (draft.content || !(typeof meta.file_path === 'string' && meta.file_path)) {
+      if (parsedDraft.content || draftLink || !(typeof meta.file_path === 'string' && meta.file_path)) {
         const textRes = await createEvsInstruction({
           title: draft.title,
-          content: draft.content,
+          content: parsedDraft.content,
+          linkUrl: draftLink,
         });
         if (!textRes.ok) return { ok: false, error: textRes.error || 'Unable to publish EVS info.' };
       }
@@ -2548,13 +2659,16 @@ export default function Dashboard(props: DashboardProps) {
     }
 
     if (item.kind === 'evs_instruction') {
-      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string; link_url?: string } = {
+        ...(item.linkUrl ? { link_url: item.linkUrl } : {}),
+      };
       if (item.file) {
         const up = await uploadDraftFile('drafts/evs-files', item.file);
         if (!up.ok || !up.path || !up.bucket) {
           return { ok: false, error: up.error || 'Unable to save draft file.' };
         }
         fileMeta = {
+          ...fileMeta,
           file_path: up.path,
           file_name: up.fileName || item.file.name,
           storage_bucket: up.bucket,
@@ -2571,16 +2685,20 @@ export default function Dashboard(props: DashboardProps) {
       if (!res.ok) return { ok: false, error: res.error };
       setEvsTitle('');
       setEvsContent('');
+      setEvsLink('');
       setEvsInstructionFile(null);
       setEvsFeedback({ type: 'success', text: 'EVS Instruction saved to Drafts (Admins only).' });
     } else if (item.kind === 'evs_file') {
-      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+      let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string; link_url?: string } = {
+        ...(item.linkUrl ? { link_url: item.linkUrl } : {}),
+      };
       if (item.file) {
         const up = await uploadDraftFile('drafts/evs-files', item.file);
         if (!up.ok || !up.path || !up.bucket) {
           return { ok: false, error: up.error || 'Unable to save draft file.' };
         }
         fileMeta = {
+          ...fileMeta,
           file_path: up.path,
           file_name: up.fileName || item.file.name,
           storage_bucket: up.bucket,
@@ -2597,6 +2715,7 @@ export default function Dashboard(props: DashboardProps) {
       if (!res.ok) return { ok: false, error: res.error };
       setEvsFileTitle('');
       setEvsFileNotes('');
+      setEvsFileLink('');
       setEvsFile(null);
       setEvsFeedback({ type: 'success', text: 'EVS File saved to Drafts (Admins only).' });
     } else if (item.kind === 'exam_timetable') {
@@ -2795,12 +2914,21 @@ export default function Dashboard(props: DashboardProps) {
   const handleSaveEvsInstruction = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
-    const hasTitle = Boolean(evsTitle.trim());
-    const hasContent = Boolean(stripRichText(evsContent));
-    if (!hasTitle && !hasContent && !evsInstructionFile && !editingEvsId) {
+    const linkCheck = validateExternalUrlInput(evsLink);
+    if (!linkCheck.valid) {
       setEvsFeedback({
         type: 'error',
-        text: 'Please write an instruction/title or attach a file.',
+        text: linkCheck.error || 'Please enter a valid http:// or https:// link.',
+      });
+      return;
+    }
+    const cleanLink = linkCheck.url || undefined;
+    const hasTitle = Boolean(evsTitle.trim());
+    const hasContent = Boolean(stripRichText(evsContent));
+    if (!hasTitle && !hasContent && !cleanLink && !evsInstructionFile && !editingEvsId) {
+      setEvsFeedback({
+        type: 'error',
+        text: 'Please add a title, info text, link, or PDF file.',
       });
       return;
     }
@@ -2815,6 +2943,7 @@ export default function Dashboard(props: DashboardProps) {
       const res = await updateEvsInstruction(editingEvsId, {
         title: cleanTitle,
         content: evsContent,
+        linkUrl: cleanLink ?? '',
         file: evsInstructionFile,
       });
       setEvsSaving(false);
@@ -2824,9 +2953,11 @@ export default function Dashboard(props: DashboardProps) {
       }
       setEvsTitle('');
       setEvsContent('');
+      setEvsLink('');
       setEvsInstructionFile(null);
       setEditingEvsId(null);
-      setEvsFeedback({ type: 'success', text: 'Instruction updated.' });
+      setEvsFeedback({ type: 'success', text: 'Saved Successfully' });
+      showDashboardToast('Saved Successfully');
       const refreshed = await fetchEvsProjectItems();
       if (refreshed.ok) setEvsItems(refreshed.items);
       return;
@@ -2837,12 +2968,13 @@ export default function Dashboard(props: DashboardProps) {
       kind: 'evs_instruction',
       title: cleanTitle,
       content: evsContent.trim(),
+      linkUrl: cleanLink,
       file: evsInstructionFile,
       preview: {
         contentTitle: cleanTitle,
         sectionName: 'EVS Project Instruction',
         fileName: evsInstructionFile?.name,
-        textPreview: evsContent.trim() || undefined,
+        textPreview: [evsContent.trim(), cleanLink].filter(Boolean).join('\n') || undefined,
       },
       defaultMessage: `New EVS Project update posted: ${cleanTitle}`,
     });
@@ -2851,12 +2983,21 @@ export default function Dashboard(props: DashboardProps) {
   const handleUploadEvsFile = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
-    const hasTitle = Boolean(evsFileTitle.trim());
-    const hasNotes = Boolean(stripRichText(evsFileNotes));
-    if (!evsFile && !hasTitle && !hasNotes) {
+    const linkCheck = validateExternalUrlInput(evsFileLink);
+    if (!linkCheck.valid) {
       setEvsFeedback({
         type: 'error',
-        text: 'Please enter a title/text or choose a file to publish.',
+        text: linkCheck.error || 'Please enter a valid http:// or https:// link.',
+      });
+      return;
+    }
+    const cleanLink = linkCheck.url || undefined;
+    const hasTitle = Boolean(evsFileTitle.trim());
+    const hasNotes = Boolean(stripRichText(evsFileNotes));
+    if (!evsFile && !hasTitle && !hasNotes && !cleanLink) {
+      setEvsFeedback({
+        type: 'error',
+        text: 'Please add a title, info text, link, or PDF file.',
       });
       return;
     }
@@ -2869,40 +3010,49 @@ export default function Dashboard(props: DashboardProps) {
       kind: 'evs_file',
       title: cleanTitle,
       notes: evsFileNotes.trim(),
+      linkUrl: cleanLink,
       file: evsFile,
       preview: {
         contentTitle: cleanTitle,
         sectionName: evsFile ? 'EVS Project File / PDF' : 'EVS Project Information',
         fileName: evsFile?.name,
-        textPreview: evsFileNotes.trim() || undefined,
+        textPreview: [evsFileNotes.trim(), cleanLink].filter(Boolean).join('\n') || undefined,
       },
       defaultMessage: `New EVS Project update posted: ${cleanTitle}`,
     });
   };
 
   const handleDeleteEvsItem = useCallback(
-    async (item: EvsProjectItem) => {
+    (item: EvsProjectItem) => {
       if (!isAdmin) return;
-      setDeletingEvsId(item.id);
-      setEvsFeedback(null);
-      const res = await deleteEvsProjectItem(item);
-      setDeletingEvsId(null);
-      if (!res.ok) {
-        setEvsFeedback({ type: 'error', text: res.error || 'Unable to delete item.' });
-        return;
-      }
-      setEvsFeedback({ type: 'success', text: 'Item deleted.' });
-      const refreshed = await fetchEvsProjectItems();
-      if (refreshed.ok) setEvsItems(refreshed.items);
+      setConfirmEvsDeleteItem(item);
     },
     [isAdmin]
   );
+
+  const handleConfirmDeleteEvsItem = useCallback(async () => {
+    if (!isAdmin || !confirmEvsDeleteItem) return;
+    const target = confirmEvsDeleteItem;
+    setDeletingEvsId(target.id);
+    setEvsFeedback(null);
+    const res = await deleteEvsProjectItem(target);
+    setDeletingEvsId(null);
+    setConfirmEvsDeleteItem(null);
+    if (!res.ok) {
+      setEvsFeedback({ type: 'error', text: res.error || 'Unable to delete item.' });
+      return;
+    }
+    setEvsFeedback({ type: 'success', text: 'Item deleted.' });
+    const refreshed = await fetchEvsProjectItems();
+    if (refreshed.ok) setEvsItems(refreshed.items);
+  }, [isAdmin, confirmEvsDeleteItem]);
 
   const handleOpenEditEvsFile = useCallback(
     (item: EvsProjectItem) => {
       if (!isAdmin) return;
       setEditingEvsFileItem(item);
       setEditEvsFileTitle(item.display_title || stripPdfExtension(item.title));
+      setEditEvsFileLink(item.linkUrl || '');
       setEditEvsNewFile(null);
       setEvsFeedback(null);
     },
@@ -2912,6 +3062,14 @@ export default function Dashboard(props: DashboardProps) {
   const handleSaveEvsFileEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !editingEvsFileItem) return;
+    const linkCheck = validateExternalUrlInput(editEvsFileLink);
+    if (!linkCheck.valid) {
+      setEvsFeedback({
+        type: 'error',
+        text: linkCheck.error || 'Please enter a valid http:// or https:// link.',
+      });
+      return;
+    }
     setSavingEvsFileEdit(true);
     setEvsFeedback(null);
     const res = await updateEvsProjectFile(editingEvsFileItem, {
@@ -2920,6 +3078,7 @@ export default function Dashboard(props: DashboardProps) {
         editEvsNewFile?.name.replace(/\.[^.]+$/, '') ||
         editingEvsFileItem.display_title ||
         editingEvsFileItem.title,
+      linkUrl: linkCheck.url,
       file: editEvsNewFile,
     });
     setSavingEvsFileEdit(false);
@@ -2929,8 +3088,10 @@ export default function Dashboard(props: DashboardProps) {
     }
     setEditingEvsFileItem(null);
     setEditEvsFileTitle('');
+    setEditEvsFileLink('');
     setEditEvsNewFile(null);
-    setEvsFeedback({ type: 'success', text: 'EVS PDF updated successfully.' });
+    setEvsFeedback({ type: 'success', text: 'Saved Successfully' });
+    showDashboardToast('Saved Successfully');
     const refreshed = await fetchEvsProjectItems();
     if (refreshed.ok) setEvsItems(refreshed.items);
   };
@@ -4093,6 +4254,68 @@ export default function Dashboard(props: DashboardProps) {
     () => evsItems.filter((i) => i.item_type === 'file'),
     [evsItems]
   );
+
+  const orderedEvsFileItems = useMemo(
+    () => applySavedOrder(evsFileItems, draftEvsPdfOrder ?? savedEvsPdfOrder, (item) => item.id),
+    [evsFileItems, draftEvsPdfOrder, savedEvsPdfOrder]
+  );
+
+  const hasEvsOrderChanges = useMemo(() => {
+    if (!draftEvsPdfOrder) return false;
+    const baseline = applySavedOrder(evsFileItems, savedEvsPdfOrder, (i) => i.id).map((i) => i.id);
+    return JSON.stringify(draftEvsPdfOrder) !== JSON.stringify(baseline);
+  }, [draftEvsPdfOrder, evsFileItems, savedEvsPdfOrder]);
+
+  const handleMoveEvsPdf = useCallback(
+    (id: string, direction: 'left' | 'right') => {
+      if (!isAdmin) return;
+      const currentKeys = orderedEvsFileItems.map((i) => i.id);
+      const next = reorderKeysByStep(
+        currentKeys,
+        currentKeys.indexOf(id),
+        direction === 'left' ? -1 : 1
+      );
+      setDraftEvsPdfOrder(next);
+      setEvsFeedback(null);
+    },
+    [isAdmin, orderedEvsFileItems]
+  );
+
+  const handleDropEvsPdf = useCallback(
+    (targetId: string) => {
+      if (!isAdmin || !draggingEvsId || draggingEvsId === targetId) {
+        setDraggingEvsId(null);
+        setDragOverEvsId(null);
+        return;
+      }
+      const currentKeys = orderedEvsFileItems.map((i) => i.id);
+      const fromIndex = currentKeys.indexOf(draggingEvsId);
+      const toIndex = currentKeys.indexOf(targetId);
+      setDraggingEvsId(null);
+      setDragOverEvsId(null);
+      if (fromIndex < 0 || toIndex < 0) return;
+      setDraftEvsPdfOrder(reorderKeysByIndex(currentKeys, fromIndex, toIndex));
+      setEvsFeedback(null);
+    },
+    [isAdmin, draggingEvsId, orderedEvsFileItems]
+  );
+
+  const handleSaveEvsOrder = async () => {
+    if (!isAdmin || !hasEvsOrderChanges || savingEvsOrder) return;
+    const keys = orderedEvsFileItems.map((i) => i.id);
+    setSavingEvsOrder(true);
+    setEvsFeedback(null);
+    const res = await savePdfOrder('evs::files', keys);
+    setSavingEvsOrder(false);
+    if (!res.ok) {
+      setEvsFeedback({ type: 'error', text: res.error || 'Unable to save PDF order.' });
+      return;
+    }
+    setSavedEvsPdfOrder(keys);
+    setDraftEvsPdfOrder(null);
+    setEvsFeedback({ type: 'success', text: 'Saved Successfully' });
+    showDashboardToast('Saved Successfully');
+  };
 
   const unseenReplyQuery = useMemo(() => {
     if (isAdmin || !student) return null;
@@ -5544,8 +5767,8 @@ export default function Dashboard(props: DashboardProps) {
                 </section>
               </>
             ) : activeTab === 'dashboard' ? (
-              <>
-                {/* TOP BANNER (Compact) */}
+              <div className="flex-1 min-h-0 flex flex-col overflow-y-auto pr-0.5">
+                {/* 1. TOP BANNER (Compact) */}
                 <div
                   className="relative rounded-2xl overflow-hidden shrink-0 px-4 py-2 lg:px-5 lg:py-2 xl:py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3 text-white shadow-sm"
                   style={{
@@ -5633,10 +5856,13 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 </div>
 
-                {/* YOUR SUBJECTS SECTION - Sleek 4x2 Landscape Rectangles */}
+                {/* 2. RESERVED EMPTY VERTICAL SPACER BELOW BANNER */}
+                <div aria-hidden="true" className="shrink-0 h-6 sm:h-10 lg:h-14" />
+
+                {/* 3. YOUR SUBJECTS SECTION - Centered on Desktop & Mobile */}
                 <section
                   aria-label="Your Subjects"
-                  className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] px-4 py-4 sm:px-5 sm:py-5 flex flex-col gap-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                  className="w-full max-w-5xl mx-auto shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] px-4 py-4 sm:px-6 sm:py-5 flex flex-col gap-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
                 >
                   <div className="flex items-center justify-between gap-3 shrink-0">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -5655,7 +5881,7 @@ export default function Dashboard(props: DashboardProps) {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 xl:gap-6 py-2 sm:py-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 xl:gap-6 py-2 sm:py-3">
                     {filteredSubjects.map((subject) => {
                       const isYellow = subject.id === 'physical-education';
                       const isLongName = subject.name.length >= 19;
@@ -5685,71 +5911,73 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 </section>
 
-                {/* LATEST ANNOUNCEMENTS */}
-                <section
-                  aria-label="Latest Announcements"
-                  className="shrink-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-3.5 xl:p-4 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
-                >
-                  <div className="flex items-center justify-between gap-3 mb-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Megaphone className="w-4 h-4 xl:w-5 xl:h-5 text-[#F97316] shrink-0" />
-                      <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                        Latest Announcements
-                      </h2>
+                {/* 4. LATEST ANNOUNCEMENTS AT VERY BOTTOM */}
+                <div className="w-full mt-auto pt-4 shrink-0">
+                  <section
+                    aria-label="Latest Announcements"
+                    className="rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-3.5 xl:p-4 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+                  >
+                    <div className="flex items-center justify-between gap-3 mb-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Megaphone className="w-4 h-4 xl:w-5 xl:h-5 text-[#F97316] shrink-0" />
+                        <h2 className="text-[15px] xl:text-[16px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                          Latest Announcements
+                        </h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('announcements')}
+                        className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <span>View All</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectNav('announcements')}
-                      className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <span>View All</span>
-                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                    </button>
-                  </div>
 
-                  <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] relative overflow-hidden">
-                    {!isAdmin && !isApprovedStudent ? (
-                      <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
-                        Only approved students can view announcements.
-                      </div>
-                    ) : approvedAnnouncements.length === 0 ? (
-                      <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
-                        {isAdmin ? 'No announcements yet.' : 'No announcements in the last 24 hours.'}
-                      </div>
-                    ) : (
-                      approvedAnnouncements.slice(0, 3).map((item) => {
-                        const isUnread =
-                          !isAdmin &&
-                          isApprovedStudent &&
-                          !readAnnouncementIds.includes(item.id);
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleNavigateFromAnnouncement(item)}
-                            className="w-full text-left flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-white/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              {isUnread && (
-                                <span
-                                  aria-label="Unread"
-                                  className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"
+                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] relative overflow-hidden">
+                      {!isAdmin && !isApprovedStudent ? (
+                        <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                          Only approved students can view announcements.
+                        </div>
+                      ) : approvedAnnouncements.length === 0 ? (
+                        <div className="px-3.5 py-3 text-[12.5px] font-medium text-[#64748B] dark:text-slate-300">
+                          {isAdmin ? 'No announcements yet.' : 'No announcements in the last 24 hours.'}
+                        </div>
+                      ) : (
+                        approvedAnnouncements.slice(0, 3).map((item) => {
+                          const isUnread =
+                            !isAdmin &&
+                            isApprovedStudent &&
+                            !readAnnouncementIds.includes(item.id);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleNavigateFromAnnouncement(item)}
+                              className="w-full text-left flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-white/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                {isUnread && (
+                                  <span
+                                    aria-label="Unread"
+                                    className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"
+                                  />
+                                )}
+                                <RichTextDisplay
+                                  value={item.message}
+                                  inline
+                                  className="text-[12.5px] xl:text-[13px] font-semibold text-[#0F172A] dark:text-white leading-snug break-words"
                                 />
-                              )}
-                              <RichTextDisplay
-                                value={item.message}
-                                inline
-                                className="text-[12.5px] xl:text-[13px] font-semibold text-[#0F172A] dark:text-white leading-snug break-words"
-                              />
-                            </span>
-                            <ArrowRight className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </section>
-              </>
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+                </div>
+              </div>
             ) : activeTab === 'evs_project' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
                 <div className="flex items-center gap-2.5 shrink-0">
@@ -5835,110 +6063,237 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 )}
 
-                {!isAdmin || evsTab === 'instructions' ? (
-                  <div className="space-y-3">
-                    {isAdmin && (
-                      <form
-                        onSubmit={handleSaveEvsInstruction}
-                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
-                      >
-                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                          {editingEvsId ? 'Edit EVS Instruction' : 'Add EVS Instruction / PDF'}
+                {!isAdmin ? (
+                  <div className="space-y-4">
+                    {evsLoading &&
+                    evsInstructionItems.length === 0 &&
+                    orderedEvsFileItems.length === 0 ? (
+                      <div className="space-y-3 animate-pulse" aria-label="Loading EVS content">
+                        <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-2">
+                          <div className="h-4 w-1/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                          <div className="h-3 w-full rounded bg-slate-200 dark:bg-[#232D61]" />
+                          <div className="h-3 w-4/5 rounded bg-slate-200 dark:bg-[#232D61]" />
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                          <input
-                            type="text"
-                            value={evsTitle}
-                            onChange={(e) => setEvsTitle(e.target.value)}
-                            placeholder="Instruction Heading (Optional)"
-                            className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
-                          />
-                          <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
-                            <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                            <span className="truncate">
-                              {evsInstructionFile?.name || 'Upload PDF / File (Optional)'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
-                              onChange={async (e) => {
-                                const picked = e.target.files?.[0] || null;
-                                setEvsFeedback(null);
-                                if (
-                                  picked &&
-                                  (picked.type === 'application/pdf' ||
-                                    picked.name.toLowerCase().endsWith('.pdf'))
-                                ) {
-                                  const v = await validatePdfFile(picked);
-                                  if (!v.valid) {
-                                    setEvsFeedback({
-                                      type: 'error',
-                                      text: v.error || 'Invalid PDF file.',
-                                    });
-                                    e.target.value = '';
-                                    return;
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {[0, 1, 2].map((idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-2xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-3"
+                            >
+                              <div className="h-[200px] rounded-xl bg-white dark:bg-[#10173D]" />
+                              <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-[#232D61]" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : evsInstructionItems.length === 0 && orderedEvsFileItems.length === 0 ? (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                        No EVS Project instructions or PDFs added yet.
+                      </div>
+                    ) : (
+                      <>
+                        {/* Info Text + Links ON TOP */}
+                        {evsInstructionItems.length > 0 && (
+                          <div className="space-y-2.5">
+                            {evsInstructionItems.map((item) => {
+                              const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                                >
+                                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                    {item.title}
+                                  </div>
+                                  {item.content && (
+                                    <RichTextDisplay
+                                      value={item.content}
+                                      className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
+                                    />
+                                  )}
+                                  {safeUrl && (
+                                    <div className="pt-0.5">
+                                      <a
+                                        href={safeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate max-w-[260px]">Open Link</span>
+                                      </a>
+                                    </div>
+                                  )}
+                                  {item.file_path && (
+                                    <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenHubFile(
+                                            item.file_path as string,
+                                            item.display_title || item.title,
+                                            item.storage_bucket
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
+                                      >
+                                        <FileText className="w-3.5 h-3.5" />
+                                        <span>{item.file_name || 'View Attachment'}</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* PDF Cards BELOW (in exact Admin-saved order) */}
+                        {orderedEvsFileItems.length > 0 && (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                              {orderedEvsFileItems
+                                .slice(0, evsFilesVisibleCount)
+                                .map((item) => (
+                                  <MemoEvsPdfCard
+                                    key={item.id}
+                                    item={item}
+                                    isAdmin={false}
+                                    deleting={false}
+                                    onOpenHubFile={handleOpenHubFile}
+                                    onEdit={handleOpenEditEvsFile}
+                                    onDelete={handleDeleteEvsItem}
+                                  />
+                                ))}
+                            </div>
+                            {orderedEvsFileItems.length > evsFilesVisibleCount && (
+                              <div className="flex justify-center pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
                                   }
-                                }
-                                setEvsInstructionFile(picked);
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
-                        </div>
-                        <RichTextEditor
-                          value={evsContent}
-                          onChange={setEvsContent}
-                          placeholder="Write detailed EVS project guidelines (Optional)..."
-                          minRows={3}
-                        />
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          {evsInstructionFile &&
-                            (evsInstructionFile.type === 'application/pdf' ||
-                              evsInstructionFile.name.toLowerCase().endsWith('.pdf')) && (
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
-                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Preview PDF</span>
-                              </button>
+                                  className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                                >
+                                  Load More PDFs ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
+                                </button>
+                              </div>
                             )}
-                          {evsInstructionFile && (
-                            <button
-                              type="button"
-                              onClick={() => setEvsInstructionFile(null)}
-                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
-                            >
-                              Clear File
-                            </button>
-                          )}
-                          {editingEvsId && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingEvsId(null);
-                                setEvsTitle('');
-                                setEvsContent('');
-                                setEvsInstructionFile(null);
-                              }}
-                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          )}
-                          <button
-                            type="submit"
-                            disabled={evsSaving}
-                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                            style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{evsSaving ? 'Saving...' : editingEvsId ? 'Update' : 'Publish'}</span>
-                          </button>
-                        </div>
-                      </form>
+                          </>
+                        )}
+                      </>
                     )}
+                  </div>
+                ) : evsTab === 'instructions' ? (
+                  <div className="space-y-3">
+                    <form
+                      onSubmit={handleSaveEvsInstruction}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                    >
+                      <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                        {editingEvsId ? 'Edit EVS Instruction / Link' : 'Add EVS Info / PDF / Link'}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <input
+                          type="text"
+                          value={evsTitle}
+                          onChange={(e) => setEvsTitle(e.target.value)}
+                          placeholder="Title (Optional)"
+                          className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                        />
+                        <input
+                          type="url"
+                          value={evsLink}
+                          onChange={(e) => setEvsLink(e.target.value)}
+                          placeholder="Link URL (Optional, https://...)"
+                          className="sm:col-span-4 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+                        />
+                        <label className="sm:col-span-3 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                          <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                          <span className="truncate">
+                            {evsInstructionFile?.name || 'PDF / File (Optional)'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                            onChange={async (e) => {
+                              const picked = e.target.files?.[0] || null;
+                              setEvsFeedback(null);
+                              if (
+                                picked &&
+                                (picked.type === 'application/pdf' ||
+                                  picked.name.toLowerCase().endsWith('.pdf'))
+                              ) {
+                                const v = await validatePdfFile(picked);
+                                if (!v.valid) {
+                                  setEvsFeedback({
+                                    type: 'error',
+                                    text: v.error || 'Invalid PDF file.',
+                                  });
+                                  e.target.value = '';
+                                  return;
+                                }
+                              }
+                              setEvsInstructionFile(picked);
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                      <RichTextEditor
+                        value={evsContent}
+                        onChange={setEvsContent}
+                        placeholder="Info / Instructions Text (Optional)..."
+                        minRows={3}
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {evsInstructionFile &&
+                          (evsInstructionFile.type === 'application/pdf' ||
+                            evsInstructionFile.name.toLowerCase().endsWith('.pdf')) && (
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
+                              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview PDF</span>
+                            </button>
+                          )}
+                        {evsInstructionFile && (
+                          <button
+                            type="button"
+                            onClick={() => setEvsInstructionFile(null)}
+                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          >
+                            Clear File
+                          </button>
+                        )}
+                        {editingEvsId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEvsId(null);
+                              setEvsTitle('');
+                              setEvsContent('');
+                              setEvsLink('');
+                              setEvsInstructionFile(null);
+                            }}
+                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={evsSaving}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                          style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{evsSaving ? 'Saving...' : editingEvsId ? 'Save' : 'Publish'}</span>
+                        </button>
+                      </div>
+                    </form>
 
                     {evsLoading && evsInstructionItems.length === 0 ? (
                       <div className="space-y-2.5 animate-pulse" aria-label="Loading EVS instructions">
@@ -5959,16 +6314,17 @@ export default function Dashboard(props: DashboardProps) {
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {evsInstructionItems.map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-1.5"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-                                {item.title}
-                              </div>
-                              {isAdmin && (
+                        {evsInstructionItems.map((item) => {
+                          const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                          return (
+                            <div
+                              key={item.id}
+                              className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                  {item.title}
+                                </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
@@ -5976,6 +6332,7 @@ export default function Dashboard(props: DashboardProps) {
                                       setEditingEvsId(item.id);
                                       setEvsTitle(item.title);
                                       setEvsContent(item.content);
+                                      setEvsLink(item.linkUrl || '');
                                       setEvsInstructionFile(null);
                                     }}
                                     className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
@@ -5993,127 +6350,176 @@ export default function Dashboard(props: DashboardProps) {
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
+                              </div>
+                              {item.content && (
+                                <RichTextDisplay
+                                  value={item.content}
+                                  className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
+                                />
+                              )}
+                              {safeUrl && (
+                                <div className="pt-0.5">
+                                  <a
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="truncate max-w-[260px]">Open Link</span>
+                                  </a>
+                                </div>
+                              )}
+                              {item.file_path && (
+                                <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenHubFile(
+                                        item.file_path as string,
+                                        item.display_title || item.title,
+                                        item.storage_bucket
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>{item.file_name || 'View Attachment'}</span>
+                                  </button>
+                                </div>
                               )}
                             </div>
-                            {item.content && (
-                              <RichTextDisplay
-                                value={item.content}
-                                className="text-[13px] text-[#475569] dark:text-slate-300 leading-relaxed"
-                              />
-                            )}
-                            {item.file_path && (
-                              <div className="pt-1 flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleOpenHubFile(
-                                      item.file_path as string,
-                                      item.display_title || item.title,
-                                      item.storage_bucket
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
-                                >
-                                  <FileText className="w-3.5 h-3.5" />
-                                  <span>{item.file_name || 'View Attachment'}</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {isAdmin && (
-                      <form
-                        onSubmit={handleUploadEvsFile}
-                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
-                      >
-                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                          Upload EVS Project File / Text
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                          <input
-                            type="text"
-                            value={evsFileTitle}
-                            onChange={(e) => setEvsFileTitle(e.target.value)}
-                            placeholder="Document Title (Optional)"
-                            className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
-                          />
-                          <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
-                            <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                            <span className="truncate">{evsFile?.name || 'Choose File / PDF (Optional)'}</span>
-                            <input
-                              type="file"
-                              accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
-                              onChange={async (e) => {
-                                const picked = e.target.files?.[0] || null;
-                                setEvsFeedback(null);
-                                if (
-                                  picked &&
-                                  (picked.type === 'application/pdf' ||
-                                    picked.name.toLowerCase().endsWith('.pdf'))
-                                ) {
-                                  const v = await validatePdfFile(picked);
-                                  if (!v.valid) {
-                                    setEvsFeedback({
-                                      type: 'error',
-                                      text: v.error || 'Invalid PDF file.',
-                                    });
-                                    e.target.value = '';
-                                    return;
-                                  }
-                                }
-                                setEvsFile(picked);
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
-                        </div>
-                        <RichTextEditor
-                          value={evsFileNotes}
-                          onChange={setEvsFileNotes}
-                          placeholder="Optional text / instructions..."
-                          minRows={2}
+                    <form
+                      onSubmit={handleUploadEvsFile}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
+                    >
+                      <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                        Upload EVS Project File / Info / Link
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <input
+                          type="text"
+                          value={evsFileTitle}
+                          onChange={(e) => setEvsFileTitle(e.target.value)}
+                          placeholder="Document Title (Optional)"
+                          className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                         />
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          {evsFile &&
-                            (evsFile.type === 'application/pdf' ||
-                              evsFile.name.toLowerCase().endsWith('.pdf')) && (
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewLocalHubFile(evsFile)}
-                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Preview PDF</span>
-                              </button>
-                            )}
-                          {evsFile && (
+                        <input
+                          type="url"
+                          value={evsFileLink}
+                          onChange={(e) => setEvsFileLink(e.target.value)}
+                          placeholder="Link URL (Optional, https://...)"
+                          className="sm:col-span-4 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                        />
+                        <label className="sm:col-span-3 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                          <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                          <span className="truncate">{evsFile?.name || 'PDF / File (Optional)'}</span>
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                            onChange={async (e) => {
+                              const picked = e.target.files?.[0] || null;
+                              setEvsFeedback(null);
+                              if (
+                                picked &&
+                                (picked.type === 'application/pdf' ||
+                                  picked.name.toLowerCase().endsWith('.pdf'))
+                              ) {
+                                const v = await validatePdfFile(picked);
+                                if (!v.valid) {
+                                  setEvsFeedback({
+                                    type: 'error',
+                                    text: v.error || 'Invalid PDF file.',
+                                  });
+                                  e.target.value = '';
+                                  return;
+                                }
+                              }
+                              setEvsFile(picked);
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                      <RichTextEditor
+                        value={evsFileNotes}
+                        onChange={setEvsFileNotes}
+                        placeholder="Optional text / instructions..."
+                        minRows={2}
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {evsFile &&
+                          (evsFile.type === 'application/pdf' ||
+                            evsFile.name.toLowerCase().endsWith('.pdf')) && (
                             <button
                               type="button"
-                              onClick={() => setEvsFile(null)}
-                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                              onClick={() => handlePreviewLocalHubFile(evsFile)}
+                              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
                             >
-                              Clear File
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview PDF</span>
                             </button>
                           )}
+                        {evsFile && (
                           <button
-                            type="submit"
-                            disabled={evsSaving}
-                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                            style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                            type="button"
+                            onClick={() => setEvsFile(null)}
+                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
                           >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{evsSaving ? 'Saving...' : 'Publish'}</span>
+                            Clear File
                           </button>
-                        </div>
-                      </form>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={evsSaving}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                          style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{evsSaving ? 'Saving...' : 'Publish'}</span>
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Admin PDF Reorder & Save Order Bar */}
+                    {orderedEvsFileItems.length > 0 && (
+                      <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-[#64748B] dark:text-slate-300">
+                          <GripHorizontal className="w-4 h-4 text-[#7C3AED]" />
+                          <span>Drag PDFs or use Left/Right arrows to reorder, then save.</span>
+                        </span>
+                        {hasEvsOrderChanges && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDraftEvsPdfOrder(null)}
+                              disabled={savingEvsOrder}
+                              className="px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEvsOrder()}
+                              disabled={savingEvsOrder}
+                              className="inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-[12px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{savingEvsOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
 
-                    {evsLoading && evsFileItems.length === 0 ? (
+                    {evsLoading && orderedEvsFileItems.length === 0 ? (
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse" aria-label="Loading EVS files">
                         {[0, 1, 2].map((idx) => (
                           <div
@@ -6126,26 +6532,54 @@ export default function Dashboard(props: DashboardProps) {
                           </div>
                         ))}
                       </div>
-                    ) : evsFileItems.length === 0 ? (
+                    ) : orderedEvsFileItems.length === 0 ? (
                       <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
                         No EVS Project files uploaded yet.
                       </div>
                     ) : (
                       <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                          {evsFileItems.slice(0, evsFilesVisibleCount).map((item) => (
-                            <MemoEvsPdfCard
-                              key={item.id}
-                              item={item}
-                              isAdmin={isAdmin}
-                              deleting={deletingEvsId === item.id}
-                              onOpenHubFile={handleOpenHubFile}
-                              onEdit={handleOpenEditEvsFile}
-                              onDelete={handleDeleteEvsItem}
-                            />
-                          ))}
+                          {orderedEvsFileItems
+                            .slice(0, evsFilesVisibleCount)
+                            .map((item, idx) => (
+                              <MemoEvsPdfCard
+                                key={item.id}
+                                item={item}
+                                isAdmin={true}
+                                deleting={deletingEvsId === item.id}
+                                onOpenHubFile={handleOpenHubFile}
+                                onEdit={handleOpenEditEvsFile}
+                                onDelete={handleDeleteEvsItem}
+                                showReorderControls={orderedEvsFileItems.length > 1}
+                                canMoveLeft={idx > 0}
+                                canMoveRight={idx < orderedEvsFileItems.length - 1}
+                                onMoveLeft={() => handleMoveEvsPdf(item.id, 'left')}
+                                onMoveRight={() => handleMoveEvsPdf(item.id, 'right')}
+                                draggable={orderedEvsFileItems.length > 1}
+                                onDragStart={() => setDraggingEvsId(item.id)}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  if (draggingEvsId && draggingEvsId !== item.id) {
+                                    setDragOverEvsId(item.id);
+                                  }
+                                }}
+                                onDragLeave={() => {
+                                  if (dragOverEvsId === item.id) setDragOverEvsId(null);
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  handleDropEvsPdf(item.id);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingEvsId(null);
+                                  setDragOverEvsId(null);
+                                }}
+                                isDragging={draggingEvsId === item.id}
+                                isDropTarget={dragOverEvsId === item.id}
+                              />
+                            ))}
                         </div>
-                        {evsFileItems.length > evsFilesVisibleCount && (
+                        {orderedEvsFileItems.length > evsFilesVisibleCount && (
                           <div className="flex justify-center pt-1">
                             <button
                               type="button"
@@ -6154,7 +6588,7 @@ export default function Dashboard(props: DashboardProps) {
                               }
                               className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
                             >
-                              Load More PDFs ({evsFileItems.length - evsFilesVisibleCount} remaining)
+                              Load More PDFs ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
                             </button>
                           </div>
                         )}
@@ -9307,11 +9741,6 @@ export default function Dashboard(props: DashboardProps) {
 
                       {effectiveStudentLicense.status === 'ACTIVATED' && (
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
-                          {effectiveStudentLicense.licenseKey && (
-                            <span className="font-mono font-bold tracking-wider text-[#0F172A] dark:text-white tabular-nums">
-                              {effectiveStudentLicense.licenseKey}
-                            </span>
-                          )}
                           <span className="font-semibold text-[#64748B] dark:text-slate-300 tabular-nums">
                             Valid till {effectiveStudentLicense.validTill || DEFAULT_LICENSE_VALID_TILL}
                           </span>
@@ -9676,12 +10105,13 @@ export default function Dashboard(props: DashboardProps) {
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[15px] font-bold text-[#0F172A] dark:text-white">
-                Edit EVS Project Title / PDF
+                Edit EVS Project Title / Link / PDF
               </h3>
               <button
                 type="button"
                 onClick={() => {
                   setEditingEvsFileItem(null);
+                  setEditEvsFileLink('');
                   setEditEvsNewFile(null);
                 }}
                 aria-label="Close edit modal"
@@ -9700,6 +10130,19 @@ export default function Dashboard(props: DashboardProps) {
                 value={editEvsFileTitle}
                 onChange={(e) => setEditEvsFileTitle(e.target.value)}
                 placeholder="e.g. EVS Project Topics, 50 Marks Guideline"
+                className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                Link URL (Optional)
+              </label>
+              <input
+                type="url"
+                value={editEvsFileLink}
+                onChange={(e) => setEditEvsFileLink(e.target.value)}
+                placeholder="https://..."
                 className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
               />
             </div>
@@ -9727,6 +10170,7 @@ export default function Dashboard(props: DashboardProps) {
                 type="button"
                 onClick={() => {
                   setEditingEvsFileItem(null);
+                  setEditEvsFileLink('');
                   setEditEvsNewFile(null);
                 }}
                 className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
@@ -9741,12 +10185,25 @@ export default function Dashboard(props: DashboardProps) {
                   background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                 }}
               >
-                {savingEvsFileEdit ? 'Saving...' : 'Save Changes'}
+                {savingEvsFileEdit ? 'Saving...' : 'Save'}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(confirmEvsDeleteItem)}
+        message="Are you sure?"
+        itemLabel={confirmEvsDeleteItem?.display_title || confirmEvsDeleteItem?.title}
+        confirmText="Yes"
+        cancelText="No"
+        loading={Boolean(confirmEvsDeleteItem && deletingEvsId === confirmEvsDeleteItem.id)}
+        onConfirm={handleConfirmDeleteEvsItem}
+        onCancel={() => {
+          if (!deletingEvsId) setConfirmEvsDeleteItem(null);
+        }}
+      />
       {/* Profile Completion Required Popup Modal */}
       {!isAdmin &&
         student &&

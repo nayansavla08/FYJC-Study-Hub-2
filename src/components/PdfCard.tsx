@@ -1,7 +1,18 @@
-import { memo, useEffect, useRef, useState } from 'react';
-import { Eye, Pencil, Download, Trash2, FileText } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type DragEvent } from 'react';
+import {
+  Eye,
+  Pencil,
+  Download,
+  Trash2,
+  FileText,
+  ExternalLink,
+  ArrowLeft,
+  ArrowRight,
+  GripVertical,
+} from 'lucide-react';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
+import { sanitizeExternalUrl } from '../lib/urlUtils';
 
 let pdfJsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
@@ -32,6 +43,20 @@ export interface PdfCardProps {
   onTogglePublish?: () => void;
   publishingToggle?: boolean;
   notePreview?: string;
+  externalUrl?: string;
+  showReorderControls?: boolean;
+  canMoveLeft?: boolean;
+  canMoveRight?: boolean;
+  onMoveLeft?: () => void;
+  onMoveRight?: () => void;
+  draggable?: boolean;
+  onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragLeave?: () => void;
+  onDrop?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragEnd?: () => void;
+  isDragging?: boolean;
+  isDropTarget?: boolean;
 }
 
 const previewCache = new Map<string, string>();
@@ -217,9 +242,24 @@ function PdfCardBase({
   onTogglePublish,
   publishingToggle = false,
   notePreview,
+  externalUrl,
+  showReorderControls = false,
+  canMoveLeft = false,
+  canMoveRight = false,
+  onMoveLeft,
+  onMoveRight,
+  draggable = false,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+  isDragging = false,
+  isDropTarget = false,
 }: PdfCardProps) {
   const cleanLabel = title || 'Untitled Document';
   const effectiveKey = cacheKey || `${fileName || ''}::${cleanLabel}`;
+  const safeExternalUrl = sanitizeExternalUrl(externalUrl);
 
   const resolveUrlRef = useRef(resolveUrl);
   resolveUrlRef.current = resolveUrl;
@@ -292,11 +332,55 @@ function PdfCardBase({
   return (
     <div
       ref={cardRef}
+      draggable={Boolean(isAdmin && draggable)}
+      onDragStart={isAdmin ? onDragStart : undefined}
+      onDragOver={isAdmin ? onDragOver : undefined}
+      onDragLeave={isAdmin ? onDragLeave : undefined}
+      onDrop={isAdmin ? onDrop : undefined}
+      onDragEnd={isAdmin ? onDragEnd : undefined}
       onContextMenu={(e) => {
         if (!isAdmin) e.preventDefault();
       }}
-      className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-2.5 pt-2.5 pb-2.5 flex flex-col gap-2 shadow-sm hover:shadow-md hover:border-[#7C3AED]/40 transition-all"
+      className={`w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border px-2.5 pt-2.5 pb-2.5 flex flex-col gap-2 shadow-sm hover:shadow-md transition-all ${
+        isDropTarget
+          ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/40 scale-[1.01]'
+          : 'border-[#E2E8F0] dark:border-[#253066] hover:border-[#7C3AED]/40'
+      } ${isDragging ? 'opacity-50' : ''} ${
+        isAdmin && draggable ? 'cursor-grab active:cursor-grabbing' : ''
+      }`}
     >
+      {/* Admin-only Reorder / Shuffle Bar */}
+      {isAdmin && showReorderControls && (
+        <div className="flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-lg bg-white/90 dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-300 select-none">
+            <GripVertical className="w-3.5 h-3.5 text-[#7C3AED]" />
+            <span>Reorder</span>
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onMoveLeft}
+              disabled={!canMoveLeft}
+              title="Move Left"
+              aria-label={`Move ${cleanLabel} left`}
+              className="w-6 h-6 rounded border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#161F4D] text-[#334155] dark:text-slate-200 hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onMoveRight}
+              disabled={!canMoveRight}
+              title="Move Right"
+              aria-label={`Move ${cleanLabel} right`}
+              className="w-6 h-6 rounded border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#161F4D] text-[#334155] dark:text-slate-200 hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. TOP: First-Page PDF Preview Thumbnail */}
       <div
         role="button"
@@ -338,7 +422,7 @@ function PdfCardBase({
         )}
       </div>
 
-      {/* 2. BELOW PREVIEW: Single Document Title (+ optional note snippet & draft badge) */}
+      {/* 2. BELOW PREVIEW: Single Document Title (+ optional note snippet, link & draft badge) */}
       <div className="w-full flex flex-col items-center justify-center px-1 dark:bg-white/95 dark:rounded-md dark:py-0.5">
         <h3 className="w-full text-center text-[14px] font-bold text-[#0A2463] leading-snug line-clamp-2 break-words">
           {cleanLabel}
@@ -347,6 +431,18 @@ function PdfCardBase({
           <p className="w-full text-center text-[11px] font-medium text-[#475569] mt-0.5 line-clamp-2 break-words">
             {notePreview}
           </p>
+        )}
+        {safeExternalUrl && (
+          <a
+            href={safeExternalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+          >
+            <ExternalLink className="w-3 h-3 shrink-0" />
+            <span className="truncate">Open Link</span>
+          </a>
         )}
         {statusBadge && (
           <span

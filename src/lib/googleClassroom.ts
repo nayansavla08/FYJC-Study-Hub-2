@@ -5,6 +5,7 @@ import { sanitizeErrorMessage } from './errorUtils';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
 import { cachedFetch, invalidateCache } from './queryCache';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
+import { sanitizeExternalUrl } from './urlUtils';
 
 export type GoogleClassroomItemType = 'note' | 'video';
 
@@ -21,6 +22,8 @@ export interface GoogleClassroomItem {
   itemType: GoogleClassroomItemType;
   title: string;
   relatedTopic: string;
+  noteHtml?: string;
+  linkUrl?: string;
   filePath: string;
   fileName: string;
   storageBucket: string;
@@ -61,6 +64,61 @@ const GC_EVENT = 'fyjc-google-classroom-changed';
 const GC_CHANNEL = 'fyjc_google_classroom_updates';
 const GC_TAB_SENTINEL_PREFIX = '__gc_tabs__';
 const GC_ITEM_SENTINEL_PREFIX = '__gc_item__';
+const GC_META_RE = /\s*<!--FYJC_GC_META:([^>]*)-->\s*/;
+
+export function clearStaleGcTabsCache(): void {
+  invalidateCache('gc_');
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_TAB_LABELS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function parseClassroomMeta(rawRelatedTopic: string): {
+  relatedTopic: string;
+  noteHtml: string;
+  linkUrl: string;
+} {
+  const text = typeof rawRelatedTopic === 'string' ? rawRelatedTopic : '';
+  const match = text.match(GC_META_RE);
+  if (!match) {
+    return { relatedTopic: text.trim(), noteHtml: '', linkUrl: '' };
+  }
+  const cleanTopic = text.replace(GC_META_RE, ' ').trim();
+  let noteHtml = '';
+  let linkUrl = '';
+  try {
+    const parsed = JSON.parse(decodeURIComponent(match[1].trim())) as {
+      noteHtml?: unknown;
+      linkUrl?: unknown;
+    };
+    if (typeof parsed.noteHtml === 'string') noteHtml = parsed.noteHtml.trim();
+    if (typeof parsed.linkUrl === 'string') linkUrl = sanitizeExternalUrl(parsed.linkUrl);
+  } catch {
+    // Ignore malformed metadata marker
+  }
+  return { relatedTopic: cleanTopic, noteHtml, linkUrl };
+}
+
+function encodeClassroomMeta(
+  relatedTopic?: string,
+  noteHtml?: string,
+  linkUrl?: string
+): string {
+  const cleanTopic = (relatedTopic || '').replace(GC_META_RE, ' ').trim();
+  const cleanNote = (noteHtml || '').trim();
+  const cleanLink = sanitizeExternalUrl(linkUrl);
+  if (!cleanNote && !cleanLink) return cleanTopic;
+  const marker = `<!--FYJC_GC_META:${encodeURIComponent(
+    JSON.stringify({
+      ...(cleanNote ? { noteHtml: cleanNote } : {}),
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
+    })
+  )}-->`;
+  return cleanTopic ? `${cleanTopic} ${marker}` : marker;
+}
 
 // In-memory stream blob cache (revoked & cleared on logout / item delete)
 const videoBlobUrlCache = new Map<string, string>();
@@ -434,12 +492,15 @@ function writeLocalSubjectItems(subjectId: string, items: GoogleClassroomItem[])
 }
 
 function normalizeDbItem(raw: Record<string, unknown>): GoogleClassroomItem {
+  const meta = parseClassroomMeta(String(raw.related_topic || ''));
   return {
     id: String(raw.id || ''),
     subjectId: String(raw.subject_id || ''),
     itemType: raw.item_type === 'video' ? 'video' : 'note',
     title: String(raw.title || 'Untitled'),
-    relatedTopic: String(raw.related_topic || ''),
+    relatedTopic: meta.relatedTopic,
+    ...(meta.noteHtml ? { noteHtml: meta.noteHtml } : {}),
+    ...(meta.linkUrl ? { linkUrl: meta.linkUrl } : {}),
     filePath: String(raw.file_path || ''),
     fileName: String(raw.file_name || ''),
     storageBucket: String(raw.storage_bucket || 'fyfc-files'),
@@ -458,89 +519,90 @@ function normalizeDbItem(raw: Record<string, unknown>): GoogleClassroomItem {
 export async function fetchGoogleClassroomTabLabels(
   subjectId: string
 ): Promise<GoogleClassroomTabLabels> {
-  const localMap = readLocalTabLabelsMap();
-  const fallback: GoogleClassroomTabLabels = localMap[subjectId] || {
+  const defaults: GoogleClassroomTabLabels = {
     subjectId,
     notesTabLabel: DEFAULT_NOTES_TAB_LABEL,
     videosTabLabel: DEFAULT_VIDEOS_TAB_LABEL,
   };
 
-  if (!supabase) return fallback;
+  if (!supabase) {
+    const localMap = readLocalTabLabelsMap();
+    return localMap[subjectId] || defaults;
+  }
 
-  return cachedFetch(`gc_tabs::${subjectId}`, 60_000, async () => {
-    if (!supabase) return fallback;
-    if (!(await ensureAuthenticatedSupabaseSession())) return fallback;
+  if (!(await ensureAuthenticatedSupabaseSession())) {
+    return defaults;
+  }
 
-    // 1. Dedicated google_classroom_tab_settings table
-    let { data, error } = await supabase
-      .from('google_classroom_tab_settings')
-      .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
-      .eq('subject_id', subjectId)
+  // 1. Dedicated google_classroom_tab_settings table
+  let { data, error } = await supabase
+    .from('google_classroom_tab_settings')
+    .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
+    .eq('subject_id', subjectId)
+    .maybeSingle();
+
+  if (error && isPermissionDeniedError(error)) {
+    const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: null }));
+    if (refreshed?.session?.access_token) {
+      const retry = await supabase
+        .from('google_classroom_tab_settings')
+        .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
+        .eq('subject_id', subjectId)
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+  }
+
+  if (!error && data) {
+    const normalized: GoogleClassroomTabLabels = {
+      subjectId,
+      notesTabLabel:
+        typeof data.notes_tab_label === 'string' && data.notes_tab_label.trim()
+          ? data.notes_tab_label.trim()
+          : DEFAULT_NOTES_TAB_LABEL,
+      videosTabLabel:
+        typeof data.videos_tab_label === 'string' && data.videos_tab_label.trim()
+          ? data.videos_tab_label.trim()
+          : DEFAULT_VIDEOS_TAB_LABEL,
+      updatedAt: typeof data.updated_at === 'string' ? data.updated_at : undefined,
+    };
+    writeLocalTabLabels(normalized);
+    return normalized;
+  }
+
+  // 2. Graceful sentinel fallback on exam_portions before migration 019 runs
+  if (error && isMissingRelationOrColumn(error.message, error.code)) {
+    const { data: sentinel } = await supabase
+      .from('exam_portions')
+      .select('instructions, updated_at')
+      .eq('subject_id', `${GC_TAB_SENTINEL_PREFIX}${subjectId}`)
       .maybeSingle();
 
-    if (error && isPermissionDeniedError(error)) {
-      const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: null }));
-      if (refreshed?.session?.access_token) {
-        const retry = await supabase
-          .from('google_classroom_tab_settings')
-          .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
-          .eq('subject_id', subjectId)
-          .maybeSingle();
-        data = retry.data;
-        error = retry.error;
+    if (sentinel && typeof sentinel.instructions === 'string') {
+      try {
+        const parsed = JSON.parse(sentinel.instructions) as {
+          notesTabLabel?: string;
+          videosTabLabel?: string;
+        };
+        const normalized: GoogleClassroomTabLabels = {
+          subjectId,
+          notesTabLabel: parsed.notesTabLabel?.trim() || DEFAULT_NOTES_TAB_LABEL,
+          videosTabLabel: parsed.videosTabLabel?.trim() || DEFAULT_VIDEOS_TAB_LABEL,
+          updatedAt:
+            typeof sentinel.updated_at === 'string'
+              ? sentinel.updated_at
+              : undefined,
+        };
+        writeLocalTabLabels(normalized);
+        return normalized;
+      } catch {
+        // Ignore parse error
       }
     }
+  }
 
-    if (!error && data) {
-      const normalized: GoogleClassroomTabLabels = {
-        subjectId,
-        notesTabLabel:
-          typeof data.notes_tab_label === 'string' && data.notes_tab_label.trim()
-            ? data.notes_tab_label.trim()
-            : DEFAULT_NOTES_TAB_LABEL,
-        videosTabLabel:
-          typeof data.videos_tab_label === 'string' && data.videos_tab_label.trim()
-            ? data.videos_tab_label.trim()
-            : DEFAULT_VIDEOS_TAB_LABEL,
-        updatedAt: typeof data.updated_at === 'string' ? data.updated_at : undefined,
-      };
-      writeLocalTabLabels(normalized);
-      return normalized;
-    }
-
-    // 2. Graceful sentinel fallback on exam_portions before migration 019 runs
-    if (error && isMissingRelationOrColumn(error.message, error.code)) {
-      const { data: sentinel } = await supabase
-        .from('exam_portions')
-        .select('instructions, updated_at')
-        .eq('subject_id', `${GC_TAB_SENTINEL_PREFIX}${subjectId}`)
-        .maybeSingle();
-
-      if (sentinel && typeof sentinel.instructions === 'string') {
-        try {
-          const parsed = JSON.parse(sentinel.instructions) as {
-            notesTabLabel?: string;
-            videosTabLabel?: string;
-          };
-          const normalized: GoogleClassroomTabLabels = {
-            subjectId,
-            notesTabLabel: parsed.notesTabLabel?.trim() || DEFAULT_NOTES_TAB_LABEL,
-            videosTabLabel: parsed.videosTabLabel?.trim() || DEFAULT_VIDEOS_TAB_LABEL,
-            updatedAt:
-              typeof sentinel.updated_at === 'string'
-                ? sentinel.updated_at
-                : undefined,
-          };
-          writeLocalTabLabels(normalized);
-          return normalized;
-        } catch {
-          // Ignore parse error
-        }
-      }
-    }
-
-    return fallback;
-  });
+  return defaults;
 }
 
 export async function saveGoogleClassroomTabLabels(
@@ -722,18 +784,25 @@ export async function fetchGoogleClassroomItems(
             const meta = JSON.parse(String(row.instructions || '{}')) as {
               itemType?: GoogleClassroomItemType;
               relatedTopic?: string;
+              noteHtml?: string;
+              linkUrl?: string;
               storageBucket?: string;
               thumbnailPath?: string | null;
               mimeType?: string;
               fileSize?: number;
               isPublished?: boolean;
             };
+            const parsedTopic = parseClassroomMeta(meta.relatedTopic || '');
+            const cleanNote = (typeof meta.noteHtml === 'string' ? meta.noteHtml.trim() : '') || parsedTopic.noteHtml;
+            const cleanLink = sanitizeExternalUrl(meta.linkUrl) || parsedTopic.linkUrl;
             parsed.push({
               id: String(row.id || ''),
               subjectId,
               itemType: meta.itemType === 'video' ? 'video' : 'note',
               title: String(row.title || 'Untitled'),
-              relatedTopic: meta.relatedTopic || '',
+              relatedTopic: parsedTopic.relatedTopic,
+              ...(cleanNote ? { noteHtml: cleanNote } : {}),
+              ...(cleanLink ? { linkUrl: cleanLink } : {}),
               filePath: String(row.file_path || ''),
               fileName: String(row.file_name || ''),
               storageBucket: meta.storageBucket || 'fyfc-files',
@@ -788,7 +857,9 @@ async function resolveUploadBucketForMedia(preferVideoBucket: boolean): Promise<
 export async function uploadGoogleClassroomNotePdf(params: {
   subjectId: string;
   title: string;
-  file: File;
+  noteHtml?: string;
+  linkUrl?: string;
+  file?: File | null;
   isPublished: boolean;
 }): Promise<{
   ok: boolean;
@@ -796,6 +867,56 @@ export async function uploadGoogleClassroomNotePdf(params: {
   compression?: PdfCompressionResult;
   error?: string;
 }> {
+  const cleanNote = (params.noteHtml || '').trim();
+  const cleanLink = sanitizeExternalUrl(params.linkUrl);
+  const encodedTopic = encodeClassroomMeta('', cleanNote, cleanLink);
+  const cleanTitle =
+    params.title.trim() ||
+    (params.file ? params.file.name.replace(/\.pdf$/i, '').trim() : '') ||
+    'Class Notes';
+
+  if (!params.file) {
+    if (!supabase) {
+      const id = `local-gc-note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const item: GoogleClassroomItem = {
+        id,
+        subjectId: params.subjectId,
+        itemType: 'note',
+        title: cleanTitle,
+        relatedTopic: '',
+        ...(cleanNote ? { noteHtml: cleanNote } : {}),
+        ...(cleanLink ? { linkUrl: cleanLink } : {}),
+        filePath: '',
+        fileName: '',
+        storageBucket: 'local',
+        thumbnailPath: null,
+        mimeType: 'text/plain',
+        fileSize: 0,
+        isPublished: params.isPublished,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const existing = readLocalItemsMap()[params.subjectId] ?? [];
+      writeLocalSubjectItems(params.subjectId, [item, ...existing]);
+      broadcastGoogleClassroomChange(params.subjectId);
+      return { ok: true, item };
+    }
+
+    return insertClassroomRecord({
+      subjectId: params.subjectId,
+      itemType: 'note',
+      title: cleanTitle,
+      relatedTopic: encodedTopic,
+      filePath: '',
+      fileName: '',
+      storageBucket: 'fyfc-files',
+      thumbnailPath: null,
+      mimeType: 'text/plain',
+      fileSize: 0,
+      isPublished: params.isPublished,
+    });
+  }
+
   const pdfCheck = await validatePdfFile(params.file);
   if (!pdfCheck.valid) {
     return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
@@ -803,9 +924,6 @@ export async function uploadGoogleClassroomNotePdf(params: {
 
   const compression = await compressPdfSmart(params.file, params.file.name);
   const uploadFile = compression.ok ? compression.file : params.file;
-
-  const cleanTitle =
-    params.title.trim() || params.file.name.replace(/\.pdf$/i, '').trim() || 'Class Notes';
 
   if (!supabase) {
     const id = `local-gc-note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -817,6 +935,8 @@ export async function uploadGoogleClassroomNotePdf(params: {
       itemType: 'note',
       title: cleanTitle,
       relatedTopic: '',
+      ...(cleanNote ? { noteHtml: cleanNote } : {}),
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
       filePath: fakePath,
       fileName: params.file.name,
       storageBucket: 'local',
@@ -866,7 +986,7 @@ export async function uploadGoogleClassroomNotePdf(params: {
     subjectId: params.subjectId,
     itemType: 'note',
     title: cleanTitle,
-    relatedTopic: '',
+    relatedTopic: encodedTopic,
     filePath,
     fileName: params.file.name || safeName,
     storageBucket: bucket,
@@ -1325,11 +1445,14 @@ export async function uploadGoogleClassroomVideo(params: {
   subjectId: string;
   title: string;
   relatedTopic: string;
+  linkUrl?: string;
   file?: File | null;
   isPublished: boolean;
   onProgress?: (progress: VideoUploadProgress) => void;
 }): Promise<{ ok: boolean; item?: GoogleClassroomItem; error?: string }> {
   const cleanTopic = (params.relatedTopic || '').trim();
+  const cleanLink = sanitizeExternalUrl(params.linkUrl);
+  const encodedTopic = encodeClassroomMeta(cleanTopic, '', cleanLink);
   const cleanTitle =
     (params.title || '').trim() ||
     (params.file ? stripVideoExtension(params.file.name) : '') ||
@@ -1345,6 +1468,7 @@ export async function uploadGoogleClassroomVideo(params: {
         itemType: 'video',
         title: cleanTitle,
         relatedTopic: cleanTopic,
+        ...(cleanLink ? { linkUrl: cleanLink } : {}),
         filePath: '',
         fileName: '',
         storageBucket: 'local',
@@ -1371,7 +1495,7 @@ export async function uploadGoogleClassroomVideo(params: {
       subjectId: params.subjectId,
       itemType: 'video',
       title: cleanTitle,
-      relatedTopic: cleanTopic,
+      relatedTopic: encodedTopic,
       filePath: '',
       fileName: '',
       storageBucket: VIDEO_BUCKET,
@@ -1409,6 +1533,7 @@ export async function uploadGoogleClassroomVideo(params: {
       itemType: 'video',
       title: cleanTitle,
       relatedTopic: cleanTopic,
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
       filePath: fakePath,
       fileName: params.file.name,
       storageBucket: 'local',
@@ -1479,7 +1604,7 @@ export async function uploadGoogleClassroomVideo(params: {
     subjectId: params.subjectId,
     itemType: 'video',
     title: cleanTitle,
-    relatedTopic: cleanTopic,
+    relatedTopic: encodedTopic,
     filePath: uploadRes.filePath,
     fileName: params.file.name || safeName,
     storageBucket: uploadRes.bucket,
@@ -1569,9 +1694,12 @@ async function insertClassroomRecord(params: {
   }
 
   if (error && isMissingRelationOrColumn(error.message, error.code)) {
+    const parsedMeta = parseClassroomMeta(params.relatedTopic);
     const sentinelPayload = JSON.stringify({
       itemType: params.itemType,
-      relatedTopic: params.relatedTopic,
+      relatedTopic: parsedMeta.relatedTopic,
+      ...(parsedMeta.noteHtml ? { noteHtml: parsedMeta.noteHtml } : {}),
+      ...(parsedMeta.linkUrl ? { linkUrl: parsedMeta.linkUrl } : {}),
       storageBucket: params.storageBucket,
       thumbnailPath: params.thumbnailPath,
       mimeType: params.mimeType,
@@ -1602,7 +1730,9 @@ async function insertClassroomRecord(params: {
           subjectId: params.subjectId,
           itemType: params.itemType,
           title: params.title,
-          relatedTopic: params.relatedTopic,
+          relatedTopic: parsedMeta.relatedTopic,
+          ...(parsedMeta.noteHtml ? { noteHtml: parsedMeta.noteHtml } : {}),
+          ...(parsedMeta.linkUrl ? { linkUrl: parsedMeta.linkUrl } : {}),
           filePath: params.filePath,
           fileName: params.fileName,
           storageBucket: params.storageBucket,
@@ -1627,6 +1757,8 @@ export async function updateGoogleClassroomItem(params: {
   item: GoogleClassroomItem;
   title: string;
   relatedTopic?: string;
+  noteHtml?: string;
+  linkUrl?: string;
   isPublished?: boolean;
   replacementFile?: File | null;
   onProgress?: (progress: VideoUploadProgress) => void;
@@ -1635,6 +1767,15 @@ export async function updateGoogleClassroomItem(params: {
     params.item.itemType === 'video'
       ? (params.relatedTopic ?? '').trim()
       : '';
+  const cleanNote =
+    params.noteHtml !== undefined
+      ? params.noteHtml.trim()
+      : (params.item.noteHtml || '').trim();
+  const cleanLink =
+    params.linkUrl !== undefined
+      ? sanitizeExternalUrl(params.linkUrl)
+      : sanitizeExternalUrl(params.item.linkUrl);
+  const encodedTopic = encodeClassroomMeta(cleanTopic, cleanNote, cleanLink);
   const cleanTitle =
     params.title.trim() ||
     (params.replacementFile ? stripVideoExtension(params.replacementFile.name) : '') ||
@@ -1792,6 +1933,8 @@ export async function updateGoogleClassroomItem(params: {
               ...row,
               title: cleanTitle,
               relatedTopic: cleanTopic,
+              noteHtml: cleanNote || undefined,
+              linkUrl: cleanLink || undefined,
               isPublished: nextPublished,
               filePath: nextFilePath,
               fileName: nextFileName,
@@ -1820,7 +1963,7 @@ export async function updateGoogleClassroomItem(params: {
     .from('google_classroom_items')
     .update({
       title: cleanTitle,
-      related_topic: cleanTopic,
+      related_topic: encodedTopic,
       is_published: nextPublished,
       file_path: nextFilePath,
       file_name: nextFileName,
@@ -1839,7 +1982,7 @@ export async function updateGoogleClassroomItem(params: {
         .from('google_classroom_items')
         .update({
           title: cleanTitle,
-          related_topic: cleanTopic,
+          related_topic: encodedTopic,
           is_published: nextPublished,
           file_path: nextFilePath,
           file_name: nextFileName,
@@ -1858,6 +2001,8 @@ export async function updateGoogleClassroomItem(params: {
     const sentinelPayload = JSON.stringify({
       itemType: params.item.itemType,
       relatedTopic: cleanTopic,
+      ...(cleanNote ? { noteHtml: cleanNote } : {}),
+      ...(cleanLink ? { linkUrl: cleanLink } : {}),
       storageBucket: nextBucket,
       thumbnailPath: nextThumbnailPath,
       mimeType: nextMimeType,
@@ -1897,6 +2042,8 @@ export async function toggleGoogleClassroomPublish(
     item,
     title: item.title,
     relatedTopic: item.relatedTopic,
+    noteHtml: item.noteHtml,
+    linkUrl: item.linkUrl,
     isPublished: publish,
   });
 }

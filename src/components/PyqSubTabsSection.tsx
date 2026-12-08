@@ -7,11 +7,13 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
+  ExternalLink,
   Eye,
   FileText,
   Pencil,
@@ -22,11 +24,12 @@ import {
   X,
 } from 'lucide-react';
 import PdfCard from './PdfCard';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
 import { RichTextDisplay, RichTextEditor, stripRichText } from './RichText';
 import {
   type PyqSubTabDef,
   type PyqSubTabItem,
-  DEFAULT_PYQ_SUB_TABS,
+  clearStalePyqTabsCache,
   createPyqSubTabId,
   deletePyqSubTabItem,
   deletePyqSubTabItemsForTab,
@@ -41,6 +44,15 @@ import {
   togglePyqSubTabItemPublish,
   updatePyqSubTabItem,
 } from '../lib/pyqSubTabs';
+import {
+  applySavedOrder,
+  fetchPdfOrder,
+  reorderKeysByIndex,
+  reorderKeysByStep,
+  savePdfOrder,
+  subscribePdfOrder,
+} from '../lib/pdfOrder';
+import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import PdfViewerModal from './PdfViewerModal';
 import { validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
@@ -57,11 +69,22 @@ interface MemoPyqPdfCardProps {
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onView: (item: PyqSubTabItem) => void;
   onEdit: (item: PyqSubTabItem) => void;
   onDownload: (item: PyqSubTabItem) => void;
   onTogglePublish: (item: PyqSubTabItem) => void;
   onDelete: (item: PyqSubTabItem) => void;
+  onMoveLeft: (item: PyqSubTabItem) => void;
+  onMoveRight: (item: PyqSubTabItem) => void;
+  onDragStartItem: (item: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragOverItem: (item: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragLeaveItem: () => void;
+  onDropItem: (item: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
@@ -69,11 +92,22 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
   isAdmin,
   deleting,
   togglingPublish,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onView,
   onEdit,
   onDownload,
   onTogglePublish,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropItem,
+  onDragEndItem,
 }: MemoPyqPdfCardProps) {
   const handleResolveUrl = useCallback(async () => {
     const res = await getPyqItemViewUrl(item);
@@ -88,6 +122,20 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
     [onTogglePublish, item]
   );
   const handleDelete = useCallback(() => onDelete(item), [onDelete, item]);
+  const handleMoveLeft = useCallback(() => onMoveLeft(item), [onMoveLeft, item]);
+  const handleMoveRight = useCallback(() => onMoveRight(item), [onMoveRight, item]);
+  const handleDragStart = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDragStartItem(item, e),
+    [onDragStartItem, item]
+  );
+  const handleDragOver = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDragOverItem(item, e),
+    [onDragOverItem, item]
+  );
+  const handleDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDropItem(item, e),
+    [onDropItem, item]
+  );
 
   const displayTitle = formatPyqDisplayTitle(item);
   const noteSnippet = item.noteHtml ? stripRichText(item.noteHtml) : '';
@@ -109,6 +157,20 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
         onTogglePublish={isAdmin ? handleToggle : undefined}
         publishingToggle={togglingPublish}
         notePreview={noteSnippet || undefined}
+        externalUrl={item.linkUrl}
+        showReorderControls={isAdmin}
+        canMoveLeft={canMoveLeft}
+        canMoveRight={canMoveRight}
+        onMoveLeft={isAdmin ? handleMoveLeft : undefined}
+        onMoveRight={isAdmin ? handleMoveRight : undefined}
+        draggable={isAdmin}
+        onDragStart={isAdmin ? handleDragStart : undefined}
+        onDragOver={isAdmin ? handleDragOver : undefined}
+        onDragLeave={isAdmin ? onDragLeaveItem : undefined}
+        onDrop={isAdmin ? handleDrop : undefined}
+        onDragEnd={isAdmin ? onDragEndItem : undefined}
+        isDragging={isDragging}
+        isDropTarget={isDropTarget}
       />
     );
   }
@@ -254,19 +316,16 @@ export default function PyqSubTabsSection({
     };
   }, []);
 
-  const [tabs, setTabs] = useState<PyqSubTabDef[]>(() =>
-    DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }))
-  );
-  const [activeSubTabId, setActiveSubTabId] = useState<string>('kj_somaiya');
+  const [tabs, setTabs] = useState<PyqSubTabDef[]>([]);
+  const [tabsLoading, setTabsLoading] = useState(true);
+  const [activeSubTabId, setActiveSubTabId] = useState<string>('');
 
   // Admin sub-tab management state
   const [manageSubTabsOpen, setManageSubTabsOpen] = useState(false);
   const manageSubTabsOpenRef = useRef(false);
   manageSubTabsOpenRef.current = manageSubTabsOpen;
 
-  const [draftTabs, setDraftTabs] = useState<PyqSubTabDef[]>(() =>
-    DEFAULT_PYQ_SUB_TABS.map((t) => ({ ...t }))
-  );
+  const [draftTabs, setDraftTabs] = useState<PyqSubTabDef[]>([]);
   const [activeEditRowId, setActiveEditRowId] = useState<string | null>(null);
   const [focusInputTabId, setFocusInputTabId] = useState<string | null>(null);
   const [confirmDeleteTabId, setConfirmDeleteTabId] = useState<string | null>(null);
@@ -285,12 +344,20 @@ export default function PyqSubTabsSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Admin Add PDF Form state (ALL 4 fields OPTIONAL)
+  // PDF order state (Admin shuffle + SAVE ORDER persisted to Supabase)
+  const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>([]);
+  const [draftPdfOrder, setDraftPdfOrder] = useState<string[] | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  // Admin Add Entry Form state (ALL fields OPTIONAL)
   const [showAddForm, setShowAddForm] = useState(false);
   const [formYear, setFormYear] = useState('');
   const [formTitle, setFormTitle] = useState('');
   const [formFiles, setFormFiles] = useState<File[]>([]);
   const [formNoteHtml, setFormNoteHtml] = useState('');
+  const [formLink, setFormLink] = useState('');
   const [formPublishNow, setFormPublishNow] = useState(true);
   const [savingItem, setSavingItem] = useState(false);
 
@@ -299,11 +366,13 @@ export default function PyqSubTabsSection({
   const [editYear, setEditYear] = useState('');
   const [editTitle, setEditTitle] = useState('');
   const [editNoteHtml, setEditNoteHtml] = useState('');
+  const [editLink, setEditLink] = useState('');
   const [editFile, setEditFile] = useState<File | null>(null);
   const [editPublished, setEditPublished] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<PyqSubTabItem | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   // Viewers (PDF Modal & Note Modal)
@@ -315,12 +384,14 @@ export default function PyqSubTabsSection({
   const [viewingNoteItem, setViewingNoteItem] = useState<PyqSubTabItem | null>(null);
 
   const loadData = useCallback(async () => {
+    clearStalePyqTabsCache();
     const [loadedTabs, loadedItems] = await Promise.all([
       fetchPyqSubTabs(subjectId),
       fetchPyqSubTabItems(subjectId, isAdmin),
     ]);
     if (!mountedRef.current) return;
     setTabs(loadedTabs);
+    setTabsLoading(false);
     if (!manageSubTabsOpenRef.current) {
       setDraftTabs(loadedTabs);
     }
@@ -333,6 +404,8 @@ export default function PyqSubTabsSection({
   }, [subjectId, isAdmin]);
 
   useEffect(() => {
+    setTabs([]);
+    setTabsLoading(true);
     setLoading(true);
     setShowAddForm(false);
     setManageSubTabsOpen(false);
@@ -344,6 +417,8 @@ export default function PyqSubTabsSection({
     setErrorMsg(null);
     setSuccessMsg(null);
     setVisibleCount(PAGE_SIZE);
+    setDraftPdfOrder(null);
+    setPendingDeleteItem(null);
     void loadData();
     return subscribePyqSubTabs(subjectId, () => {
       void loadData();
@@ -388,19 +463,68 @@ export default function PyqSubTabsSection({
     [tabs, activeSubTabId]
   );
 
+  const orderScopeKey = activeSubTab ? `pyq::${subjectId}::${activeSubTab.id}` : '';
+
+  useEffect(() => {
+    if (!orderScopeKey) {
+      setSavedPdfOrder([]);
+      setDraftPdfOrder(null);
+      return;
+    }
+    let active = true;
+    setDraftPdfOrder(null);
+    const syncOrder = async () => {
+      const order = await fetchPdfOrder(orderScopeKey);
+      if (active && mountedRef.current) {
+        setSavedPdfOrder(order);
+      }
+    };
+    void syncOrder();
+    const unsub = subscribePdfOrder(orderScopeKey, () => {
+      void syncOrder();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [orderScopeKey]);
+
   const currentItems = useMemo(() => {
-    const fallbackId = tabs[0]?.id || 'kj_somaiya';
+    if (!activeSubTab) return [];
+    const fallbackId = tabs[0]?.id || '';
     return items.filter((it) => {
       const targetTab = tabs.some((t) => t.id === it.subTabId)
         ? it.subTabId
         : fallbackId;
-      return targetTab === activeSubTab?.id;
+      return targetTab === activeSubTab.id;
     });
   }, [items, tabs, activeSubTab]);
 
-  const visibleItems = useMemo(
-    () => currentItems.slice(0, visibleCount),
-    [currentItems, visibleCount]
+  // Rule: Info Text + Link ON TOP, PDF cards BELOW inside same section
+  const infoItems = useMemo(
+    () =>
+      currentItems.filter(
+        (it) =>
+          !it.filePath ||
+          Boolean(stripRichText(it.noteHtml)) ||
+          Boolean(sanitizeExternalUrl(it.linkUrl))
+      ),
+    [currentItems]
+  );
+
+  const rawPdfItems = useMemo(
+    () => currentItems.filter((it) => Boolean(it.filePath)),
+    [currentItems]
+  );
+
+  const orderedPdfItems = useMemo(
+    () => applySavedOrder(rawPdfItems, draftPdfOrder ?? savedPdfOrder, (it) => it.id),
+    [rawPdfItems, draftPdfOrder, savedPdfOrder]
+  );
+
+  const visiblePdfItems = useMemo(
+    () => orderedPdfItems.slice(0, visibleCount),
+    [orderedPdfItems, visibleCount]
   );
 
   // Admin Tab Management handlers
@@ -568,17 +692,24 @@ export default function PyqSubTabsSection({
     }
     setManageSubTabsOpen(false);
     setTabModalFeedback(null);
-    setSuccessMsg('Previous Year Question Paper sub-tabs saved.');
+    setSuccessMsg('Saved Successfully');
     await loadData();
   };
 
-  // Add PDF / Entry (ALL 4 fields OPTIONAL)
+  // Add Entry (ALL fields OPTIONAL: Title, Notes, PDF, Link)
   const handleSaveNewItem = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || savingItem || !activeSubTab) return;
-    setSavingItem(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const linkCheck = validateExternalUrlInput(formLink);
+    if (!linkCheck.valid) {
+      setErrorMsg(linkCheck.error || 'Invalid link URL.');
+      return;
+    }
+
+    setSavingItem(true);
 
     const res = await savePyqSubTabItem({
       subjectId,
@@ -586,6 +717,7 @@ export default function PyqSubTabsSection({
       year: formYear,
       title: formTitle,
       noteHtml: formNoteHtml,
+      linkUrl: linkCheck.url,
       files: formFiles,
       isPublished: formPublishNow,
     });
@@ -600,6 +732,7 @@ export default function PyqSubTabsSection({
     setFormTitle('');
     setFormFiles([]);
     setFormNoteHtml('');
+    setFormLink('');
     setShowAddForm(false);
     let compInfo = '';
     if (res.compressionResults && res.compressionResults.length > 0) {
@@ -613,11 +746,7 @@ export default function PyqSubTabsSection({
         compInfo = ` (Before: ${formatFileSize(beforeTotal)} -> After: ${formatFileSize(afterTotal)} | Saved: ${savedPct}%)`;
       }
     }
-    setSuccessMsg(
-      (formPublishNow
-        ? `${res.count} Question Paper item(s) saved & published (Toggle ON).`
-        : `${res.count} Question Paper item(s) saved as draft (Toggle OFF).`) + compInfo
-    );
+    setSuccessMsg(`Saved Successfully${compInfo}`);
     await loadData();
   };
 
@@ -687,6 +816,7 @@ export default function PyqSubTabsSection({
     setEditYear(item.year || '');
     setEditTitle(item.title || '');
     setEditNoteHtml(item.noteHtml || '');
+    setEditLink(item.linkUrl || '');
     setEditFile(null);
     setEditPublished(item.isPublished);
     setErrorMsg(null);
@@ -695,15 +825,23 @@ export default function PyqSubTabsSection({
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !editingItem || savingEdit) return;
-    setSavingEdit(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const linkCheck = validateExternalUrlInput(editLink);
+    if (!linkCheck.valid) {
+      setErrorMsg(linkCheck.error || 'Invalid link URL.');
+      return;
+    }
+
+    setSavingEdit(true);
 
     const res = await updatePyqSubTabItem({
       item: editingItem,
       year: editYear,
       title: editTitle,
       noteHtml: editNoteHtml,
+      linkUrl: linkCheck.url,
       isPublished: editPublished,
       replacementFile: editFile,
     });
@@ -717,33 +855,143 @@ export default function PyqSubTabsSection({
     setEditingItem(null);
     setEditFile(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setSuccessMsg(`Question Paper updated successfully.${compInfo}`);
+    setSuccessMsg(`Saved Successfully${compInfo}`);
     await loadData();
   };
 
-  const handleDeleteItem = useCallback(
-    async (item: PyqSubTabItem) => {
+  const handleRequestDeleteItem = useCallback(
+    (item: PyqSubTabItem) => {
       if (!isAdmin) return;
-      setDeletingId(item.id);
-      setErrorMsg(null);
-      setSuccessMsg(null);
-      const res = await deletePyqSubTabItem(item);
-      setDeletingId(null);
-      if (!res.ok) {
-        setErrorMsg(res.error || 'Unable to delete item.');
-        return;
-      }
-      setSuccessMsg('Question Paper deleted.');
-      await loadData();
+      setPendingDeleteItem(item);
     },
-    [isAdmin, loadData]
+    [isAdmin]
   );
 
+  const handleConfirmDeleteItem = useCallback(async () => {
+    if (!isAdmin || !pendingDeleteItem) return;
+    const target = pendingDeleteItem;
+    setDeletingId(target.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await deletePyqSubTabItem(target);
+    setDeletingId(null);
+    setPendingDeleteItem(null);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to delete item.');
+      return;
+    }
+    setSuccessMsg('Deleted successfully.');
+    await loadData();
+  }, [isAdmin, pendingDeleteItem, loadData]);
+
+  // Admin PDF Shuffle / Reorder handlers
+  const handleMovePdf = useCallback(
+    (item: PyqSubTabItem, direction: -1 | 1) => {
+      if (!isAdmin) return;
+      const keys = orderedPdfItems.map((it) => it.id);
+      const idx = keys.indexOf(item.id);
+      const next = reorderKeysByStep(keys, idx, direction);
+      if (next !== keys) {
+        setDraftPdfOrder(next);
+        setSuccessMsg(null);
+      }
+    },
+    [isAdmin, orderedPdfItems]
+  );
+
+  const handleMovePdfLeft = useCallback(
+    (item: PyqSubTabItem) => handleMovePdf(item, -1),
+    [handleMovePdf]
+  );
+  const handleMovePdfRight = useCallback(
+    (item: PyqSubTabItem) => handleMovePdf(item, 1),
+    [handleMovePdf]
+  );
+
+  const handleDragStartPdf = useCallback(
+    (item: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin) return;
+      setDraggedItemId(item.id);
+      e.dataTransfer.effectAllowed = 'move';
+      try {
+        e.dataTransfer.setData('text/plain', item.id);
+      } catch {
+        // Ignore Safari setData issues
+      }
+    },
+    [isAdmin]
+  );
+
+  const handleDragOverPdf = useCallback(
+    (item: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin || !draggedItemId || draggedItemId === item.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (dropTargetId !== item.id) {
+        setDropTargetId(item.id);
+      }
+    },
+    [isAdmin, draggedItemId, dropTargetId]
+  );
+
+  const handleDragLeavePdf = useCallback(() => {
+    setDropTargetId(null);
+  }, []);
+
+  const handleDropPdf = useCallback(
+    (targetItem: PyqSubTabItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin) return;
+      e.preventDefault();
+      const sourceId =
+        draggedItemId ||
+        (() => {
+          try {
+            return e.dataTransfer.getData('text/plain');
+          } catch {
+            return '';
+          }
+        })();
+      setDraggedItemId(null);
+      setDropTargetId(null);
+      if (!sourceId || sourceId === targetItem.id) return;
+      const keys = orderedPdfItems.map((it) => it.id);
+      const fromIdx = keys.indexOf(sourceId);
+      const toIdx = keys.indexOf(targetItem.id);
+      const next = reorderKeysByIndex(keys, fromIdx, toIdx);
+      if (next !== keys) {
+        setDraftPdfOrder(next);
+        setSuccessMsg(null);
+      }
+    },
+    [isAdmin, draggedItemId, orderedPdfItems]
+  );
+
+  const handleDragEndPdf = useCallback(() => {
+    setDraggedItemId(null);
+    setDropTargetId(null);
+  }, []);
+
+  const handleSavePdfOrder = async () => {
+    if (!isAdmin || !draftPdfOrder || !orderScopeKey || savingOrder) return;
+    setSavingOrder(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await savePdfOrder(orderScopeKey, draftPdfOrder);
+    setSavingOrder(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to save PDF order.');
+      return;
+    }
+    setSavedPdfOrder(draftPdfOrder);
+    setDraftPdfOrder(null);
+    setSuccessMsg('Saved Successfully');
+  };
+
   const subTabColsClass =
-    tabs.length <= 1
-      ? 'grid-cols-1'
-      : tabs.length === 2
+    tabsLoading || tabs.length === 2
       ? 'grid-cols-1 sm:grid-cols-2'
+      : tabs.length <= 1
+      ? 'grid-cols-1'
       : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
 
   return (
@@ -766,47 +1014,55 @@ export default function PyqSubTabsSection({
           aria-label={`${subjectName} Previous Year Question Paper categories`}
           className={`grid ${subTabColsClass} gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] flex-1 min-w-[220px]`}
         >
-          {tabs.map((tab) => {
-            const isActive = activeSubTab?.id === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => {
-                  setActiveSubTabId(tab.id);
-                  setShowAddForm(false);
-                  setVisibleCount(PAGE_SIZE);
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
-                }}
-                className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
-                  isActive
-                    ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                }`}
-                style={
-                  isActive
-                    ? {
-                        background:
-                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                      }
-                    : undefined
-                }
-              >
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
+          {tabsLoading ? (
+            <>
+              <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
+              <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
+            </>
+          ) : (
+            tabs.map((tab) => {
+              const isActive = activeSubTab?.id === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    setActiveSubTabId(tab.id);
+                    setShowAddForm(false);
+                    setVisibleCount(PAGE_SIZE);
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
+                    isActive
+                      ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                      : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                  }`}
+                  style={
+                    isActive
+                      ? {
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }
+                      : undefined
+                  }
+                >
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })
+          )}
         </div>
 
         {isAdmin && (
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={tabsLoading}
               onClick={handleOpenManageSubTabs}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
               <span>Manage Sub-Tabs</span>
@@ -976,7 +1232,7 @@ export default function PyqSubTabsSection({
                       {isConfirmingDelete && (
                         <div className="mt-2.5 pt-2.5 border-t border-red-200 dark:border-red-800/70 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[12px] font-bold text-red-700 dark:text-red-300">
-                            Are you sure? This will delete &ldquo;{t.label.trim() || 'this sub-tab'}&rdquo; and its papers.
+                            Are you sure? Delete &ldquo;{t.label.trim() || 'this sub-tab'}&rdquo;?
                           </span>
                           <div className="flex items-center gap-2 ml-auto">
                             <button
@@ -985,7 +1241,7 @@ export default function PyqSubTabsSection({
                               onClick={() => setConfirmDeleteTabId(null)}
                               className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
                             >
-                              Cancel
+                              No
                             </button>
                             <button
                               type="button"
@@ -993,7 +1249,7 @@ export default function PyqSubTabsSection({
                               onClick={() => handleConfirmDeleteSubTab(t.id)}
                               className="px-3 py-1.5 rounded-lg bg-[#EF4444] hover:bg-red-600 text-[11.5px] font-bold text-white cursor-pointer"
                             >
-                              Yes, Delete
+                              Yes
                             </button>
                           </div>
                         </div>
@@ -1096,8 +1352,17 @@ export default function PyqSubTabsSection({
           <RichTextEditor
             value={formNoteHtml}
             onChange={setFormNoteHtml}
-            placeholder="4) Instruction / Note below (Optional)..."
+            placeholder="4) Information / Notes Text (Optional)..."
             minRows={2}
+          />
+
+          <input
+            type="url"
+            value={formLink}
+            onChange={(e) => setFormLink(e.target.value)}
+            placeholder="5) External Link (Optional, e.g. https://...)"
+            aria-label="External Link (Optional)"
+            className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1153,9 +1418,9 @@ export default function PyqSubTabsSection({
         </form>
       )}
 
-      {/* Items Grid (Exact Existing PDF Box Layout) */}
+      {/* Items Display: Info Text + Link ON TOP, PDF Cards BELOW */}
       <div>
-        {loading && currentItems.length === 0 ? (
+        {(tabsLoading || loading) && currentItems.length === 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {[0, 1, 2].map((idx) => (
               <div
@@ -1174,29 +1439,171 @@ export default function PyqSubTabsSection({
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {visibleItems.map((item) => (
-                <MemoPyqPdfCard
-                  key={item.id}
-                  item={item}
-                  isAdmin={isAdmin}
-                  deleting={deletingId === item.id}
-                  togglingPublish={togglingId === item.id}
-                  onView={handleViewItem}
-                  onEdit={handleOpenEdit}
-                  onDownload={handleDownloadItem}
-                  onTogglePublish={handleTogglePublish}
-                  onDelete={handleDeleteItem}
-                />
-              ))}
-            </div>
+            {/* 1) Info Text + Link ON TOP */}
+            {infoItems.length > 0 && (
+              <div className="space-y-2.5">
+                {infoItems.map((item) => {
+                  const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                  const displayTitle = formatPyqDisplayTitle(item);
+                  return (
+                    <div
+                      key={`${item.id}-info`}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+                            <FileText className="w-3.5 h-3.5 text-[#7C3AED]" />
+                          </div>
+                          <div className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
+                            {displayTitle}
+                          </div>
+                          {isAdmin && !item.filePath && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                                item.isPublished
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {item.isPublished ? 'Published' : 'Draft'}
+                            </span>
+                          )}
+                        </div>
 
-            {currentItems.length > PAGE_SIZE && (
+                        {isAdmin && !item.filePath && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={item.isPublished}
+                              disabled={togglingId === item.id}
+                              onClick={() => void handleTogglePublish(item)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                                item.isPublished
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                  : 'bg-amber-50 border-amber-300 text-amber-800'
+                              }`}
+                            >
+                              {item.isPublished ? 'Publish: ON' : 'Publish: OFF'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(item)}
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                              aria-label={`Edit ${displayTitle}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === item.id}
+                              onClick={() => handleRequestDeleteItem(item)}
+                              className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                              aria-label={`Delete ${displayTitle}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {item.noteHtml && stripRichText(item.noteHtml) && (
+                        <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
+                          <RichTextDisplay value={item.noteHtml} />
+                        </div>
+                      )}
+
+                      {safeUrl && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-violet-200 dark:border-violet-800 text-[12px] font-semibold text-[#7C3AED] hover:bg-violet-50 dark:hover:bg-violet-950/40"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            <span className="break-all">{safeUrl}</span>
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Admin-only SAVE ORDER bar */}
+            {isAdmin && draftPdfOrder !== null && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-bold text-amber-900 dark:text-amber-200">
+                  PDF order changed. Click SAVE ORDER so students see the new order.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingOrder}
+                    onClick={() => setDraftPdfOrder(null)}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingOrder}
+                    onClick={() => void handleSavePdfOrder()}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+                    style={{
+                      background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                    }}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 2) PDF Cards Grid BELOW */}
+            {orderedPdfItems.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {visiblePdfItems.map((item) => {
+                  const fullIdx = orderedPdfItems.findIndex((x) => x.id === item.id);
+                  return (
+                    <MemoPyqPdfCard
+                      key={item.id}
+                      item={item}
+                      isAdmin={isAdmin}
+                      deleting={deletingId === item.id}
+                      togglingPublish={togglingId === item.id}
+                      canMoveLeft={fullIdx > 0}
+                      canMoveRight={fullIdx >= 0 && fullIdx < orderedPdfItems.length - 1}
+                      isDragging={draggedItemId === item.id}
+                      isDropTarget={dropTargetId === item.id}
+                      onView={handleViewItem}
+                      onEdit={handleOpenEdit}
+                      onDownload={handleDownloadItem}
+                      onTogglePublish={handleTogglePublish}
+                      onDelete={handleRequestDeleteItem}
+                      onMoveLeft={handleMovePdfLeft}
+                      onMoveRight={handleMovePdfRight}
+                      onDragStartItem={handleDragStartPdf}
+                      onDragOverItem={handleDragOverPdf}
+                      onDragLeaveItem={handleDragLeavePdf}
+                      onDropItem={handleDropPdf}
+                      onDragEndItem={handleDragEndPdf}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {orderedPdfItems.length > PAGE_SIZE && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                  Showing {visibleItems.length} of {currentItems.length} items
+                  Showing {visiblePdfItems.length} of {orderedPdfItems.length} PDFs
                 </span>
-                {visibleCount < currentItems.length && (
+                {visibleCount < orderedPdfItems.length && (
                   <button
                     type="button"
                     onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
@@ -1206,7 +1613,7 @@ export default function PyqSubTabsSection({
                         'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                     }}
                   >
-                    Load More ({currentItems.length - visibleCount} more)
+                    Load More ({orderedPdfItems.length - visibleCount} more)
                   </button>
                 )}
               </div>
@@ -1307,17 +1714,32 @@ export default function PyqSubTabsSection({
             </div>
 
             {!editingItem.isLegacy && (
-              <div className="space-y-1">
-                <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
-                  Instruction / Note (Optional)
-                </label>
-                <RichTextEditor
-                  value={editNoteHtml}
-                  onChange={setEditNoteHtml}
-                  placeholder="Optional instructions or notes..."
-                  minRows={2}
-                />
-              </div>
+              <>
+                <div className="space-y-1">
+                  <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                    Instruction / Note (Optional)
+                  </label>
+                  <RichTextEditor
+                    value={editNoteHtml}
+                    onChange={setEditNoteHtml}
+                    placeholder="Optional instructions or notes..."
+                    minRows={2}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                    External Link (Optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={editLink}
+                    onChange={(e) => setEditLink(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                  />
+                </div>
+              </>
             )}
 
             <label className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-slate-200 cursor-pointer">
@@ -1404,6 +1826,21 @@ export default function PyqSubTabsSection({
           />
         </Suspense>
       )}
+
+      {/* Admin Delete Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(isAdmin && pendingDeleteItem)}
+        title="Delete Question Paper"
+        message="Are you sure?"
+        itemLabel={pendingDeleteItem ? formatPyqDisplayTitle(pendingDeleteItem) : undefined}
+        confirmText="Yes"
+        cancelText="No"
+        loading={Boolean(deletingId)}
+        onCancel={() => {
+          if (!deletingId) setPendingDeleteItem(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteItem()}
+      />
     </div>
   );
 }

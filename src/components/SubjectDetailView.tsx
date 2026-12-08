@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type FormEvent,
   type ChangeEvent,
 } from 'react';
@@ -23,6 +24,8 @@ import {
   Check,
   RotateCcw,
   Eye,
+  ExternalLink,
+  GripHorizontal,
 } from 'lucide-react';
 import { type SubjectItem } from '../constants/studyData';
 import type { ExamPaper } from '../types/exam';
@@ -30,6 +33,7 @@ import { lazyWithRetry } from '../lib/lazyWithRetry';
 const McqTestSection = lazyWithRetry(() => import('./McqTestSection'));
 const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
 import PdfCard from './PdfCard';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const GoogleClassroomSection = lazyWithRetry(() => import('./GoogleClassroomSection'));
 const PyqSubTabsSection = lazyWithRetry(() => import('./PyqSubTabsSection'));
@@ -38,9 +42,9 @@ import {
   type SubjectDetailTabId,
   type SubjectTabsConfig,
   type SubjectTabsConfigStore,
+  clearStaleSubjectTabsCache,
   getDefaultSubjectTabsConfig,
   getSubjectTabsConfigForContext,
-  readLocalSubjectTabsStore,
   fetchSubjectTabsConfigStore,
   saveSubjectTabsForSubject,
   subscribeSubjectTabsConfig,
@@ -77,37 +81,71 @@ import {
   getHubFileViewUrl,
   downloadHubFile,
 } from '../lib/hubContent';
+import {
+  applySavedOrder,
+  fetchPdfOrder,
+  reorderKeysByIndex,
+  reorderKeysByStep,
+  savePdfOrder,
+  subscribePdfOrder,
+} from '../lib/pdfOrder';
+import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import { createApprovedAnnouncement } from '../lib/announcements';
 import { saveContentDraft, uploadDraftFile } from '../lib/drafts';
 import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
+const EMPTY_TABS_STORE: SubjectTabsConfigStore = {
+  bySubject: {},
+  byAdminAndSubject: {},
+};
 const subjectPapersCache = new Map<
   string,
   { pyq: SubjectPaper[]; sample: SubjectPaper[] }
 >();
 const examPortionsCache = new Map<string, ExamPortionItem[]>();
-let cachedSubjectTabsStore: SubjectTabsConfigStore | null = null;
 
 interface MemoPaperCardProps {
   paper: SubjectPaper;
   canManage: boolean;
   deleting: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onView: (paper: SubjectPaper) => void;
   onEdit: (paper: SubjectPaper) => void;
   onDownload: (paper: SubjectPaper) => void;
   onDelete: (paper: SubjectPaper) => void;
+  onMoveLeft: (id: string) => void;
+  onMoveRight: (id: string) => void;
+  onDragStartItem: (id: string) => void;
+  onDragOverItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragLeaveItem: (id: string) => void;
+  onDropOnItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
   paper,
   canManage,
   deleting,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onView,
   onEdit,
   onDownload,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropOnItem,
+  onDragEndItem,
 }: MemoPaperCardProps) {
   const cardTitle = paper.year
     ? `${stripPdfExtension(paper.title)} (${paper.year})`
@@ -134,6 +172,14 @@ const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
     onDelete(paper);
   }, [onDelete, paper]);
 
+  const handleLeft = useCallback(() => {
+    onMoveLeft(paper.id);
+  }, [onMoveLeft, paper.id]);
+
+  const handleRight = useCallback(() => {
+    onMoveRight(paper.id);
+  }, [onMoveRight, paper.id]);
+
   return (
     <PdfCard
       title={cardTitle}
@@ -146,6 +192,19 @@ const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
       onDownload={canManage ? handleDownload : undefined}
       onDelete={canManage ? handleDelete : undefined}
       deleting={deleting}
+      showReorderControls={canManage}
+      canMoveLeft={canMoveLeft}
+      canMoveRight={canMoveRight}
+      onMoveLeft={canManage ? handleLeft : undefined}
+      onMoveRight={canManage ? handleRight : undefined}
+      draggable={canManage}
+      onDragStart={canManage ? () => onDragStartItem(paper.id) : undefined}
+      onDragOver={canManage ? (e) => onDragOverItem(e, paper.id) : undefined}
+      onDragLeave={canManage ? () => onDragLeaveItem(paper.id) : undefined}
+      onDrop={canManage ? (e) => onDropOnItem(e, paper.id) : undefined}
+      onDragEnd={canManage ? onDragEndItem : undefined}
+      isDragging={isDragging}
+      isDropTarget={isDropTarget}
     />
   );
 });
@@ -154,20 +213,42 @@ interface MemoPortionPdfCardProps {
   item: ExamPortionItem;
   canManage: boolean;
   deleting: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onView: (item: ExamPortionItem) => void;
   onEdit: (item: ExamPortionItem) => void;
   onDownload: (item: ExamPortionItem) => void;
   onDelete: (item: ExamPortionItem) => void;
+  onMoveLeft: (id: string) => void;
+  onMoveRight: (id: string) => void;
+  onDragStartItem: (id: string) => void;
+  onDragOverItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragLeaveItem: (id: string) => void;
+  onDropOnItem: (e: DragEvent<HTMLElement>, id: string) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoPortionPdfCard = memo(function MemoPortionPdfCard({
   item,
   canManage,
   deleting,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onView,
   onEdit,
   onDownload,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropOnItem,
+  onDragEndItem,
 }: MemoPortionPdfCardProps) {
   const cardTitle = item.display_title || stripPdfExtension(item.title);
 
@@ -193,10 +274,19 @@ const MemoPortionPdfCard = memo(function MemoPortionPdfCard({
     onDelete(item);
   }, [onDelete, item]);
 
+  const handleLeft = useCallback(() => {
+    onMoveLeft(item.id);
+  }, [onMoveLeft, item.id]);
+
+  const handleRight = useCallback(() => {
+    onMoveRight(item.id);
+  }, [onMoveRight, item.id]);
+
   return (
     <PdfCard
       title={cardTitle}
       fileName={item.file_name}
+      externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.file_path || ''}`}
       resolveUrl={handleResolveUrl}
       isAdmin={canManage}
@@ -205,6 +295,19 @@ const MemoPortionPdfCard = memo(function MemoPortionPdfCard({
       onDownload={canManage ? handleDownload : undefined}
       onDelete={canManage ? handleDelete : undefined}
       deleting={deleting}
+      showReorderControls={canManage}
+      canMoveLeft={canMoveLeft}
+      canMoveRight={canMoveRight}
+      onMoveLeft={canManage ? handleLeft : undefined}
+      onMoveRight={canManage ? handleRight : undefined}
+      draggable={canManage}
+      onDragStart={canManage ? () => onDragStartItem(item.id) : undefined}
+      onDragOver={canManage ? (e) => onDragOverItem(e, item.id) : undefined}
+      onDragLeave={canManage ? () => onDragLeaveItem(item.id) : undefined}
+      onDrop={canManage ? (e) => onDropOnItem(e, item.id) : undefined}
+      onDragEnd={canManage ? onDragEndItem : undefined}
+      isDragging={isDragging}
+      isDropTarget={isDropTarget}
     />
   );
 });
@@ -235,17 +338,12 @@ export default function SubjectDetailView({
   const canManage = isAdmin;
   const [activeTab, setActiveTab] = useState<SubjectDetailTabId>('pyq');
 
-  // Admin-managed tabs per admin + subject (draft state requires explicit Save Changes)
-  const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(
-    () => cachedSubjectTabsStore ?? readLocalSubjectTabsStore()
-  );
+  // Admin-managed tabs per admin + subject (DB = Single Source of Truth; shimmer until fetched)
+  const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(EMPTY_TABS_STORE);
+  const [tabsLoading, setTabsLoading] = useState<boolean>(true);
   const [manageTabsOpen, setManageTabsOpen] = useState(false);
   const [draftTabsConfig, setDraftTabsConfig] = useState<SubjectTabsConfig>(() =>
-    getSubjectTabsConfigForContext(
-      cachedSubjectTabsStore ?? readLocalSubjectTabsStore(),
-      subject.id,
-      adminIdentifier
-    )
+    getDefaultSubjectTabsConfig(subject.id)
   );
   const [pendingRemovedCustomTabKeys, setPendingRemovedCustomTabKeys] = useState<string[]>([]);
   const [unsavedConfirmOpen, setUnsavedConfirmOpen] = useState(false);
@@ -280,7 +378,7 @@ export default function SubjectDetailView({
     };
   }, []);
 
-  // Super Admin PDF & Text upload form state (supports multi-PDF and/or text publish)
+  // Super Admin PDF, Info Text & Optional Link upload form state
   const [showAddPdfForm, setShowAddPdfForm] = useState(false);
   const [pyqYear, setPyqYear] = useState('');
   const [pyqTitle, setPyqTitle] = useState('');
@@ -288,6 +386,7 @@ export default function SubjectDetailView({
   const [pyqFiles, setPyqFiles] = useState<File[]>([]);
   const [sampleTitle, setSampleTitle] = useState('');
   const [sampleNotes, setSampleNotes] = useState('');
+  const [sampleLink, setSampleLink] = useState('');
   const [sampleFiles, setSampleFiles] = useState<File[]>([]);
   const [paperTextNotes, setPaperTextNotes] = useState<ExamPortionItem[]>([]);
   const [editingPaperNoteId, setEditingPaperNoteId] = useState<string | null>(null);
@@ -299,7 +398,7 @@ export default function SubjectDetailView({
   const [editPaperFile, setEditPaperFile] = useState<File | null>(null);
   const [savingPaperEdit, setSavingPaperEdit] = useState(false);
 
-  // Exam Portion / Internal Evaluation state
+  // Exam Portion / Internal Evaluation / Appreciation state
   const [portions, setPortions] = useState<ExamPortionItem[]>(
     () => examPortionsCache.get(subject.id) ?? []
   );
@@ -311,14 +410,32 @@ export default function SubjectDetailView({
   const [editingPortionId, setEditingPortionId] = useState<string | null>(null);
   const [portionTitle, setPortionTitle] = useState('');
   const [portionInstructions, setPortionInstructions] = useState('');
+  const [portionLink, setPortionLink] = useState('');
   const [portionFile, setPortionFile] = useState<File | null>(null);
   const [portionSaving, setPortionSaving] = useState(false);
   const [deletingPortionId, setDeletingPortionId] = useState<string | null>(null);
   const [editingEvalItem, setEditingEvalItem] = useState<ExamPortionItem | null>(null);
   const [editEvalTitle, setEditEvalTitle] = useState('');
   const [editEvalNotes, setEditEvalNotes] = useState('');
+  const [editEvalLink, setEditEvalLink] = useState('');
   const [editEvalFile, setEditEvalFile] = useState<File | null>(null);
   const [savingEvalEdit, setSavingEvalEdit] = useState(false);
+
+  // Admin PDF order state per tab (Sample Paper & Exam Portion / Eval / Appreciation)
+  const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>([]);
+  const [draftPdfOrder, setDraftPdfOrder] = useState<string[] | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [draggingPdfId, setDraggingPdfId] = useState<string | null>(null);
+  const [dragOverPdfId, setDragOverPdfId] = useState<string | null>(null);
+
+  // In-app delete confirmation target
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
+    | { kind: 'paperNote'; item: ExamPortionItem }
+    | { kind: 'paper'; item: SubjectPaper }
+    | { kind: 'portion'; item: ExamPortionItem }
+    | { kind: 'subjectTab'; tabId: SubjectDetailTabId; label: string }
+    | null
+  >(null);
 
   // PDF viewer modal state
   const [viewingPaper, setViewingPaper] = useState<{
@@ -339,6 +456,7 @@ export default function SubjectDetailView({
           year?: string;
           title: string;
           notes?: string;
+          linkUrl?: string;
           files: File[];
         }
       | {
@@ -348,6 +466,7 @@ export default function SubjectDetailView({
           sectionLabel: string;
           title: string;
           instructions: string;
+          linkUrl?: string;
           file: File | null;
         };
   } | null>(null);
@@ -491,20 +610,25 @@ export default function SubjectDetailView({
     [activeSectionSubjectKey]
   );
 
-  // Fetch and subscribe to subject tabs config (cached across subject & tab switches)
+  const orderScopeKey =
+    activeTab === 'sample'
+      ? `sample::${subject.id}`
+      : isTextFileSectionTab
+      ? `portion::${activeSectionSubjectKey}`
+      : '';
+
+  // Always fetch fresh tab names from Supabase (zero stale local cache flicker)
   useEffect(() => {
     let active = true;
+    clearStaleSubjectTabsCache();
+    setTabsLoading(true);
     const syncTabs = async () => {
       const res = await fetchSubjectTabsConfigStore();
       if (!active) return;
-      cachedSubjectTabsStore = res.store;
-      setTabsStore((prev) =>
-        JSON.stringify(prev) === JSON.stringify(res.store) ? prev : res.store
-      );
+      setTabsStore(res.store);
+      setTabsLoading(false);
     };
-    if (cachedSubjectTabsStore === null) {
-      void syncTabs();
-    }
+    void syncTabs();
     const unsubscribe = subscribeSubjectTabsConfig(() => {
       void syncTabs();
     });
@@ -512,23 +636,32 @@ export default function SubjectDetailView({
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [subject.id]);
+
+  // Keep draftTabsConfig in sync when Manage Tabs drawer is closed
+  useEffect(() => {
+    if (!manageTabsOpen) {
+      setDraftTabsConfig(subjectTabsConfig);
+    }
+  }, [manageTabsOpen, subjectTabsConfig]);
 
   // Ensure activeTab is always one of the subject's visible tabs
   useEffect(() => {
-    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
+    if (!tabsLoading && visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
       setActiveTab(visibleTabs[0].id);
     }
-  }, [visibleTabs, activeTab]);
+  }, [tabsLoading, visibleTabs, activeTab]);
 
   useEffect(() => {
     setShowAddPdfForm(false);
     setEditingPaperNoteId(null);
     setPyqNotes('');
     setSampleNotes('');
+    setSampleLink('');
     setEditingPortionId(null);
     setPortionTitle('');
     setPortionInstructions('');
+    setPortionLink('');
     setPortionFile(null);
     setPaperError(null);
     setPaperSuccess(null);
@@ -536,7 +669,31 @@ export default function SubjectDetailView({
     setPortionSuccess(null);
     setPapersVisibleCount(PDF_PAGE_SIZE);
     setEvalVisibleCount(PDF_PAGE_SIZE);
+    setConfirmDeleteTarget(null);
   }, [subject.id, activeTab]);
+
+  useEffect(() => {
+    let active = true;
+    setSavedPdfOrder([]);
+    setDraftPdfOrder(null);
+    setDraggingPdfId(null);
+    setDragOverPdfId(null);
+    if (!orderScopeKey) return;
+
+    const loadOrder = async () => {
+      const order = await fetchPdfOrder(orderScopeKey);
+      if (!active) return;
+      setSavedPdfOrder(order);
+    };
+    void loadOrder();
+    const unsub = subscribePdfOrder(orderScopeKey, () => {
+      void loadOrder();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [orderScopeKey]);
 
   useEffect(() => {
     setManageTabsOpen(false);
@@ -560,7 +717,7 @@ export default function SubjectDetailView({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [hasUnsavedTabChanges]);
 
-  // Fetch Papers once per subject (served instantaneously from cache across PYQ <-> Sample switches)
+  // Fetch Papers once per subject
   useEffect(() => {
     const cached = subjectPapersCache.get(subject.id);
     if (cached) {
@@ -692,12 +849,19 @@ export default function SubjectDetailView({
     setPaperError(null);
     setPaperSuccess(null);
 
+    const linkCheck = validateExternalUrlInput(sampleLink);
+    if (!linkCheck.valid) {
+      setPaperError(linkCheck.error || 'Please enter a valid http:// or https:// URL.');
+      return;
+    }
+
     const hasTitle = Boolean(sampleTitle.trim());
     const hasNotes = Boolean(stripRichText(sampleNotes));
+    const hasLink = Boolean(linkCheck.url);
     const hasFiles = sampleFiles.length > 0;
 
-    if (!hasFiles && !hasTitle && !hasNotes && !editingPaperNoteId) {
-      setPaperError('Please write details/title or select a PDF file.');
+    if (!hasFiles && !hasTitle && !hasNotes && !hasLink && !editingPaperNoteId) {
+      setPaperError('Please add Title, Info Text, Link, or a PDF file.');
       return;
     }
 
@@ -713,6 +877,7 @@ export default function SubjectDetailView({
         subjectId: `${subject.id}__sample`,
         title: displayTitle,
         instructions: sampleNotes.trim(),
+        linkUrl: linkCheck.url,
       });
       setUploading(false);
       if (!res.ok) {
@@ -722,9 +887,10 @@ export default function SubjectDetailView({
       setEditingPaperNoteId(null);
       setSampleTitle('');
       setSampleNotes('');
+      setSampleLink('');
       setSampleFiles([]);
       setShowAddPdfForm(false);
-      setPaperSuccess('Details updated successfully.');
+      setPaperSuccess('Saved Successfully');
       await loadPaperNotes('sample', true);
       return;
     }
@@ -741,7 +907,7 @@ export default function SubjectDetailView({
             : sampleFiles.length === 1
             ? sampleFiles[0].name
             : `${sampleFiles.length} PDF files selected`,
-        textPreview: hasNotes ? sampleNotes.trim() : undefined,
+        textPreview: hasNotes ? sampleNotes.trim() : linkCheck.url || undefined,
       },
       defaultAnnouncementMessage: `New Sample Practice Paper update added in ${subject.name}: ${displayTitle}`,
       payload: {
@@ -749,34 +915,18 @@ export default function SubjectDetailView({
         category: 'sample',
         title: sampleTitle.trim() || (hasFiles ? '' : displayTitle),
         notes: sampleNotes.trim() || undefined,
+        linkUrl: linkCheck.url || undefined,
         files: sampleFiles,
       },
     });
   };
 
-  const handleDeletePaperNote = useCallback(
-    async (item: ExamPortionItem) => {
+  const handleRequestDeletePaperNote = useCallback(
+    (item: ExamPortionItem) => {
       if (!canManage) return;
-      setDeletingPaperNoteId(item.id);
-      setPaperError(null);
-      setPaperSuccess(null);
-      const res = await deleteExamPortion(item);
-      setDeletingPaperNoteId(null);
-      if (!res.ok) {
-        setPaperError(res.error || 'Unable to delete item.');
-        return;
-      }
-      if (editingPaperNoteId === item.id) {
-        setEditingPaperNoteId(null);
-        setPyqTitle('');
-        setPyqNotes('');
-        setSampleTitle('');
-        setSampleNotes('');
-      }
-      setPaperSuccess('Item deleted.');
-      await loadPaperNotes(activeTab === 'sample' ? 'sample' : 'pyq', true);
+      setConfirmDeleteTarget({ kind: 'paperNote', item });
     },
-    [canManage, editingPaperNoteId, activeTab, loadPaperNotes]
+    [canManage]
   );
 
   const handlePreviewLocalFile = useCallback((file: File | null) => {
@@ -810,22 +960,12 @@ export default function SubjectDetailView({
     }
   }, []);
 
-  const handleDeletePaper = useCallback(
-    async (paper: SubjectPaper) => {
+  const handleRequestDeletePaper = useCallback(
+    (paper: SubjectPaper) => {
       if (!canManage) return;
-      setPaperError(null);
-      setPaperSuccess(null);
-      setDeletingPaperId(paper.id);
-      const res = await deleteSubjectPaper(paper);
-      setDeletingPaperId(null);
-      if (!res.ok) {
-        setPaperError(res.error || 'Unable to delete PDF.');
-        return;
-      }
-      setPaperSuccess('PDF deleted.');
-      await loadAllPapers(true);
+      setConfirmDeleteTarget({ kind: 'paper', item: paper });
     },
-    [canManage, loadAllPapers]
+    [canManage]
   );
 
   const handleOpenEditPaper = useCallback(
@@ -866,7 +1006,7 @@ export default function SubjectDetailView({
     setEditPaperTitle('');
     setEditPaperFile(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setPaperSuccess(`PDF updated successfully.${compInfo}`);
+    setPaperSuccess(`Saved Successfully${compInfo}`);
     await loadAllPapers(true);
   };
 
@@ -876,6 +1016,7 @@ export default function SubjectDetailView({
       setEditingEvalItem(item);
       setEditEvalTitle(item.display_title || stripPdfExtension(item.title));
       setEditEvalNotes(item.instructions || '');
+      setEditEvalLink(item.linkUrl || '');
       setEditEvalFile(null);
       setPortionError(null);
     },
@@ -885,6 +1026,13 @@ export default function SubjectDetailView({
   const handleSaveEvalEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canManage || !editingEvalItem) return;
+
+    const linkCheck = validateExternalUrlInput(editEvalLink);
+    if (!linkCheck.valid) {
+      setPortionError(linkCheck.error || 'Please enter a valid http:// or https:// URL.');
+      return;
+    }
+
     const resolvedTitle =
       editEvalTitle.trim() ||
       (editEvalFile ? stripPdfExtension(editEvalFile.name) : '') ||
@@ -899,19 +1047,21 @@ export default function SubjectDetailView({
       subjectId: editingEvalItem.subject_id,
       title: resolvedTitle,
       instructions: editEvalNotes.trim(),
+      linkUrl: linkCheck.url,
       file: editEvalFile,
     });
     setSavingEvalEdit(false);
     if (!res.ok) {
-      setPortionError(res.error || 'Unable to update Internal Evaluation PDF.');
+      setPortionError(res.error || `Unable to update ${activeSectionLabel}.`);
       return;
     }
     setEditingEvalItem(null);
     setEditEvalTitle('');
     setEditEvalNotes('');
+    setEditEvalLink('');
     setEditEvalFile(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setPortionSuccess(`${activeSectionLabel} updated successfully.${compInfo}`);
+    setPortionSuccess(`Saved Successfully${compInfo}`);
     await loadExamPortions(activeSectionSubjectKey, true);
   };
 
@@ -920,6 +1070,12 @@ export default function SubjectDetailView({
     if (!canManage) return;
     setPortionError(null);
     setPortionSuccess(null);
+
+    const linkCheck = validateExternalUrlInput(portionLink);
+    if (!linkCheck.valid) {
+      setPortionError(linkCheck.error || 'Please enter a valid http:// or https:// URL.');
+      return;
+    }
 
     const sectionLabel = activeSectionLabel;
     const targetSubjectKey = activeSectionSubjectKey;
@@ -930,9 +1086,10 @@ export default function SubjectDetailView({
 
     const hasTitle = Boolean(portionTitle.trim());
     const hasInstructions = Boolean(stripRichText(portionInstructions));
+    const hasLink = Boolean(linkCheck.url);
 
-    if (!hasTitle && !hasInstructions && !portionFile && !editingPortionId) {
-      setPortionError(`Please write ${sectionLabel} text/title or attach a PDF/file.`);
+    if (!hasTitle && !hasInstructions && !hasLink && !portionFile && !editingPortionId) {
+      setPortionError(`Please add Title, Info Text, Link, or attach a PDF/file.`);
       return;
     }
 
@@ -948,6 +1105,7 @@ export default function SubjectDetailView({
         subjectId: targetSubjectKey,
         title: resolvedTitle,
         instructions: portionInstructions,
+        linkUrl: linkCheck.url,
         file: portionFile,
       });
       setPortionSaving(false);
@@ -960,9 +1118,10 @@ export default function SubjectDetailView({
       setEditingPortionId(null);
       setPortionTitle('');
       setPortionInstructions('');
+      setPortionLink('');
       setPortionFile(null);
       const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-      setPortionSuccess(`${sectionLabel} updated.${compInfo}`);
+      setPortionSuccess(`Saved Successfully${compInfo}`);
       await loadExamPortions(targetSubjectKey, true);
       return;
     }
@@ -974,7 +1133,7 @@ export default function SubjectDetailView({
         subjectName: subject.name,
         contentTitle: resolvedTitle,
         fileName: portionFile?.name,
-        textPreview: portionInstructions.trim() || undefined,
+        textPreview: portionInstructions.trim() || linkCheck.url || undefined,
       },
       defaultAnnouncementMessage: `${sectionLabel} updated in ${subject.name}: ${resolvedTitle}`,
       payload: {
@@ -984,33 +1143,18 @@ export default function SubjectDetailView({
         sectionLabel,
         title: resolvedTitle,
         instructions: portionInstructions.trim(),
+        linkUrl: linkCheck.url || undefined,
         file: portionFile,
       },
     });
   };
 
-  const handleDeletePortion = useCallback(
-    async (item: ExamPortionItem) => {
+  const handleRequestDeletePortion = useCallback(
+    (item: ExamPortionItem) => {
       if (!canManage) return;
-      setPortionError(null);
-      setPortionSuccess(null);
-      setDeletingPortionId(item.id);
-      const res = await deleteExamPortion(item);
-      setDeletingPortionId(null);
-      if (!res.ok) {
-        setPortionError(res.error || `Unable to delete ${activeSectionLabel}.`);
-        return;
-      }
-      if (editingPortionId === item.id) {
-        setEditingPortionId(null);
-        setPortionTitle('');
-        setPortionInstructions('');
-        setPortionFile(null);
-      }
-      setPortionSuccess(`${activeSectionLabel} deleted.`);
-      await loadExamPortions(activeSectionSubjectKey, true);
+      setConfirmDeleteTarget({ kind: 'portion', item });
     },
-    [canManage, activeSectionLabel, editingPortionId, activeSectionSubjectKey, loadExamPortions]
+    [canManage]
   );
 
   const handleViewPortionFile = useCallback(
@@ -1179,7 +1323,7 @@ export default function SubjectDetailView({
     setTabsFeedback(null);
   };
 
-  const handleDeleteSubjectTab = (tabId: SubjectDetailTabId) => {
+  const performDeleteSubjectTab = (tabId: SubjectDetailTabId) => {
     if (!canManage) return;
     if (draftVisibleTabs.length <= 1) {
       setTabsFeedback({
@@ -1214,6 +1358,91 @@ export default function SubjectDetailView({
       setRenamingTabLabel('');
     }
     setTabsFeedback(null);
+  };
+
+  const handleDeleteSubjectTab = (tabId: SubjectDetailTabId, label: string) => {
+    if (!canManage) return;
+    if (draftVisibleTabs.length <= 1) {
+      setTabsFeedback({
+        type: 'error',
+        text: 'At least one tab must remain in a subject.',
+      });
+      return;
+    }
+    setConfirmDeleteTarget({ kind: 'subjectTab', tabId, label });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!canManage || !confirmDeleteTarget) return;
+
+    if (confirmDeleteTarget.kind === 'subjectTab') {
+      performDeleteSubjectTab(confirmDeleteTarget.tabId);
+      setConfirmDeleteTarget(null);
+      return;
+    }
+
+    if (confirmDeleteTarget.kind === 'paperNote') {
+      const item = confirmDeleteTarget.item;
+      setDeletingPaperNoteId(item.id);
+      setPaperError(null);
+      setPaperSuccess(null);
+      const res = await deleteExamPortion(item);
+      setDeletingPaperNoteId(null);
+      setConfirmDeleteTarget(null);
+      if (!res.ok) {
+        setPaperError(res.error || 'Unable to delete item.');
+        return;
+      }
+      if (editingPaperNoteId === item.id) {
+        setEditingPaperNoteId(null);
+        setPyqTitle('');
+        setPyqNotes('');
+        setSampleTitle('');
+        setSampleNotes('');
+        setSampleLink('');
+      }
+      setPaperSuccess('Item deleted.');
+      await loadPaperNotes(activeTab === 'sample' ? 'sample' : 'pyq', true);
+      return;
+    }
+
+    if (confirmDeleteTarget.kind === 'paper') {
+      const paper = confirmDeleteTarget.item;
+      setPaperError(null);
+      setPaperSuccess(null);
+      setDeletingPaperId(paper.id);
+      const res = await deleteSubjectPaper(paper);
+      setDeletingPaperId(null);
+      setConfirmDeleteTarget(null);
+      if (!res.ok) {
+        setPaperError(res.error || 'Unable to delete PDF.');
+        return;
+      }
+      setPaperSuccess('PDF deleted.');
+      await loadAllPapers(true);
+      return;
+    }
+
+    const item = confirmDeleteTarget.item;
+    setPortionError(null);
+    setPortionSuccess(null);
+    setDeletingPortionId(item.id);
+    const res = await deleteExamPortion(item);
+    setDeletingPortionId(null);
+    setConfirmDeleteTarget(null);
+    if (!res.ok) {
+      setPortionError(res.error || `Unable to delete ${activeSectionLabel}.`);
+      return;
+    }
+    if (editingPortionId === item.id) {
+      setEditingPortionId(null);
+      setPortionTitle('');
+      setPortionInstructions('');
+      setPortionLink('');
+      setPortionFile(null);
+    }
+    setPortionSuccess(`${activeSectionLabel} deleted.`);
+    await loadExamPortions(activeSectionSubjectKey, true);
   };
 
   const handleResetSubjectTabs = () => {
@@ -1286,7 +1515,6 @@ export default function SubjectDetailView({
     );
     setTabsSaving(false);
 
-    cachedSubjectTabsStore = res.store;
     setTabsStore(res.store);
 
     if (!res.ok) {
@@ -1313,7 +1541,7 @@ export default function SubjectDetailView({
       setActiveTab(savedVisible[0].id);
     }
 
-    setTabsFeedback({ type: 'success', text: 'Tabs Updated Successfully' });
+    setTabsFeedback({ type: 'success', text: 'Saved Successfully' });
     return true;
   };
 
@@ -1323,7 +1551,7 @@ export default function SubjectDetailView({
     if (!pendingPublish) return { ok: false, error: 'Nothing selected to publish.' };
 
     if (pendingPublish.payload.kind === 'paper') {
-      const { category, year, title, notes, files } = pendingPublish.payload;
+      const { category, year, title, notes, linkUrl, files } = pendingPublish.payload;
       setUploading(true);
       let totalBefore = 0;
       let totalAfter = 0;
@@ -1355,7 +1583,7 @@ export default function SubjectDetailView({
         }
       }
 
-      if (files.length === 0 || (notes && stripRichText(notes))) {
+      if (files.length === 0 || (notes && stripRichText(notes)) || Boolean(linkUrl)) {
         const noteTitle =
           title ||
           files.map((f) => stripPdfExtension(f.name)).join(', ') ||
@@ -1366,6 +1594,7 @@ export default function SubjectDetailView({
           subjectId: `${subject.id}__${category}`,
           title: noteTitle,
           instructions: notes || '',
+          linkUrl,
         });
         if (!noteRes.ok) {
           setUploading(false);
@@ -1382,12 +1611,13 @@ export default function SubjectDetailView({
       } else {
         setSampleTitle('');
         setSampleNotes('');
+        setSampleLink('');
         setSampleFiles([]);
       }
       setShowAddPdfForm(false);
       await Promise.all([
         files.length > 0 ? loadAllPapers(true) : Promise.resolve(),
-        files.length === 0 || (notes && stripRichText(notes))
+        files.length === 0 || (notes && stripRichText(notes)) || Boolean(linkUrl)
           ? loadPaperNotes(category, true)
           : Promise.resolve(),
       ]);
@@ -1414,11 +1644,7 @@ export default function SubjectDetailView({
           message: announcementMessage,
         });
         if (!annRes.ok) {
-          setPaperSuccess(
-            (files.length > 1
-              ? `${files.length} PDFs uploaded.`
-              : 'Content published successfully.') + compInfo
-          );
+          setPaperSuccess(`Saved Successfully${compInfo}`);
           return {
             ok: true,
             warning:
@@ -1426,17 +1652,9 @@ export default function SubjectDetailView({
               'Content was published, but the announcement could not be sent.',
           };
         }
-        setPaperSuccess(
-          (files.length > 1
-            ? `${files.length} PDFs published and announced to Students.`
-            : 'Published and announced to Students.') + compInfo
-        );
+        setPaperSuccess(`Saved Successfully${compInfo}`);
       } else {
-        setPaperSuccess(
-          (files.length > 1
-            ? `${files.length} PDFs published.`
-            : 'Published successfully.') + compInfo
-        );
+        setPaperSuccess(`Saved Successfully${compInfo}`);
       }
       return { ok: true };
     }
@@ -1447,6 +1665,7 @@ export default function SubjectDetailView({
       sectionLabel,
       title,
       instructions,
+      linkUrl,
       file,
     } = pendingPublish.payload;
     setPortionSaving(true);
@@ -1454,6 +1673,7 @@ export default function SubjectDetailView({
       subjectId: targetSubjectKey,
       title,
       instructions,
+      linkUrl,
       file,
     });
     setPortionSaving(false);
@@ -1464,6 +1684,7 @@ export default function SubjectDetailView({
 
     setPortionTitle('');
     setPortionInstructions('');
+    setPortionLink('');
     setPortionFile(null);
     await loadExamPortions(targetSubjectKey, true);
 
@@ -1479,7 +1700,7 @@ export default function SubjectDetailView({
         message: announcementMessage,
       });
       if (!annRes.ok) {
-        setPortionSuccess(`${sectionLabel} published.${portionCompInfo}`);
+        setPortionSuccess(`Saved Successfully${portionCompInfo}`);
         return {
           ok: true,
           warning:
@@ -1487,9 +1708,9 @@ export default function SubjectDetailView({
             `${sectionLabel} was published, but the announcement could not be sent.`,
         };
       }
-      setPortionSuccess(`${sectionLabel} published and announced to Students.${portionCompInfo}`);
+      setPortionSuccess(`Saved Successfully${portionCompInfo}`);
     } else {
-      setPortionSuccess(`${sectionLabel} published.${portionCompInfo}`);
+      setPortionSuccess(`Saved Successfully${portionCompInfo}`);
     }
 
     return { ok: true };
@@ -1501,7 +1722,7 @@ export default function SubjectDetailView({
     if (!pendingPublish) return { ok: false, error: 'Nothing selected to save.' };
 
     if (pendingPublish.payload.kind === 'paper') {
-      const { category, year, title, notes, files } = pendingPublish.payload;
+      const { category, year, title, notes, linkUrl, files } = pendingPublish.payload;
       const stagedFiles: Array<{
         title: string;
         year?: string;
@@ -1538,11 +1759,12 @@ export default function SubjectDetailView({
         subjectId: subject.id,
         subjectName: subject.name,
         title: title || stagedFiles[0]?.title || 'Paper Info',
-        content: notes || (year ? `Year: ${year}` : ''),
+        content: notes || linkUrl || (year ? `Year: ${year}` : ''),
         metadata: {
           category,
           year: year || '',
           notes: notes || '',
+          linkUrl: linkUrl || '',
           file_path: stagedFiles[0]?.file_path,
           file_name: stagedFiles[0]?.file_name,
           storage_bucket: stagedFiles[0]?.storage_bucket,
@@ -1563,6 +1785,7 @@ export default function SubjectDetailView({
       } else {
         setSampleTitle('');
         setSampleNotes('');
+        setSampleLink('');
         setSampleFiles([]);
       }
       setShowAddPdfForm(false);
@@ -1572,15 +1795,17 @@ export default function SubjectDetailView({
       return { ok: true };
     }
 
-    const { targetSubjectKey, sectionLabel, title, instructions, file } =
+    const { targetSubjectKey, sectionLabel, title, instructions, linkUrl, file } =
       pendingPublish.payload;
-    let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string } = {};
+    let fileMeta: { file_path?: string; file_name?: string; storage_bucket?: string; linkUrl?: string } =
+      linkUrl ? { linkUrl } : {};
     if (file) {
       const up = await uploadDraftFile('drafts/exam-portion', file);
       if (!up.ok || !up.path || !up.bucket) {
         return { ok: false, error: up.error || 'Unable to save draft file.' };
       }
       fileMeta = {
+        ...fileMeta,
         file_path: up.path,
         file_name: up.fileName || file.name,
         storage_bucket: up.bucket,
@@ -1604,6 +1829,7 @@ export default function SubjectDetailView({
 
     setPortionTitle('');
     setPortionInstructions('');
+    setPortionLink('');
     setPortionFile(null);
     setPortionSuccess(
       `${sectionLabel} saved as draft. You can publish it anytime from Announcements > Saved Drafts.`
@@ -1612,22 +1838,153 @@ export default function SubjectDetailView({
   };
 
   const currentPapers = activeTab === 'pyq' ? pyqPapers : samplePapers;
-  const visiblePapers = useMemo(
-    () => currentPapers.slice(0, papersVisibleCount),
-    [currentPapers, papersVisibleCount]
+  const orderedSamplePapers = useMemo(
+    () =>
+      applySavedOrder(
+        currentPapers,
+        draftPdfOrder ?? savedPdfOrder,
+        (paper) => paper.id
+      ),
+    [currentPapers, draftPdfOrder, savedPdfOrder]
   );
-  const evalFilePortions = useMemo(
+  const visiblePapers = useMemo(
+    () => orderedSamplePapers.slice(0, papersVisibleCount),
+    [orderedSamplePapers, papersVisibleCount]
+  );
+  const rawEvalFilePortions = useMemo(
     () => portions.filter((item) => Boolean(item.file_path)),
     [portions]
   );
+  const orderedEvalFilePortions = useMemo(
+    () =>
+      applySavedOrder(
+        rawEvalFilePortions,
+        draftPdfOrder ?? savedPdfOrder,
+        (item) => item.id
+      ),
+    [rawEvalFilePortions, draftPdfOrder, savedPdfOrder]
+  );
   const visibleEvalFilePortions = useMemo(
-    () => evalFilePortions.slice(0, evalVisibleCount),
-    [evalFilePortions, evalVisibleCount]
+    () => orderedEvalFilePortions.slice(0, evalVisibleCount),
+    [orderedEvalFilePortions, evalVisibleCount]
   );
   const evalTextPortions = useMemo(
-    () => portions.filter((item) => !item.file_path || Boolean(item.instructions)),
+    () =>
+      portions.filter(
+        (item) =>
+          !item.file_path ||
+          Boolean(stripRichText(item.instructions)) ||
+          Boolean(item.linkUrl)
+      ),
     [portions]
   );
+
+  const activeOrderItems =
+    activeTab === 'sample' ? orderedSamplePapers : orderedEvalFilePortions;
+
+  const hasOrderChanges = useMemo(
+    () =>
+      Boolean(
+        draftPdfOrder &&
+          JSON.stringify(draftPdfOrder) !== JSON.stringify(savedPdfOrder)
+      ),
+    [draftPdfOrder, savedPdfOrder]
+  );
+
+  const handleMovePdfStep = useCallback(
+    (id: string, direction: -1 | 1) => {
+      if (!canManage) return;
+      const baseKeys = activeOrderItems.map((item) => item.id);
+      const next = reorderKeysByStep(baseKeys, baseKeys.indexOf(id), direction);
+      if (next !== baseKeys) {
+        setDraftPdfOrder(next);
+        setPaperError(null);
+        setPaperSuccess(null);
+        setPortionError(null);
+        setPortionSuccess(null);
+      }
+    },
+    [canManage, activeOrderItems]
+  );
+
+  const handleDragStartPdf = useCallback(
+    (id: string) => {
+      if (!canManage) return;
+      setDraggingPdfId(id);
+    },
+    [canManage]
+  );
+
+  const handleDragOverPdf = useCallback(
+    (e: DragEvent<HTMLElement>, id: string) => {
+      if (!canManage || !draggingPdfId) return;
+      e.preventDefault();
+      if (dragOverPdfId !== id) {
+        setDragOverPdfId(id);
+      }
+    },
+    [canManage, draggingPdfId, dragOverPdfId]
+  );
+
+  const handleDragLeavePdf = useCallback(
+    (id: string) => {
+      if (dragOverPdfId === id) {
+        setDragOverPdfId(null);
+      }
+    },
+    [dragOverPdfId]
+  );
+
+  const handleDropOnPdf = useCallback(
+    (e: DragEvent<HTMLElement>, targetId: string) => {
+      e.preventDefault();
+      if (!canManage || !draggingPdfId || draggingPdfId === targetId) {
+        setDraggingPdfId(null);
+        setDragOverPdfId(null);
+        return;
+      }
+      const baseKeys = activeOrderItems.map((item) => item.id);
+      const next = reorderKeysByIndex(
+        baseKeys,
+        baseKeys.indexOf(draggingPdfId),
+        baseKeys.indexOf(targetId)
+      );
+      setDraftPdfOrder(next);
+      setDraggingPdfId(null);
+      setDragOverPdfId(null);
+    },
+    [canManage, draggingPdfId, activeOrderItems]
+  );
+
+  const handleDragEndPdf = useCallback(() => {
+    setDraggingPdfId(null);
+    setDragOverPdfId(null);
+  }, []);
+
+  const handleSavePdfOrder = async () => {
+    if (!canManage || !orderScopeKey) return;
+    const keys = draftPdfOrder ?? activeOrderItems.map((item) => item.id);
+    setSavingOrder(true);
+    setPaperError(null);
+    setPortionError(null);
+    const res = await savePdfOrder(orderScopeKey, keys);
+    setSavingOrder(false);
+    if (!res.ok) {
+      if (activeTab === 'sample') {
+        setPaperError(res.error || 'Unable to save PDF order.');
+      } else {
+        setPortionError(res.error || 'Unable to save PDF order.');
+      }
+      return;
+    }
+    setSavedPdfOrder(keys);
+    setDraftPdfOrder(null);
+    if (activeTab === 'sample') {
+      setPaperSuccess('Saved Successfully');
+    } else {
+      setPortionSuccess('Saved Successfully');
+    }
+  };
 
   const tabGridColsClass =
     visibleTabs.length <= 1
@@ -1853,7 +2210,7 @@ export default function SubjectDetailView({
                       <button
                         type="button"
                         disabled={tabsSaving || draftVisibleTabs.length <= 1}
-                        onClick={() => handleDeleteSubjectTab(tab.id)}
+                        onClick={() => handleDeleteSubjectTab(tab.id, tab.label)}
                         aria-label={`Delete ${tab.label}`}
                         title="Delete Tab"
                         className="p-1.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-40"
@@ -1901,56 +2258,84 @@ export default function SubjectDetailView({
         </div>
       )}
 
-      {/* Navigation Tabs side-by-side at the top */}
-      <div
-        role="tablist"
-        aria-label={`${subject.name} resources`}
-        className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 ${tabGridColsClass} gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0`}
-      >
-        {visibleTabs.map((tab) => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() =>
-                attemptProtectedAction(() => {
-                  setActiveTab(tab.id);
-                  setShowAddPdfForm(false);
-                  setEditingPortionId(null);
-                  setPortionTitle('');
-                  setPortionInstructions('');
-                  setPortionFile(null);
-                  setPaperError(null);
-                  setPaperSuccess(null);
-                  setPortionError(null);
-                  setPortionSuccess(null);
-                })
-              }
-              className={`px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
-                isActive
-                  ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                  : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-              }`}
-              style={
-                isActive
-                  ? {
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }
-                  : undefined
-              }
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Navigation Tabs side-by-side at the top (loading shimmer until Supabase resolves) */}
+      {tabsLoading ? (
+        <div
+          role="tablist"
+          aria-label={`Loading ${subject.name} tabs`}
+          className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+        >
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className="h-9 rounded-lg bg-slate-200/80 dark:bg-[#253066] animate-pulse"
+            />
+          ))}
+        </div>
+      ) : (
+        <div
+          role="tablist"
+          aria-label={`${subject.name} resources`}
+          className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 ${tabGridColsClass} gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0`}
+        >
+          {visibleTabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() =>
+                  attemptProtectedAction(() => {
+                    setActiveTab(tab.id);
+                    setShowAddPdfForm(false);
+                    setEditingPortionId(null);
+                    setPortionTitle('');
+                    setPortionInstructions('');
+                    setPortionLink('');
+                    setPortionFile(null);
+                    setPaperError(null);
+                    setPaperSuccess(null);
+                    setPortionError(null);
+                    setPortionSuccess(null);
+                  })
+                }
+                className={`px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
+                  isActive
+                    ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                }`}
+                style={
+                  isActive
+                    ? {
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }
+                    : undefined
+                }
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* TAB 1: Previous Year Question Paper (KJ Somaiya / Other Colleges / Custom Sub-Tabs) */}
-      {activeTab === 'pyq' ? (
+      {tabsLoading ? (
+        <div className="flex-1 min-h-[240px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3 animate-pulse">
+          <div className="h-5 w-44 rounded bg-slate-200 dark:bg-[#253066]" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="h-52 rounded-xl bg-white/80 dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]"
+              />
+            ))}
+          </div>
+        </div>
+      ) : activeTab === 'pyq' ? (
+        /* TAB 1: Previous Year Question Papers (Sub-Tabs managed via Supabase) */
         <Suspense
           fallback={
             <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61]">
@@ -2000,7 +2385,7 @@ export default function SubjectDetailView({
             </div>
           )}
 
-          {/* Super Admin Multi-PDF & Optional Text Publish Form */}
+          {/* Super Admin Multi-PDF, Optional Info Text & Optional Link Publish Form */}
           {canManage && showAddPdfForm && (
             <form
               onSubmit={handleUploadSample}
@@ -2008,8 +2393,8 @@ export default function SubjectDetailView({
             >
               <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
                 {editingPaperNoteId
-                  ? 'Edit Details'
-                  : 'Add Sample Practice Paper (Text &/or PDF)'}
+                  ? 'Edit Details & Link'
+                  : 'Add Sample Practice Paper (Title / Info Text / Link / PDF)'}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -2024,7 +2409,18 @@ export default function SubjectDetailView({
                   }
                   aria-label="Title"
                   className={`${
-                    editingPaperNoteId ? 'sm:col-span-12' : 'sm:col-span-8'
+                    editingPaperNoteId ? 'sm:col-span-6' : 'sm:col-span-4'
+                  } h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white`}
+                />
+
+                <input
+                  type="url"
+                  value={sampleLink}
+                  onChange={(e) => setSampleLink(e.target.value)}
+                  placeholder="Link URL (Optional, https://...)"
+                  aria-label="Optional Link URL"
+                  className={`${
+                    editingPaperNoteId ? 'sm:col-span-6' : 'sm:col-span-4'
                   } h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white`}
                 />
 
@@ -2066,7 +2462,7 @@ export default function SubjectDetailView({
               <RichTextEditor
                 value={sampleNotes}
                 onChange={(val) => setSampleNotes(val)}
-                placeholder="Write text, instructions, or paper details (Optional)..."
+                placeholder="Write info text, instructions, or paper details (Optional)..."
                 minRows={2}
               />
 
@@ -2097,6 +2493,7 @@ export default function SubjectDetailView({
                       setEditingPaperNoteId(null);
                       setSampleTitle('');
                       setSampleNotes('');
+                      setSampleLink('');
                     }}
                     className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
                   >
@@ -2125,9 +2522,9 @@ export default function SubjectDetailView({
             </form>
           )}
 
-          {/* Side-by-Side PDF Grid + Optional Text Updates */}
+          {/* Info Text + Links ON TOP, PDFs BELOW */}
           <div>
-            {papersLoading && currentPapers.length === 0 && paperTextNotes.length === 0 ? (
+            {papersLoading && orderedSamplePapers.length === 0 && paperTextNotes.length === 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Loading PDFs">
                 {[0, 1, 2].map((idx) => (
                   <div
@@ -2140,7 +2537,7 @@ export default function SubjectDetailView({
                   </div>
                 ))}
               </div>
-            ) : currentPapers.length === 0 && paperTextNotes.length === 0 ? (
+            ) : orderedSamplePapers.length === 0 && paperTextNotes.length === 0 ? (
               <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
                 No Sample Practice Papers uploaded yet.
               </div>
@@ -2148,77 +2545,142 @@ export default function SubjectDetailView({
               <div className="space-y-4">
                 {paperTextNotes.length > 0 && (
                   <div className="space-y-2.5">
-                    {paperTextNotes.map((noteItem) => (
-                      <div
-                        key={noteItem.id}
-                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-                            {noteItem.display_title || stripPdfExtension(noteItem.title)}
+                    {paperTextNotes.map((noteItem) => {
+                      const safeNoteLink = sanitizeExternalUrl(noteItem.linkUrl);
+                      return (
+                        <div
+                          key={noteItem.id}
+                          className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                              {noteItem.display_title || stripPdfExtension(noteItem.title)}
+                            </div>
+                            {canManage && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPaperNoteId(noteItem.id);
+                                    setShowAddPdfForm(true);
+                                    setSampleTitle(noteItem.title);
+                                    setSampleNotes(noteItem.instructions);
+                                    setSampleLink(noteItem.linkUrl || '');
+                                    setSampleFiles([]);
+                                    setPaperError(null);
+                                  }}
+                                  className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                  aria-label="Edit text note"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingPaperNoteId === noteItem.id}
+                                  onClick={() => handleRequestDeletePaperNote(noteItem)}
+                                  className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                  aria-label="Delete text note"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          {canManage && (
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingPaperNoteId(noteItem.id);
-                                  setShowAddPdfForm(true);
-                                  setSampleTitle(noteItem.title);
-                                  setSampleNotes(noteItem.instructions);
-                                  setSampleFiles([]);
-                                  setPaperError(null);
-                                }}
-                                className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                                aria-label="Edit text note"
+                          {noteItem.instructions && (
+                            <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
+                              <RichTextDisplay value={noteItem.instructions} />
+                            </div>
+                          )}
+                          {safeNoteLink && (
+                            <div>
+                              <a
+                                href={safeNoteLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
                               >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingPaperNoteId === noteItem.id}
-                                onClick={() => void handleDeletePaperNote(noteItem)}
-                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
-                                aria-label="Delete text note"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>Open Link</span>
+                              </a>
                             </div>
                           )}
                         </div>
-                        {noteItem.instructions && (
-                          <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
-                            <RichTextDisplay value={noteItem.instructions} />
+                      );
+                    })}
+                  </div>
+                )}
+
+                {orderedSamplePapers.length > 0 && (
+                  <div className="space-y-3">
+                    {canManage && orderedSamplePapers.length > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2">
+                        <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#64748B] dark:text-slate-300">
+                          <GripHorizontal className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                          <span>
+                            Use Left / Right arrows or Drag &amp; Drop PDFs to reorder, then click SAVE ORDER.
+                          </span>
+                        </div>
+                        {hasOrderChanges && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingOrder}
+                              onClick={() => setDraftPdfOrder(null)}
+                              className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                            >
+                              Discard
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingOrder}
+                              onClick={() => void handleSavePdfOrder()}
+                              className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{
+                                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                              }}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+                            </button>
                           </div>
                         )}
                       </div>
-                    ))}
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {visiblePapers.map((paper, idx) => (
+                        <MemoSubjectPaperCard
+                          key={paper.id}
+                          paper={paper}
+                          canManage={canManage}
+                          deleting={deletingPaperId === paper.id}
+                          canMoveLeft={canManage && idx > 0}
+                          canMoveRight={canManage && idx < orderedSamplePapers.length - 1}
+                          isDragging={draggingPdfId === paper.id}
+                          isDropTarget={dragOverPdfId === paper.id && draggingPdfId !== paper.id}
+                          onView={handleViewPaper}
+                          onEdit={handleOpenEditPaper}
+                          onDownload={handleDownloadPaper}
+                          onDelete={handleRequestDeletePaper}
+                          onMoveLeft={(id) => handleMovePdfStep(id, -1)}
+                          onMoveRight={(id) => handleMovePdfStep(id, 1)}
+                          onDragStartItem={handleDragStartPdf}
+                          onDragOverItem={handleDragOverPdf}
+                          onDragLeaveItem={handleDragLeavePdf}
+                          onDropOnItem={handleDropOnPdf}
+                          onDragEndItem={handleDragEndPdf}
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                {currentPapers.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {visiblePapers.map((paper) => (
-                      <MemoSubjectPaperCard
-                        key={paper.id}
-                        paper={paper}
-                        canManage={canManage}
-                        deleting={deletingPaperId === paper.id}
-                        onView={handleViewPaper}
-                        onEdit={handleOpenEditPaper}
-                        onDownload={handleDownloadPaper}
-                        onDelete={handleDeletePaper}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {currentPapers.length > PDF_PAGE_SIZE && (
+                {orderedSamplePapers.length > PDF_PAGE_SIZE && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                      Showing {visiblePapers.length} of {currentPapers.length} PDFs
+                      Showing {visiblePapers.length} of {orderedSamplePapers.length} PDFs
                     </span>
-                    {papersVisibleCount < currentPapers.length && (
+                    {papersVisibleCount < orderedSamplePapers.length && (
                       <button
                         type="button"
                         onClick={() =>
@@ -2230,7 +2692,7 @@ export default function SubjectDetailView({
                             'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                         }}
                       >
-                        Load More PDFs ({currentPapers.length - papersVisibleCount} more)
+                        Load More PDFs ({orderedSamplePapers.length - papersVisibleCount} more)
                       </button>
                     )}
                   </div>
@@ -2273,14 +2735,22 @@ export default function SubjectDetailView({
                   onChange={(e) => setPortionTitle(e.target.value)}
                   placeholder={
                     activeTab === 'internal_eval'
-                      ? 'Heading (Optional, e.g. Internal Assessment Project)'
+                      ? 'Title / Heading (Optional, e.g. Internal Assessment Project)'
                       : activeTab === 'appreciation'
-                      ? 'Heading (Optional, e.g. Poem Appreciation)'
-                      : 'Heading (Optional, e.g. 2nd Unit Test Portion)'
+                      ? 'Title / Heading (Optional, e.g. Poem Appreciation)'
+                      : 'Title / Heading (Optional, e.g. 2nd Unit Test Portion)'
                   }
-                  className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                  className="sm:col-span-4 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                 />
-                <label className="sm:col-span-5 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
+                <input
+                  type="url"
+                  value={portionLink}
+                  onChange={(e) => setPortionLink(e.target.value)}
+                  placeholder="Link URL (Optional, https://...)"
+                  aria-label="Optional Link URL"
+                  className="sm:col-span-4 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+                />
+                <label className="sm:col-span-4 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
                   <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
                   <span className="truncate">
                     {portionFile?.name || 'Upload PDF / File (Optional)'}
@@ -2315,10 +2785,10 @@ export default function SubjectDetailView({
                 onChange={setPortionInstructions}
                 placeholder={
                   activeTab === 'internal_eval'
-                    ? 'Write Internal Evaluation details, topics, marks distribution, or guidelines...'
+                    ? 'Write Internal Evaluation info text, topics, marks distribution, or guidelines (Optional)...'
                     : activeTab === 'appreciation'
-                    ? 'Write English Appreciation notes, poetic devices, theme, or explanation...'
-                    : 'Write Exam Portion, included chapters, or omitted portion updates...'
+                    ? 'Write English Appreciation notes, poetic devices, theme, or explanation (Optional)...'
+                    : 'Write Exam Portion, included chapters, or omitted portion updates (Optional)...'
                 }
                 minRows={3}
               />
@@ -2343,6 +2813,7 @@ export default function SubjectDetailView({
                       setEditingPortionId(null);
                       setPortionTitle('');
                       setPortionInstructions('');
+                      setPortionLink('');
                       setPortionFile(null);
                     }}
                     className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
@@ -2372,7 +2843,8 @@ export default function SubjectDetailView({
             </form>
           )}
 
-          <div className="space-y-3">
+          {/* Display: Info Text + Link ON TOP, PDFs BELOW */}
+          <div className="space-y-4">
             {portionsLoading && portions.length === 0 ? (
               <div className="space-y-3" aria-label={`Loading ${activeSectionLabel}`}>
                 {[0, 1].map((idx) => (
@@ -2391,29 +2863,154 @@ export default function SubjectDetailView({
               </div>
             ) : (
               <>
-                {evalFilePortions.length > 0 && (
+                {/* Info Text + Links ON TOP */}
+                {evalTextPortions.length > 0 && (
+                  <div className="space-y-2.5">
+                    {evalTextPortions.map((item) => {
+                      const safeItemLink = sanitizeExternalUrl(item.linkUrl);
+                      return (
+                        <div
+                          key={`${item.id}-text`}
+                          className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-8 h-8 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+                                <BookMarked className="w-4 h-4 text-[#7C3AED]" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                  {item.display_title || stripPdfExtension(item.title)}
+                                </div>
+                              </div>
+                            </div>
+                            {canManage && !item.file_path && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (activeTab === 'internal_eval') {
+                                      handleOpenEditEvalItem(item);
+                                    } else {
+                                      setEditingPortionId(item.id);
+                                      setPortionTitle(item.title);
+                                      setPortionInstructions(item.instructions);
+                                      setPortionLink(item.linkUrl || '');
+                                      setPortionFile(null);
+                                      setPortionError(null);
+                                    }
+                                  }}
+                                  className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                  aria-label={`Edit ${activeSectionLabel}`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingPortionId === item.id}
+                                  onClick={() => handleRequestDeletePortion(item)}
+                                  className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                  aria-label={`Delete ${activeSectionLabel}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {item.instructions && (
+                            <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
+                              <RichTextDisplay value={item.instructions} />
+                            </div>
+                          )}
+                          {safeItemLink && (
+                            <div>
+                              <a
+                                href={safeItemLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>Open Link</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* PDFs BELOW */}
+                {orderedEvalFilePortions.length > 0 && (
                   <div className="space-y-4">
+                    {canManage && orderedEvalFilePortions.length > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2">
+                        <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#64748B] dark:text-slate-300">
+                          <GripHorizontal className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                          <span>
+                            Use Left / Right arrows or Drag &amp; Drop PDFs to reorder, then click SAVE ORDER.
+                          </span>
+                        </div>
+                        {hasOrderChanges && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingOrder}
+                              onClick={() => setDraftPdfOrder(null)}
+                              className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                            >
+                              Discard
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingOrder}
+                              onClick={() => void handleSavePdfOrder()}
+                              className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{
+                                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                              }}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {visibleEvalFilePortions.map((item) => (
+                      {visibleEvalFilePortions.map((item, idx) => (
                         <MemoPortionPdfCard
                           key={item.id}
                           item={item}
                           canManage={canManage}
                           deleting={deletingPortionId === item.id}
+                          canMoveLeft={canManage && idx > 0}
+                          canMoveRight={canManage && idx < orderedEvalFilePortions.length - 1}
+                          isDragging={draggingPdfId === item.id}
+                          isDropTarget={dragOverPdfId === item.id && draggingPdfId !== item.id}
                           onView={handleViewPortionFile}
                           onEdit={handleOpenEditEvalItem}
                           onDownload={handleDownloadPortionFile}
-                          onDelete={handleDeletePortion}
+                          onDelete={handleRequestDeletePortion}
+                          onMoveLeft={(id) => handleMovePdfStep(id, -1)}
+                          onMoveRight={(id) => handleMovePdfStep(id, 1)}
+                          onDragStartItem={handleDragStartPdf}
+                          onDragOverItem={handleDragOverPdf}
+                          onDragLeaveItem={handleDragLeavePdf}
+                          onDropOnItem={handleDropOnPdf}
+                          onDragEndItem={handleDragEndPdf}
                         />
                       ))}
                     </div>
 
-                    {evalFilePortions.length > PDF_PAGE_SIZE && (
+                    {orderedEvalFilePortions.length > PDF_PAGE_SIZE && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                          Showing {visibleEvalFilePortions.length} of {evalFilePortions.length} PDFs
+                          Showing {visibleEvalFilePortions.length} of {orderedEvalFilePortions.length} PDFs
                         </span>
-                        {evalVisibleCount < evalFilePortions.length && (
+                        {evalVisibleCount < orderedEvalFilePortions.length && (
                           <button
                             type="button"
                             onClick={() =>
@@ -2425,69 +3022,13 @@ export default function SubjectDetailView({
                                 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                             }}
                           >
-                            Load More PDFs ({evalFilePortions.length - evalVisibleCount} more)
+                            Load More PDFs ({orderedEvalFilePortions.length - evalVisibleCount} more)
                           </button>
                         )}
                       </div>
                     )}
                   </div>
                 )}
-
-                {evalTextPortions.map((item) => (
-                    <div
-                      key={`${item.id}-text`}
-                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
-                            <BookMarked className="w-4 h-4 text-[#7C3AED]" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-                              {item.display_title || stripPdfExtension(item.title)}
-                            </div>
-                          </div>
-                        </div>
-                        {canManage && !item.file_path && (
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (activeTab === 'internal_eval') {
-                                  handleOpenEditEvalItem(item);
-                                } else {
-                                  setEditingPortionId(item.id);
-                                  setPortionTitle(item.title);
-                                  setPortionInstructions(item.instructions);
-                                  setPortionFile(null);
-                                  setPortionError(null);
-                                }
-                              }}
-                              className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                              aria-label={`Edit ${activeSectionLabel}`}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingPortionId === item.id}
-                              onClick={() => handleDeletePortion(item)}
-                              className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
-                              aria-label={`Delete ${activeSectionLabel}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {item.instructions && (
-                        <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
-                          <RichTextDisplay value={item.instructions} />
-                        </div>
-                      )}
-                    </div>
-                  ))}
               </>
             )}
           </div>
@@ -2733,7 +3274,7 @@ export default function SubjectDetailView({
         </div>
       )}
 
-      {/* Admin Edit Internal Evaluation Title / File Modal */}
+      {/* Admin Edit Internal Evaluation / Section Item Modal */}
       {canManage && editingEvalItem && (
         <div
           role="dialog"
@@ -2753,6 +3294,7 @@ export default function SubjectDetailView({
                 type="button"
                 onClick={() => {
                   setEditingEvalItem(null);
+                  setEditEvalLink('');
                   setEditEvalFile(null);
                 }}
                 aria-label="Close edit modal"
@@ -2764,13 +3306,26 @@ export default function SubjectDetailView({
 
             <div className="space-y-1.5">
               <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
-                Title (Exam Name & Marks)
+                Title (Optional)
               </label>
               <input
                 type="text"
                 value={editEvalTitle}
                 onChange={(e) => setEditEvalTitle(e.target.value)}
                 placeholder="e.g. Internal Project, 20 Marks Evaluation"
+                className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                Link URL (Optional)
+              </label>
+              <input
+                type="url"
+                value={editEvalLink}
+                onChange={(e) => setEditEvalLink(e.target.value)}
+                placeholder="https://... (Optional)"
                 className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
               />
             </div>
@@ -2795,7 +3350,7 @@ export default function SubjectDetailView({
 
             <div className="space-y-1.5">
               <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
-                Notes (Optional)
+                Info Text / Notes (Optional)
               </label>
               <RichTextEditor
                 value={editEvalNotes}
@@ -2810,6 +3365,7 @@ export default function SubjectDetailView({
                 type="button"
                 onClick={() => {
                   setEditingEvalItem(null);
+                  setEditEvalLink('');
                   setEditEvalFile(null);
                 }}
                 className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
@@ -2829,6 +3385,42 @@ export default function SubjectDetailView({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Admin Delete Confirmation Modal */}
+      {canManage && (
+        <ConfirmDeleteModal
+          open={Boolean(confirmDeleteTarget)}
+          title={
+            confirmDeleteTarget?.kind === 'subjectTab'
+              ? 'Delete Tab'
+              : confirmDeleteTarget?.kind === 'paper'
+              ? 'Delete PDF'
+              : 'Delete Item'
+          }
+          message="Are you sure?"
+          itemLabel={
+            confirmDeleteTarget?.kind === 'subjectTab'
+              ? confirmDeleteTarget.label
+              : confirmDeleteTarget?.kind === 'paper'
+              ? confirmDeleteTarget.item.title
+              : confirmDeleteTarget?.kind === 'paperNote' ||
+                confirmDeleteTarget?.kind === 'portion'
+              ? confirmDeleteTarget.item.display_title || confirmDeleteTarget.item.title
+              : undefined
+          }
+          confirmText="Yes"
+          cancelText="No"
+          loading={Boolean(
+            deletingPaperNoteId || deletingPaperId || deletingPortionId
+          )}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => {
+            if (!deletingPaperNoteId && !deletingPaperId && !deletingPortionId) {
+              setConfirmDeleteTarget(null);
+            }
+          }}
+        />
       )}
     </section>
   );

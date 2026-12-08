@@ -7,13 +7,17 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
-  Eye,
+  ExternalLink,
   FileText,
   Film,
+  GripVertical,
   Pencil,
   Play,
   Plus,
@@ -22,10 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import PdfCard from './PdfCard';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { RichTextDisplay, RichTextEditor, stripRichText } from './RichText';
 import {
   type GoogleClassroomItem,
   type GoogleClassroomTabLabels,
   type VideoUploadProgress,
+  clearStaleGcTabsCache,
   deleteGoogleClassroomItem,
   fetchGoogleClassroomItems,
   fetchGoogleClassroomTabLabels,
@@ -39,6 +46,15 @@ import {
   uploadGoogleClassroomVideo,
   validateVideoFile,
 } from '../lib/googleClassroom';
+import {
+  applySavedOrder,
+  fetchPdfOrder,
+  reorderKeysByIndex,
+  reorderKeysByStep,
+  savePdfOrder,
+  subscribePdfOrder,
+} from '../lib/pdfOrder';
+import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import PdfViewerModal from './PdfViewerModal';
 import VideoPlayerModal from './VideoPlayerModal';
 import { validatePdfFile } from '../lib/pdfUtils';
@@ -58,10 +74,21 @@ interface MemoNoteCardProps {
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onView: (item: GoogleClassroomItem) => void;
   onEdit: (item: GoogleClassroomItem) => void;
   onTogglePublish: (item: GoogleClassroomItem) => void;
   onDelete: (item: GoogleClassroomItem) => void;
+  onMoveLeft: (item: GoogleClassroomItem) => void;
+  onMoveRight: (item: GoogleClassroomItem) => void;
+  onDragStartItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragOverItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragLeaveItem: () => void;
+  onDropItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
@@ -69,10 +96,21 @@ const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
   isAdmin,
   deleting,
   togglingPublish,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onView,
   onEdit,
   onTogglePublish,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropItem,
+  onDragEndItem,
 }: MemoNoteCardProps) {
   const handleResolveUrl = useCallback(async () => {
     const res = await getClassroomNoteViewUrl(item);
@@ -83,6 +121,22 @@ const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
   const handleEdit = useCallback(() => onEdit(item), [onEdit, item]);
   const handleToggle = useCallback(() => onTogglePublish(item), [onTogglePublish, item]);
   const handleDelete = useCallback(() => onDelete(item), [onDelete, item]);
+  const handleMoveLeft = useCallback(() => onMoveLeft(item), [onMoveLeft, item]);
+  const handleMoveRight = useCallback(() => onMoveRight(item), [onMoveRight, item]);
+  const handleDragStart = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDragStartItem(item, e),
+    [onDragStartItem, item]
+  );
+  const handleDragOver = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDragOverItem(item, e),
+    [onDragOverItem, item]
+  );
+  const handleDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => onDropItem(item, e),
+    [onDropItem, item]
+  );
+
+  const noteSnippet = item.noteHtml ? stripRichText(item.noteHtml) : '';
 
   return (
     <PdfCard
@@ -98,6 +152,21 @@ const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
       statusBadge={isAdmin ? (item.isPublished ? 'published' : 'draft') : undefined}
       onTogglePublish={isAdmin ? handleToggle : undefined}
       publishingToggle={togglingPublish}
+      notePreview={noteSnippet || undefined}
+      externalUrl={item.linkUrl}
+      showReorderControls={isAdmin}
+      canMoveLeft={canMoveLeft}
+      canMoveRight={canMoveRight}
+      onMoveLeft={isAdmin ? handleMoveLeft : undefined}
+      onMoveRight={isAdmin ? handleMoveRight : undefined}
+      draggable={isAdmin}
+      onDragStart={isAdmin ? handleDragStart : undefined}
+      onDragOver={isAdmin ? handleDragOver : undefined}
+      onDragLeave={isAdmin ? onDragLeaveItem : undefined}
+      onDrop={isAdmin ? handleDrop : undefined}
+      onDragEnd={isAdmin ? onDragEndItem : undefined}
+      isDragging={isDragging}
+      isDropTarget={isDropTarget}
     />
   );
 });
@@ -107,10 +176,21 @@ interface MemoVideoCardProps {
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragging: boolean;
+  isDropTarget: boolean;
   onWatch: (item: GoogleClassroomItem) => void;
   onEdit: (item: GoogleClassroomItem) => void;
   onTogglePublish: (item: GoogleClassroomItem) => void;
   onDelete: (item: GoogleClassroomItem) => void;
+  onMoveLeft: (item: GoogleClassroomItem) => void;
+  onMoveRight: (item: GoogleClassroomItem) => void;
+  onDragStartItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragOverItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragLeaveItem: () => void;
+  onDropItem: (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => void;
+  onDragEndItem: () => void;
 }
 
 const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
@@ -118,13 +198,25 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
   isAdmin,
   deleting,
   togglingPublish,
+  canMoveLeft,
+  canMoveRight,
+  isDragging,
+  isDropTarget,
   onWatch,
   onEdit,
   onTogglePublish,
   onDelete,
+  onMoveLeft,
+  onMoveRight,
+  onDragStartItem,
+  onDragOverItem,
+  onDragLeaveItem,
+  onDropItem,
+  onDragEndItem,
 }: MemoVideoCardProps) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [thumbLoaded, setThumbLoaded] = useState<boolean>(!item.thumbnailPath);
+  const safeExternalUrl = sanitizeExternalUrl(item.linkUrl);
 
   useEffect(() => {
     let cancelled = false;
@@ -146,10 +238,53 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
 
   return (
     <div
+      draggable={isAdmin}
+      onDragStart={isAdmin ? (e) => onDragStartItem(item, e) : undefined}
+      onDragOver={isAdmin ? (e) => onDragOverItem(item, e) : undefined}
+      onDragLeave={isAdmin ? onDragLeaveItem : undefined}
+      onDrop={isAdmin ? (e) => onDropItem(item, e) : undefined}
+      onDragEnd={isAdmin ? onDragEndItem : undefined}
       onContextMenu={(e) => e.preventDefault()}
-      onDragStart={(e) => e.preventDefault()}
-      className="w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-2.5 pt-2.5 pb-2.5 flex flex-col gap-2 shadow-sm hover:shadow-md hover:border-[#7C3AED]/40 transition-all select-none"
+      className={`w-full max-w-[288px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border px-2.5 pt-2.5 pb-2.5 flex flex-col gap-2 shadow-sm hover:shadow-md transition-all select-none ${
+        isDropTarget
+          ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/40 scale-[1.01]'
+          : 'border-[#E2E8F0] dark:border-[#253066] hover:border-[#7C3AED]/40'
+      } ${isDragging ? 'opacity-50' : ''} ${
+        isAdmin ? 'cursor-grab active:cursor-grabbing' : ''
+      }`}
     >
+      {/* Admin-only Reorder / Shuffle Bar */}
+      {isAdmin && (
+        <div className="flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-lg bg-white/90 dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-300 select-none">
+            <GripVertical className="w-3.5 h-3.5 text-[#7C3AED]" />
+            <span>Reorder</span>
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onMoveLeft(item)}
+              disabled={!canMoveLeft}
+              title="Move Left"
+              aria-label={`Move ${item.title} left`}
+              className="w-6 h-6 rounded border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#161F4D] text-[#334155] dark:text-slate-200 hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onMoveRight(item)}
+              disabled={!canMoveRight}
+              title="Move Right"
+              aria-label={`Move ${item.title} right`}
+              className="w-6 h-6 rounded border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#161F4D] text-[#334155] dark:text-slate-200 hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. TOP: Exact same preview box dimensions & styling as PdfCard */}
       <div
         role="button"
@@ -194,7 +329,7 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
         </div>
       </div>
 
-      {/* 2. BELOW PREVIEW: Video Title + Related To / Topic */}
+      {/* 2. BELOW PREVIEW: Video Title + Related To / Topic + Optional Link */}
       <div className="w-full flex flex-col items-center justify-center px-1 dark:bg-white/95 dark:rounded-md dark:py-0.5">
         <h3 className="w-full text-center text-[14px] font-bold text-[#0A2463] leading-snug line-clamp-2 break-words">
           {item.title}
@@ -203,6 +338,18 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
           <p className="w-full text-center text-[11px] font-semibold text-[#475569] mt-0.5 line-clamp-1 break-words">
             Related to: {item.relatedTopic}
           </p>
+        )}
+        {safeExternalUrl && (
+          <a
+            href={safeExternalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+          >
+            <ExternalLink className="w-3 h-3 shrink-0" />
+            <span className="truncate">Open Link</span>
+          </a>
         )}
         {isAdmin && (
           <span
@@ -312,14 +459,11 @@ export default function GoogleClassroomSection({
     };
   }, []);
 
-  const [tabLabels, setTabLabels] = useState<GoogleClassroomTabLabels>({
-    subjectId,
-    notesTabLabel: 'Google Classroom Notes',
-    videosTabLabel: 'Google Classroom Videos',
-  });
+  const [tabLabels, setTabLabels] = useState<GoogleClassroomTabLabels | null>(null);
+  const [tabsLoading, setTabsLoading] = useState(true);
   const [editingSubTabs, setEditingSubTabs] = useState(false);
-  const [notesTabInput, setNotesTabInput] = useState('Google Classroom Notes');
-  const [videosTabInput, setVideosTabInput] = useState('Google Classroom Videos');
+  const [notesTabInput, setNotesTabInput] = useState('');
+  const [videosTabInput, setVideosTabInput] = useState('');
   const [savingTabNames, setSavingTabNames] = useState(false);
 
   const [items, setItems] = useState<GoogleClassroomItem[]>([]);
@@ -331,14 +475,26 @@ export default function GoogleClassroomSection({
   const [notesVisibleCount, setNotesVisibleCount] = useState(ITEMS_PAGE_SIZE);
   const [videosVisibleCount, setVideosVisibleCount] = useState(ITEMS_PAGE_SIZE);
 
-  // Admin upload forms
+  // Order state for Admin shuffle + SAVE ORDER
+  const [savedNotesOrder, setSavedNotesOrder] = useState<string[]>([]);
+  const [draftNotesOrder, setDraftNotesOrder] = useState<string[] | null>(null);
+  const [savedVideosOrder, setSavedVideosOrder] = useState<string[]>([]);
+  const [draftVideosOrder, setDraftVideosOrder] = useState<string[] | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  // Admin upload forms (ALL fields OPTIONAL)
   const [showAddForm, setShowAddForm] = useState(false);
   const [noteTitleInput, setNoteTitleInput] = useState('');
+  const [noteInfoHtml, setNoteInfoHtml] = useState('');
+  const [noteLinkInput, setNoteLinkInput] = useState('');
   const [noteFiles, setNoteFiles] = useState<File[]>([]);
   const [notePublishNow, setNotePublishNow] = useState(true);
 
   const [videoTitleInput, setVideoTitleInput] = useState('');
   const [videoTopicInput, setVideoTopicInput] = useState('');
+  const [videoLinkInput, setVideoLinkInput] = useState('');
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPublishNow, setVideoPublishNow] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -349,6 +505,8 @@ export default function GoogleClassroomSection({
   const [editingItem, setEditingItem] = useState<GoogleClassroomItem | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editTopic, setEditTopic] = useState('');
+  const [editNoteHtml, setEditNoteHtml] = useState('');
+  const [editLink, setEditLink] = useState('');
   const [editPublished, setEditPublished] = useState(true);
   const [editFile, setEditFile] = useState<File | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -356,6 +514,7 @@ export default function GoogleClassroomSection({
     useState<VideoUploadProgress | null>(null);
 
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<GoogleClassroomItem | null>(null);
   const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
 
   // Viewers (100% inside-website modals, zero downloads)
@@ -366,14 +525,19 @@ export default function GoogleClassroomSection({
   } | null>(null);
   const [watchingVideo, setWatchingVideo] = useState<GoogleClassroomItem | null>(null);
 
+  const notesOrderScopeKey = `gc::${subjectId}::notes`;
+  const videosOrderScopeKey = `gc::${subjectId}::videos`;
+
   const loadData = useCallback(async () => {
     setErrorMsg(null);
+    clearStaleGcTabsCache();
     const [labelsRes, itemsRes] = await Promise.all([
       fetchGoogleClassroomTabLabels(subjectId),
       fetchGoogleClassroomItems(subjectId, isAdmin),
     ]);
     if (!mountedRef.current) return;
     setTabLabels(labelsRes);
+    setTabsLoading(false);
     setNotesTabInput(labelsRes.notesTabLabel);
     setVideosTabInput(labelsRes.videosTabLabel);
     if (itemsRes.ok) {
@@ -385,30 +549,85 @@ export default function GoogleClassroomSection({
   }, [subjectId, isAdmin]);
 
   useEffect(() => {
+    setTabLabels(null);
+    setTabsLoading(true);
     setLoading(true);
     setShowAddForm(false);
     setNotesVisibleCount(ITEMS_PAGE_SIZE);
     setVideosVisibleCount(ITEMS_PAGE_SIZE);
+    setDraftNotesOrder(null);
+    setDraftVideosOrder(null);
+    setPendingDeleteItem(null);
     void loadData();
     return subscribeGoogleClassroom(subjectId, () => {
       void loadData();
     });
   }, [subjectId, loadData]);
 
+  useEffect(() => {
+    let active = true;
+    const syncNotesOrder = async () => {
+      const order = await fetchPdfOrder(notesOrderScopeKey);
+      if (active && mountedRef.current) setSavedNotesOrder(order);
+    };
+    const syncVideosOrder = async () => {
+      const order = await fetchPdfOrder(videosOrderScopeKey);
+      if (active && mountedRef.current) setSavedVideosOrder(order);
+    };
+    void syncNotesOrder();
+    void syncVideosOrder();
+    const u1 = subscribePdfOrder(notesOrderScopeKey, () => void syncNotesOrder());
+    const u2 = subscribePdfOrder(videosOrderScopeKey, () => void syncVideosOrder());
+    return () => {
+      active = false;
+      u1();
+      u2();
+    };
+  }, [notesOrderScopeKey, videosOrderScopeKey]);
+
   const notesList = useMemo(
     () => items.filter((item) => item.itemType === 'note' && (isAdmin || item.isPublished)),
     [items, isAdmin]
   );
 
-  const videosList = useMemo(
+  // Rule: Info Text + Link ON TOP, PDF cards BELOW inside Notes tab
+  const noteInfoItems = useMemo(
+    () =>
+      notesList.filter(
+        (item) =>
+          !item.filePath ||
+          Boolean(stripRichText(item.noteHtml || '')) ||
+          Boolean(sanitizeExternalUrl(item.linkUrl))
+      ),
+    [notesList]
+  );
+
+  const rawNotePdfItems = useMemo(
+    () => notesList.filter((item) => Boolean(item.filePath)),
+    [notesList]
+  );
+
+  const orderedNotePdfItems = useMemo(
+    () => applySavedOrder(rawNotePdfItems, draftNotesOrder ?? savedNotesOrder, (it) => it.id),
+    [rawNotePdfItems, draftNotesOrder, savedNotesOrder]
+  );
+
+  const rawVideosList = useMemo(
     () => items.filter((item) => item.itemType === 'video' && (isAdmin || item.isPublished)),
     [items, isAdmin]
   );
 
+  const orderedVideosList = useMemo(
+    () => applySavedOrder(rawVideosList, draftVideosOrder ?? savedVideosOrder, (it) => it.id),
+    [rawVideosList, draftVideosOrder, savedVideosOrder]
+  );
+
   // Student Visibility Logic:
+  // - Wait for DB tab labels before rendering tab names
   // - Only show sub-tabs that contain at least 1 PUBLISHED item for Students
   // - Admin always sees both sub-tabs so they can upload/manage anytime
   const visibleSubTabs = useMemo(() => {
+    if (!tabLabels) return [];
     if (isAdmin) {
       return [
         { id: 'notes' as const, label: tabLabels.notesTabLabel },
@@ -419,11 +638,11 @@ export default function GoogleClassroomSection({
     if (notesList.length > 0) {
       tabs.push({ id: 'notes', label: tabLabels.notesTabLabel });
     }
-    if (videosList.length > 0) {
+    if (rawVideosList.length > 0) {
       tabs.push({ id: 'videos', label: tabLabels.videosTabLabel });
     }
     return tabs;
-  }, [isAdmin, tabLabels, notesList.length, videosList.length]);
+  }, [isAdmin, tabLabels, notesList.length, rawVideosList.length]);
 
   useEffect(() => {
     if (visibleSubTabs.length === 0) return;
@@ -451,7 +670,7 @@ export default function GoogleClassroomSection({
     }
     setTabLabels(res.labels);
     setEditingSubTabs(false);
-    setSuccessMsg('Google Classroom tab names updated successfully.');
+    setSuccessMsg('Saved Successfully');
   };
 
   const handleUploadNotes = async (e: FormEvent) => {
@@ -460,12 +679,45 @@ export default function GoogleClassroomSection({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (noteFiles.length === 0) {
-      setErrorMsg('Please select at least one PDF file.');
+    const linkCheck = validateExternalUrlInput(noteLinkInput);
+    if (!linkCheck.valid) {
+      setErrorMsg(linkCheck.error || 'Invalid link URL.');
+      return;
+    }
+
+    const hasTitle = Boolean(noteTitleInput.trim());
+    const hasInfo = Boolean(stripRichText(noteInfoHtml));
+    const hasLink = Boolean(linkCheck.url);
+
+    if (noteFiles.length === 0 && !hasTitle && !hasInfo && !hasLink) {
+      setErrorMsg('Please enter Title, Info Text, Link, or choose a PDF.');
       return;
     }
 
     setUploading(true);
+    if (noteFiles.length === 0) {
+      const res = await uploadGoogleClassroomNotePdf({
+        subjectId,
+        title: noteTitleInput.trim() || 'Class Notes',
+        noteHtml: noteInfoHtml,
+        linkUrl: linkCheck.url,
+        file: null,
+        isPublished: notePublishNow,
+      });
+      setUploading(false);
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Failed to save note.');
+        return;
+      }
+      setNoteTitleInput('');
+      setNoteInfoHtml('');
+      setNoteLinkInput('');
+      setShowAddForm(false);
+      setSuccessMsg('Saved Successfully');
+      await loadData();
+      return;
+    }
+
     let uploadedCount = 0;
     let totalBefore = 0;
     let totalAfter = 0;
@@ -480,6 +732,8 @@ export default function GoogleClassroomSection({
       const res = await uploadGoogleClassroomNotePdf({
         subjectId,
         title: titleForFile,
+        noteHtml: i === 0 ? noteInfoHtml : '',
+        linkUrl: i === 0 ? linkCheck.url : '',
         file: f,
         isPublished: notePublishNow,
       });
@@ -499,6 +753,8 @@ export default function GoogleClassroomSection({
     }
     setUploading(false);
     setNoteTitleInput('');
+    setNoteInfoHtml('');
+    setNoteLinkInput('');
     setNoteFiles([]);
     setShowAddForm(false);
     const savedPct =
@@ -507,11 +763,7 @@ export default function GoogleClassroomSection({
       totalBefore > 0
         ? ` (Before: ${formatFileSize(totalBefore)} -> After: ${formatFileSize(totalAfter)} | Saved: ${savedPct}%)`
         : '';
-    setSuccessMsg(
-      (notePublishNow
-        ? `${uploadedCount} PDF note(s) uploaded and published for students.`
-        : `${uploadedCount} PDF note(s) saved as draft (only visible to Admin).`) + compInfo
-    );
+    setSuccessMsg(`Saved Successfully (${uploadedCount} uploaded)${compInfo}`);
     await loadData();
   };
 
@@ -520,6 +772,12 @@ export default function GoogleClassroomSection({
     if (!isAdmin || uploading) return;
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const linkCheck = validateExternalUrlInput(videoLinkInput);
+    if (!linkCheck.valid) {
+      setErrorMsg(linkCheck.error || 'Invalid link URL.');
+      return;
+    }
 
     setUploading(true);
     setVideoUploadProgress(
@@ -539,6 +797,7 @@ export default function GoogleClassroomSection({
       subjectId,
       title: videoTitleInput.trim(),
       relatedTopic: videoTopicInput.trim(),
+      linkUrl: linkCheck.url,
       file: videoFile,
       isPublished: videoPublishNow,
       onProgress: (p) => {
@@ -555,13 +814,10 @@ export default function GoogleClassroomSection({
 
     setVideoTitleInput('');
     setVideoTopicInput('');
+    setVideoLinkInput('');
     setVideoFile(null);
     setShowAddForm(false);
-    setSuccessMsg(
-      videoPublishNow
-        ? 'Video saved and published (Toggle ON) for students.'
-        : 'Video saved as hidden draft (Toggle OFF — visible only to Admin).'
-    );
+    setSuccessMsg('Saved Successfully');
     await loadData();
   };
 
@@ -602,6 +858,8 @@ export default function GoogleClassroomSection({
     setEditingItem(item);
     setEditTitle(item.title);
     setEditTopic(item.relatedTopic || '');
+    setEditNoteHtml(item.noteHtml || '');
+    setEditLink(item.linkUrl || '');
     setEditPublished(item.isPublished);
     setEditFile(null);
     setErrorMsg(null);
@@ -610,9 +868,16 @@ export default function GoogleClassroomSection({
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !editingItem || savingEdit) return;
-    setSavingEdit(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const linkCheck = validateExternalUrlInput(editLink);
+    if (!linkCheck.valid) {
+      setErrorMsg(linkCheck.error || 'Invalid link URL.');
+      return;
+    }
+
+    setSavingEdit(true);
     setEditUploadProgress(
       editFile && editingItem.itemType === 'video'
         ? { stage: 'preparing', percent: 1, label: 'Starting video replacement...' }
@@ -623,6 +888,8 @@ export default function GoogleClassroomSection({
       item: editingItem,
       title: editTitle,
       relatedTopic: editingItem.itemType === 'video' ? editTopic : undefined,
+      noteHtml: editingItem.itemType === 'note' ? editNoteHtml : undefined,
+      linkUrl: linkCheck.url,
       isPublished: editPublished,
       replacementFile: editFile,
       onProgress: (p) => {
@@ -640,7 +907,7 @@ export default function GoogleClassroomSection({
     setEditingItem(null);
     setEditFile(null);
     const compInfo = res.compression ? ` (${formatCompressionSummary(res.compression)})` : '';
-    setSuccessMsg(`Updated successfully.${compInfo}`);
+    setSuccessMsg(`Saved Successfully${compInfo}`);
     await loadData();
   };
 
@@ -666,31 +933,163 @@ export default function GoogleClassroomSection({
     [isAdmin, loadData]
   );
 
-  const handleDelete = useCallback(
-    async (item: GoogleClassroomItem) => {
+  const handleRequestDelete = useCallback(
+    (item: GoogleClassroomItem) => {
       if (!isAdmin) return;
-      setDeletingId(item.id);
-      setErrorMsg(null);
-      setSuccessMsg(null);
-      const res = await deleteGoogleClassroomItem(item);
-      setDeletingId(null);
-      if (!res.ok) {
-        setErrorMsg(res.error || 'Unable to delete item.');
-        return;
-      }
-      setSuccessMsg('Deleted successfully.');
-      await loadData();
+      setPendingDeleteItem(item);
     },
-    [isAdmin, loadData]
+    [isAdmin]
   );
 
-  const visibleNotes = useMemo(
-    () => notesList.slice(0, notesVisibleCount),
-    [notesList, notesVisibleCount]
+  const handleConfirmDelete = useCallback(async () => {
+    if (!isAdmin || !pendingDeleteItem) return;
+    const target = pendingDeleteItem;
+    setDeletingId(target.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await deleteGoogleClassroomItem(target);
+    setDeletingId(null);
+    setPendingDeleteItem(null);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to delete item.');
+      return;
+    }
+    setSuccessMsg('Deleted successfully.');
+    await loadData();
+  }, [isAdmin, pendingDeleteItem, loadData]);
+
+  // Reorder handlers for Notes PDFs & Videos
+  const activeOrderedList = activeSubTab === 'notes' ? orderedNotePdfItems : orderedVideosList;
+  const setActiveDraftOrder =
+    activeSubTab === 'notes' ? setDraftNotesOrder : setDraftVideosOrder;
+  const activeDraftOrder = activeSubTab === 'notes' ? draftNotesOrder : draftVideosOrder;
+
+  const handleMoveItem = useCallback(
+    (item: GoogleClassroomItem, direction: -1 | 1) => {
+      if (!isAdmin) return;
+      const list = item.itemType === 'note' ? orderedNotePdfItems : orderedVideosList;
+      const keys = list.map((it) => it.id);
+      const idx = keys.indexOf(item.id);
+      const next = reorderKeysByStep(keys, idx, direction);
+      if (next !== keys) {
+        if (item.itemType === 'note') {
+          setDraftNotesOrder(next);
+        } else {
+          setDraftVideosOrder(next);
+        }
+        setSuccessMsg(null);
+      }
+    },
+    [isAdmin, orderedNotePdfItems, orderedVideosList]
+  );
+
+  const handleMoveItemLeft = useCallback(
+    (item: GoogleClassroomItem) => handleMoveItem(item, -1),
+    [handleMoveItem]
+  );
+  const handleMoveItemRight = useCallback(
+    (item: GoogleClassroomItem) => handleMoveItem(item, 1),
+    [handleMoveItem]
+  );
+
+  const handleDragStartItem = useCallback(
+    (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin) return;
+      setDraggedId(item.id);
+      e.dataTransfer.effectAllowed = 'move';
+      try {
+        e.dataTransfer.setData('text/plain', item.id);
+      } catch {
+        // Ignore
+      }
+    },
+    [isAdmin]
+  );
+
+  const handleDragOverItem = useCallback(
+    (item: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin || !draggedId || draggedId === item.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (dropTargetId !== item.id) {
+        setDropTargetId(item.id);
+      }
+    },
+    [isAdmin, draggedId, dropTargetId]
+  );
+
+  const handleDragLeaveItem = useCallback(() => {
+    setDropTargetId(null);
+  }, []);
+
+  const handleDropItem = useCallback(
+    (targetItem: GoogleClassroomItem, e: DragEvent<HTMLDivElement>) => {
+      if (!isAdmin) return;
+      e.preventDefault();
+      const sourceId =
+        draggedId ||
+        (() => {
+          try {
+            return e.dataTransfer.getData('text/plain');
+          } catch {
+            return '';
+          }
+        })();
+      setDraggedId(null);
+      setDropTargetId(null);
+      if (!sourceId || sourceId === targetItem.id) return;
+      const list = targetItem.itemType === 'note' ? orderedNotePdfItems : orderedVideosList;
+      const keys = list.map((it) => it.id);
+      const fromIdx = keys.indexOf(sourceId);
+      const toIdx = keys.indexOf(targetItem.id);
+      const next = reorderKeysByIndex(keys, fromIdx, toIdx);
+      if (next !== keys) {
+        if (targetItem.itemType === 'note') {
+          setDraftNotesOrder(next);
+        } else {
+          setDraftVideosOrder(next);
+        }
+        setSuccessMsg(null);
+      }
+    },
+    [isAdmin, draggedId, orderedNotePdfItems, orderedVideosList]
+  );
+
+  const handleDragEndItem = useCallback(() => {
+    setDraggedId(null);
+    setDropTargetId(null);
+  }, []);
+
+  const handleSaveOrder = async () => {
+    const scopeKey = activeSubTab === 'notes' ? notesOrderScopeKey : videosOrderScopeKey;
+    const draft = activeSubTab === 'notes' ? draftNotesOrder : draftVideosOrder;
+    if (!isAdmin || !draft || savingOrder) return;
+    setSavingOrder(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await savePdfOrder(scopeKey, draft);
+    setSavingOrder(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to save order.');
+      return;
+    }
+    if (activeSubTab === 'notes') {
+      setSavedNotesOrder(draft);
+      setDraftNotesOrder(null);
+    } else {
+      setSavedVideosOrder(draft);
+      setDraftVideosOrder(null);
+    }
+    setSuccessMsg('Saved Successfully');
+  };
+
+  const visibleNotePdfs = useMemo(
+    () => orderedNotePdfItems.slice(0, notesVisibleCount),
+    [orderedNotePdfItems, notesVisibleCount]
   );
   const visibleVideos = useMemo(
-    () => videosList.slice(0, videosVisibleCount),
-    [videosList, videosVisibleCount]
+    () => orderedVideosList.slice(0, videosVisibleCount),
+    [orderedVideosList, videosVisibleCount]
   );
 
   return (
@@ -707,93 +1106,102 @@ export default function GoogleClassroomSection({
       )}
 
       {/* Sub-Tabs Bar + Admin Edit Sub-Tab Names Button */}
-      {visibleSubTabs.length > 0 && (
+      {tabsLoading ? (
         <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div
-            role="tablist"
-            aria-label={`${subjectName} Google Classroom sections`}
-            className={`grid ${
-              visibleSubTabs.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
-            } gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] flex-1 min-w-[220px]`}
-          >
-            {visibleSubTabs.map((subTab) => {
-              const isActive = activeSubTab === subTab.id;
-              return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] flex-1 min-w-[220px]">
+            <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
+            <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
+          </div>
+        </div>
+      ) : (
+        visibleSubTabs.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div
+              role="tablist"
+              aria-label={`${subjectName} Google Classroom sections`}
+              className={`grid ${
+                visibleSubTabs.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+              } gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] flex-1 min-w-[220px]`}
+            >
+              {visibleSubTabs.map((subTab) => {
+                const isActive = activeSubTab === subTab.id;
+                return (
+                  <button
+                    key={subTab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setActiveSubTab(subTab.id);
+                      setShowAddForm(false);
+                      setErrorMsg(null);
+                      setSuccessMsg(null);
+                    }}
+                    className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
+                      isActive
+                        ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                        : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                    }`}
+                    style={
+                      isActive
+                        ? {
+                            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {subTab.id === 'notes' ? (
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Film className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{subTab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {isAdmin && tabLabels && (
+              <div className="flex items-center gap-2 shrink-0">
                 <button
-                  key={subTab.id}
                   type="button"
-                  role="tab"
-                  aria-selected={isActive}
                   onClick={() => {
-                    setActiveSubTab(subTab.id);
-                    setShowAddForm(false);
+                    setEditingSubTabs((prev) => !prev);
+                    setNotesTabInput(tabLabels.notesTabLabel);
+                    setVideosTabInput(tabLabels.videosTabLabel);
+                    setErrorMsg(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{editingSubTabs ? 'Cancel Rename' : 'Edit Tab Names'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm((prev) => !prev);
                     setErrorMsg(null);
                     setSuccessMsg(null);
                   }}
-                  className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
-                    isActive
-                      ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                      : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                  }`}
-                  style={
-                    isActive
-                      ? {
-                          background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }
-                      : undefined
-                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
                 >
-                  {subTab.id === 'notes' ? (
-                    <FileText className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Film className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{subTab.label}</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {showAddForm
+                      ? 'Close Add Form'
+                      : activeSubTab === 'notes'
+                      ? 'Add PDF Note'
+                      : 'Upload Video'}
+                  </span>
                 </button>
-              );
-            })}
+              </div>
+            )}
           </div>
-
-          {isAdmin && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingSubTabs((prev) => !prev);
-                  setNotesTabInput(tabLabels.notesTabLabel);
-                  setVideosTabInput(tabLabels.videosTabLabel);
-                  setErrorMsg(null);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
-                <span>{editingSubTabs ? 'Cancel Rename' : 'Edit Tab Names'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddForm((prev) => !prev);
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>
-                  {showAddForm
-                    ? 'Close Add Form'
-                    : activeSubTab === 'notes'
-                    ? 'Add PDF Note'
-                    : 'Upload Video'}
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
+        )
       )}
 
       {/* Admin: Rename the 2 Sub-Tabs Inline Panel */}
@@ -854,15 +1262,15 @@ export default function GoogleClassroomSection({
         </form>
       )}
 
-      {/* Admin: Upload Notes PDF OR Upload HD Video Form */}
-      {isAdmin && showAddForm && (
+      {/* Admin: Upload Notes PDF OR Upload HD Video Form (ALL fields optional) */}
+      {isAdmin && showAddForm && tabLabels && (
         activeSubTab === 'notes' ? (
           <form
             onSubmit={handleUploadNotes}
             className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5 shrink-0"
           >
             <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-              Add PDF to {tabLabels.notesTabLabel}
+              Add to {tabLabels.notesTabLabel} (All fields optional)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
               <input
@@ -872,7 +1280,7 @@ export default function GoogleClassroomSection({
                 placeholder={
                   noteFiles.length > 1
                     ? 'Base title (Optional)'
-                    : 'PDF Name / Title (Optional)'
+                    : 'Title (Optional)'
                 }
                 className="sm:col-span-7 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
               />
@@ -880,7 +1288,7 @@ export default function GoogleClassroomSection({
                 <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
                 <span className="truncate">
                   {noteFiles.length === 0
-                    ? 'Choose PDF(s)'
+                    ? 'Choose PDF(s) (Optional)'
                     : noteFiles.length === 1
                     ? noteFiles[0].name
                     : `${noteFiles.length} PDFs selected`}
@@ -907,6 +1315,21 @@ export default function GoogleClassroomSection({
               </label>
             </div>
 
+            <RichTextEditor
+              value={noteInfoHtml}
+              onChange={setNoteInfoHtml}
+              placeholder="Information / Notes Text (Optional)..."
+              minRows={2}
+            />
+
+            <input
+              type="url"
+              value={noteLinkInput}
+              onChange={(e) => setNoteLinkInput(e.target.value)}
+              placeholder="External Link (Optional, e.g. https://...)"
+              className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+            />
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <label className="inline-flex items-center gap-2 text-[12px] font-semibold text-[#0F172A] dark:text-slate-200 cursor-pointer">
                 <input
@@ -929,7 +1352,7 @@ export default function GoogleClassroomSection({
                 <Upload className="w-3.5 h-3.5" />
                 <span>
                   {uploading
-                    ? 'Uploading...'
+                    ? 'Saving...'
                     : notePublishNow
                     ? 'Save & Publish'
                     : 'Save as Draft'}
@@ -985,6 +1408,14 @@ export default function GoogleClassroomSection({
                 />
               </label>
             </div>
+
+            <input
+              type="url"
+              value={videoLinkInput}
+              onChange={(e) => setVideoLinkInput(e.target.value)}
+              placeholder="External Link (Optional, e.g. https://...)"
+              className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11.5px] text-[#64748B] dark:text-slate-300">
@@ -1054,8 +1485,39 @@ export default function GoogleClassroomSection({
         )
       )}
 
+      {/* Admin-only SAVE ORDER bar when reordering Notes PDFs or Videos */}
+      {isAdmin && activeDraftOrder !== null && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="text-[12px] font-bold text-amber-900 dark:text-amber-200">
+            Order changed ({activeOrderedList.length} items). Click SAVE ORDER so students see this order.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={savingOrder}
+              onClick={() => setActiveDraftOrder(null)}
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              disabled={savingOrder}
+              onClick={() => void handleSaveOrder()}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+              style={{
+                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+              }}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Content Area */}
-      {loading && items.length === 0 ? (
+      {(tabsLoading || loading) && items.length === 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[0, 1, 2].map((idx) => (
             <div
@@ -1074,32 +1536,142 @@ export default function GoogleClassroomSection({
       ) : activeSubTab === 'notes' ? (
         notesList.length === 0 ? (
           <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-10 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
-            No PDFs uploaded in {tabLabels.notesTabLabel} yet.
+            No notes uploaded in {tabLabels?.notesTabLabel || 'Notes'} yet.
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {visibleNotes.map((item) => (
-                <MemoClassroomNoteCard
-                  key={item.id}
-                  item={item}
-                  isAdmin={isAdmin}
-                  deleting={deletingId === item.id}
-                  togglingPublish={togglingPublishId === item.id}
-                  onView={handleViewNote}
-                  onEdit={handleOpenEdit}
-                  onTogglePublish={handleTogglePublish}
-                  onDelete={handleDelete}
-                />
-              ))}
-            </div>
+            {/* 1) Info Text + Link ON TOP */}
+            {noteInfoItems.length > 0 && (
+              <div className="space-y-2.5">
+                {noteInfoItems.map((item) => {
+                  const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                  return (
+                    <div
+                      key={`${item.id}-info`}
+                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+                            <FileText className="w-3.5 h-3.5 text-[#7C3AED]" />
+                          </div>
+                          <div className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
+                            {stripPdfExtension(item.title)}
+                          </div>
+                          {isAdmin && !item.filePath && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                                item.isPublished
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {item.isPublished ? 'Published' : 'Draft'}
+                            </span>
+                          )}
+                        </div>
 
-            {notesList.length > ITEMS_PAGE_SIZE && (
+                        {isAdmin && !item.filePath && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={item.isPublished}
+                              disabled={togglingPublishId === item.id}
+                              onClick={() => void handleTogglePublish(item)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                                item.isPublished
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                  : 'bg-amber-50 border-amber-300 text-amber-800'
+                              }`}
+                            >
+                              {item.isPublished ? 'Publish: ON' : 'Publish: OFF'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(item)}
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                              aria-label={`Edit ${item.title}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === item.id}
+                              onClick={() => handleRequestDelete(item)}
+                              className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                              aria-label={`Delete ${item.title}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {item.noteHtml && stripRichText(item.noteHtml) && (
+                        <div className="rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3 py-2.5 text-[12.5px] text-[#0F172A] dark:text-slate-200 leading-relaxed">
+                          <RichTextDisplay value={item.noteHtml} />
+                        </div>
+                      )}
+
+                      {safeUrl && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-violet-200 dark:border-violet-800 text-[12px] font-semibold text-[#7C3AED] hover:bg-violet-50 dark:hover:bg-violet-950/40"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            <span className="break-all">{safeUrl}</span>
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 2) Ordered Note PDF Cards BELOW */}
+            {orderedNotePdfItems.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {visibleNotePdfs.map((item) => {
+                  const fullIdx = orderedNotePdfItems.findIndex((x) => x.id === item.id);
+                  return (
+                    <MemoClassroomNoteCard
+                      key={item.id}
+                      item={item}
+                      isAdmin={isAdmin}
+                      deleting={deletingId === item.id}
+                      togglingPublish={togglingPublishId === item.id}
+                      canMoveLeft={fullIdx > 0}
+                      canMoveRight={fullIdx >= 0 && fullIdx < orderedNotePdfItems.length - 1}
+                      isDragging={draggedId === item.id}
+                      isDropTarget={dropTargetId === item.id}
+                      onView={handleViewNote}
+                      onEdit={handleOpenEdit}
+                      onTogglePublish={handleTogglePublish}
+                      onDelete={handleRequestDelete}
+                      onMoveLeft={handleMoveItemLeft}
+                      onMoveRight={handleMoveItemRight}
+                      onDragStartItem={handleDragStartItem}
+                      onDragOverItem={handleDragOverItem}
+                      onDragLeaveItem={handleDragLeaveItem}
+                      onDropItem={handleDropItem}
+                      onDragEndItem={handleDragEndItem}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {orderedNotePdfItems.length > ITEMS_PAGE_SIZE && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                  Showing {visibleNotes.length} of {notesList.length} PDFs
+                  Showing {visibleNotePdfs.length} of {orderedNotePdfItems.length} PDFs
                 </span>
-                {notesVisibleCount < notesList.length && (
+                {notesVisibleCount < orderedNotePdfItems.length && (
                   <button
                     type="button"
                     onClick={() =>
@@ -1111,41 +1683,55 @@ export default function GoogleClassroomSection({
                         'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                     }}
                   >
-                    Load More ({notesList.length - notesVisibleCount} more)
+                    Load More ({orderedNotePdfItems.length - notesVisibleCount} more)
                   </button>
                 )}
               </div>
             )}
           </div>
         )
-      ) : videosList.length === 0 ? (
+      ) : orderedVideosList.length === 0 ? (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-10 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
-          No videos uploaded in {tabLabels.videosTabLabel} yet.
+          No videos uploaded in {tabLabels?.videosTabLabel || 'Videos'} yet.
         </div>
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {visibleVideos.map((item) => (
-              <MemoClassroomVideoCard
-                key={item.id}
-                item={item}
-                isAdmin={isAdmin}
-                deleting={deletingId === item.id}
-                togglingPublish={togglingPublishId === item.id}
-                onWatch={handleWatchVideo}
-                onEdit={handleOpenEdit}
-                onTogglePublish={handleTogglePublish}
-                onDelete={handleDelete}
-              />
-            ))}
+            {visibleVideos.map((item) => {
+              const fullIdx = orderedVideosList.findIndex((x) => x.id === item.id);
+              return (
+                <MemoClassroomVideoCard
+                  key={item.id}
+                  item={item}
+                  isAdmin={isAdmin}
+                  deleting={deletingId === item.id}
+                  togglingPublish={togglingPublishId === item.id}
+                  canMoveLeft={fullIdx > 0}
+                  canMoveRight={fullIdx >= 0 && fullIdx < orderedVideosList.length - 1}
+                  isDragging={draggedId === item.id}
+                  isDropTarget={dropTargetId === item.id}
+                  onWatch={handleWatchVideo}
+                  onEdit={handleOpenEdit}
+                  onTogglePublish={handleTogglePublish}
+                  onDelete={handleRequestDelete}
+                  onMoveLeft={handleMoveItemLeft}
+                  onMoveRight={handleMoveItemRight}
+                  onDragStartItem={handleDragStartItem}
+                  onDragOverItem={handleDragOverItem}
+                  onDragLeaveItem={handleDragLeaveItem}
+                  onDropItem={handleDropItem}
+                  onDragEndItem={handleDragEndItem}
+                />
+              );
+            })}
           </div>
 
-          {videosList.length > ITEMS_PAGE_SIZE && (
+          {orderedVideosList.length > ITEMS_PAGE_SIZE && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
-                Showing {visibleVideos.length} of {videosList.length} Videos
+                Showing {visibleVideos.length} of {orderedVideosList.length} Videos
               </span>
-              {videosVisibleCount < videosList.length && (
+              {videosVisibleCount < orderedVideosList.length && (
                 <button
                   type="button"
                   onClick={() =>
@@ -1157,7 +1743,7 @@ export default function GoogleClassroomSection({
                       'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                   }}
                 >
-                  Load More ({videosList.length - videosVisibleCount} more)
+                  Load More ({orderedVideosList.length - videosVisibleCount} more)
                 </button>
               )}
             </div>
@@ -1196,19 +1782,18 @@ export default function GoogleClassroomSection({
 
             <div className="space-y-1.5">
               <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
-                {editingItem.itemType === 'video' ? 'Video Name / Title (Optional)' : 'PDF Title'}
+                {editingItem.itemType === 'video' ? 'Video Name / Title (Optional)' : 'Title (Optional)'}
               </label>
               <input
                 type="text"
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
-                required={editingItem.itemType !== 'video'}
                 placeholder="Optional"
                 className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
               />
             </div>
 
-            {editingItem.itemType === 'video' && (
+            {editingItem.itemType === 'video' ? (
               <div className="space-y-1.5">
                 <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
                   Related To / Subject / Topic (Optional)
@@ -1221,7 +1806,32 @@ export default function GoogleClassroomSection({
                   className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
                 />
               </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                  Information / Notes Text (Optional)
+                </label>
+                <RichTextEditor
+                  value={editNoteHtml}
+                  onChange={setEditNoteHtml}
+                  placeholder="Optional notes or details..."
+                  minRows={2}
+                />
+              </div>
             )}
+
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
+                External Link (Optional)
+              </label>
+              <input
+                type="url"
+                value={editLink}
+                onChange={(e) => setEditLink(e.target.value)}
+                placeholder="https://..."
+                className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white"
+              />
+            </div>
 
             <div className="space-y-1.5">
               <label className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
@@ -1357,6 +1967,21 @@ export default function GoogleClassroomSection({
           />
         </Suspense>
       )}
+
+      {/* Admin Delete Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(isAdmin && pendingDeleteItem)}
+        title="Delete Item"
+        message="Are you sure?"
+        itemLabel={pendingDeleteItem?.title}
+        confirmText="Yes"
+        cancelText="No"
+        loading={Boolean(deletingId)}
+        onCancel={() => {
+          if (!deletingId) setPendingDeleteItem(null);
+        }}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }
