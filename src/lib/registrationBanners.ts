@@ -13,7 +13,7 @@ export interface RegistrationClosedBanner {
 
 export const DEFAULT_REGISTRATION_BANNER_ID = 'banner_registration_closed_default';
 export const DEFAULT_REGISTRATION_BANNER_TEXT =
-  'Registration is closed until 12 December 2026, 8:00 PM';
+  'Registration will start on 12 December 2026 at 9 PM';
 
 const REG_BANNER_SYNC_EVENT = 'fyjc-registration-banner-updated';
 const REG_BANNER_CHANNEL = 'fyjc-registration-banner-sync-channel';
@@ -71,17 +71,17 @@ export function formatBannerDateTimeSentence(dateStr: string, timeStr: string): 
     }
   }
 
-  let formattedTime = '8:00 PM';
+  let formattedTime = '9 PM';
   if (/^\d{2}:\d{2}$/.test(cleanTime)) {
     const [hh, mm] = cleanTime.split(':').map(Number);
     if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
       const period = hh >= 12 ? 'PM' : 'AM';
       const hour12 = hh % 12 === 0 ? 12 : hh % 12;
-      formattedTime = `${hour12}:${String(mm).padStart(2, '0')} ${period}`;
+      formattedTime = mm === 0 ? `${hour12} ${period}` : `${hour12}:${String(mm).padStart(2, '0')} ${period}`;
     }
   }
 
-  return `Registration is closed until ${formattedDate}, ${formattedTime}`;
+  return `Registration will start on ${formattedDate} at ${formattedTime}`;
 }
 
 export function getFallbackRegistrationBanner(
@@ -94,7 +94,7 @@ export function getFallbackRegistrationBanner(
     id: DEFAULT_REGISTRATION_BANNER_ID,
     text: DEFAULT_REGISTRATION_BANNER_TEXT,
     bannerDate: '2026-12-12',
-    bannerTime: '20:00',
+    bannerTime: '21:00',
     isPublished: true,
     createdAt: '2026-12-09T09:10:00.000Z',
     updatedAt: '2026-12-09T09:10:00.000Z',

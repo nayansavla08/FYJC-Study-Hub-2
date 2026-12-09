@@ -126,7 +126,7 @@ export default function AuthPanel({
       if (active) {
         setShowPopup(true);
       }
-    }, 8000);
+    }, 6000);
 
     const loadGateAndAd = async () => {
       const [status, adRes, banner] = await Promise.all([
@@ -840,8 +840,10 @@ export default function AuthPanel({
                       className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed whitespace-nowrap"
                     >
                       <span>
-                        {isRegistrationLocked
-                          ? 'Registration Closed'
+                        {accessStatus.isFrozen
+                          ? 'Registration will begin soon'
+                          : accessStatus.limitReached
+                          ? 'Registration Closed. 700 Seats Full.'
                           : isSubmitting
                           ? 'Registering...'
                           : 'Register Now'}
@@ -1230,7 +1232,7 @@ export default function AuthPanel({
           </div>
         </div>
       )}
-      {/* LANDING POPUP ADVERTISEMENT (Delayed 8s over visible Blue page, dimmed overlay + centered white box) */}
+      {/* LANDING POPUP ADVERTISEMENT (Delayed 6s over visible Blue page, dimmed overlay + centered white box) */}
       <AdvertisementPopupModal
         advertisement={activeAd}
         isOpen={showPopup && !popupDismissed && Boolean(activeAd && activeAd.text.trim())}

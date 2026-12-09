@@ -436,6 +436,8 @@ function getActiveAdvertisementFromStore(): SiteAdvertisementRecord | null {
 
 const DEFAULT_REG_BANNER_ID = 'banner_registration_closed_default';
 const DEFAULT_REG_BANNER_TEXT =
+  'Registration will start on 12 December 2026 at 9 PM';
+const LEGACY_CLOSED_REG_BANNER_TEXT =
   'Registration is closed until 12 December 2026, 8:00 PM';
 
 function readRegistrationBannerStore(): RegistrationBannerStoreFile {
@@ -444,13 +446,36 @@ function readRegistrationBannerStore(): RegistrationBannerStoreFile {
     null
   );
   if (existing && existing.initializedDefault && Array.isArray(existing.banners)) {
-    return {
-      initializedDefault: true,
-      banners: existing.banners.filter(
+    let migrated = false;
+    const cleaned = existing.banners
+      .filter(
         (item): item is RegistrationClosedBannerRecord =>
           Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')
-      ),
+      )
+      .map((item) => {
+        if (
+          item.id === DEFAULT_REG_BANNER_ID &&
+          item.text.trim() === LEGACY_CLOSED_REG_BANNER_TEXT
+        ) {
+          migrated = true;
+          return {
+            ...item,
+            text: DEFAULT_REG_BANNER_TEXT,
+            bannerDate: '2026-12-12',
+            bannerTime: '21:00',
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return item;
+      });
+    const nextStore = {
+      initializedDefault: true,
+      banners: cleaned,
     };
+    if (migrated) {
+      writeJsonFile(REGISTRATION_BANNERS_FILE, nextStore);
+    }
+    return nextStore;
   }
 
   const nowIso = new Date().toISOString();
@@ -461,7 +486,7 @@ function readRegistrationBannerStore(): RegistrationBannerStoreFile {
         id: DEFAULT_REG_BANNER_ID,
         text: DEFAULT_REG_BANNER_TEXT,
         bannerDate: '2026-12-12',
-        bannerTime: '20:00',
+        bannerTime: '21:00',
         isPublished: true,
         createdAt: nowIso,
         updatedAt: nowIso,

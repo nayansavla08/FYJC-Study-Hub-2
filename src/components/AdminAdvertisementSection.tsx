@@ -57,7 +57,7 @@ export default function AdminAdvertisementSection({
   const [bannersLoading, setBannersLoading] = useState(true);
   const [bannerSaving, setBannerSaving] = useState(false);
   const [newBannerDate, setNewBannerDate] = useState('2026-12-12');
-  const [newBannerTime, setNewBannerTime] = useState('20:00');
+  const [newBannerTime, setNewBannerTime] = useState('21:00');
   const [newBannerText, setNewBannerText] = useState('');
   const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
   const [editBannerText, setEditBannerText] = useState('');
@@ -818,7 +818,7 @@ export default function AdminAdvertisementSection({
             type="text"
             value={newBannerText}
             onChange={(e) => setNewBannerText(e.target.value)}
-            placeholder="e.g. Registration is closed until 12 December 2026, 9:00 PM"
+            placeholder="e.g. Registration will start on 12 December 2026 at 9 PM"
             className="w-full rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#11183C] px-3 py-2 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
           />
 

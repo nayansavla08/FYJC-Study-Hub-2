@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { SiteAdvertisement } from '../lib/advertisements';
@@ -14,33 +13,18 @@ export default function AdvertisementPopupModal({
   isOpen,
   onClose,
 }: AdvertisementPopupModalProps) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
-
   if (!isOpen || !advertisement || !advertisement.text.trim() || typeof document === 'undefined') {
     return null;
   }
 
   return createPortal(
     <div
-      onClick={onClose}
       className="fixed top-0 left-0 w-full h-full z-[9999] flex items-center justify-center bg-[rgba(0,0,0,0.4)] p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Important Notice"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-[90%] max-w-[420px] rounded-[12px] bg-white p-5 shadow-2xl border border-slate-200 text-slate-900"
-      >
+      <div className="relative w-[90%] max-w-[420px] rounded-[12px] bg-white p-5 shadow-2xl border border-slate-200 text-slate-900">
         <button
           type="button"
           onClick={onClose}
