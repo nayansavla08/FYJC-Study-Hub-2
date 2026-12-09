@@ -1181,7 +1181,7 @@ export default function McqTestSection({
                 className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white leading-snug whitespace-pre-line">
                     Q{qIdx + 1}. {q.question}
                   </div>
                   {isResultView && qResult && (

@@ -60,6 +60,7 @@ const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
 const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
 const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
 const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
+const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 import LiveTickerBar from './LiveTickerBar';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
@@ -230,6 +231,7 @@ import {
   fetchAllStudents,
   subscribeAllStudents,
   deleteStudentRecord,
+  isExplicitAdminRole,
 } from '../lib/supabase';
 import {
   fetchBlockedStudents,
@@ -290,7 +292,7 @@ import {
   type LiveTickerConfig,
 } from '../lib/liveTicker';
 
-type NavTab = SidebarMenuTabId | 'evs_project' | 'rules' | 'live_announcement';
+type NavTab = SidebarMenuTabId | 'evs_project' | 'rules' | 'live_announcement' | 'advertisement';
 
 type DashboardProps =
   | {
@@ -486,12 +488,11 @@ function SubjectCardLogo({ iconKey, size = 'md' }: { iconKey: SubjectItem['iconK
 
 export default function Dashboard(props: DashboardProps) {
   const admin: AdminProfile | null =
-    props.role === 'admin' &&
-    (props.admin.role === 'admin' || props.admin.role === 'super_admin')
+    props.role === 'admin' && isExplicitAdminRole(props.admin.role)
       ? props.admin
       : null;
   const isAdmin = Boolean(admin);
-  const isSuperAdmin = admin?.role === 'super_admin';
+  const isSuperAdmin = (admin?.role || '').toLowerCase() === 'super_admin';
   const student: StudentProfile | null = props.role === 'admin' ? null : props.student;
   const onStudentChange = props.role === 'admin' ? undefined : props.onStudentChange;
   const onLogout = props.onLogout;
@@ -1981,7 +1982,7 @@ export default function Dashboard(props: DashboardProps) {
   };
 
   const handleSelectNav = (tab: NavTab) => {
-    if (!isAdmin && tab === 'live_announcement') {
+    if (!isAdmin && (tab === 'live_announcement' || tab === 'advertisement')) {
       setActiveTab('dashboard');
       setSelectedSubjectId(null);
       setMobileMenuOpen(false);
@@ -4482,16 +4483,21 @@ export default function Dashboard(props: DashboardProps) {
       .filter((item) => !menuConfig.hiddenIds.includes(item.id));
 
     if (isAdmin) {
-      const announcementsIdx = orderedItems.findIndex((item) => item.id === 'announcements');
+      const dashboardIdx = orderedItems.findIndex((item) => item.id === 'dashboard');
       const liveItem = {
         id: 'live_announcement' as NavTab,
         label: 'Live Announcement',
         icon: Radio,
       };
-      if (announcementsIdx >= 0) {
-        orderedItems.splice(announcementsIdx + 1, 0, liveItem);
+      const adItem = {
+        id: 'advertisement' as NavTab,
+        label: 'Advertisement',
+        icon: Megaphone,
+      };
+      if (dashboardIdx >= 0) {
+        orderedItems.splice(dashboardIdx + 1, 0, liveItem, adItem);
       } else {
-        orderedItems.splice(Math.min(1, orderedItems.length), 0, liveItem);
+        orderedItems.unshift(liveItem, adItem);
       }
     }
 
@@ -4514,7 +4520,7 @@ export default function Dashboard(props: DashboardProps) {
       }
       return;
     }
-    if (!isAdmin && activeTab === 'live_announcement') {
+    if (!isAdmin && (activeTab === 'live_announcement' || activeTab === 'advertisement')) {
       setActiveTab('dashboard');
       return;
     }
@@ -4843,6 +4849,8 @@ export default function Dashboard(props: DashboardProps) {
                         ? 'text-white'
                         : isTabLocked
                         ? 'text-[#94A3B8] dark:text-slate-500'
+                        : item.id === 'live_announcement'
+                        ? 'text-red-500'
                         : 'text-[#475569] dark:text-slate-300'
                     }`}
                   />
@@ -4850,6 +4858,11 @@ export default function Dashboard(props: DashboardProps) {
                 </span>
                 {isTabLocked ? (
                   <Lock className="w-3.5 h-3.5 text-[#94A3B8] dark:text-slate-500 shrink-0" />
+                ) : item.id === 'live_announcement' && publishedTickerLines.length > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-extrabold tracking-wider uppercase shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    LIVE
+                  </span>
                 ) : item.badge !== undefined ? (
                   <span className="w-4 h-4 rounded-full bg-[#EF4444] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {item.badge}
@@ -7367,6 +7380,13 @@ export default function Dashboard(props: DashboardProps) {
                   onBack={() => handleSelectNav('dashboard')}
                 />
               </Suspense>
+            ) : isAdmin && activeTab === 'advertisement' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminAdvertisementSection
+                  isAdmin={isAdmin}
+                  onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
             ) : activeTab === 'announcements' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -7390,14 +7410,24 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
 
                   {isAdmin ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowDraftsSection((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
-                    >
-                      <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
-                      <span>Saved Drafts ({contentDrafts.length})</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNav('live_announcement')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>Live Announcement</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowDraftsSection((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                      >
+                        <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
+                        <span>Saved Drafts ({contentDrafts.length})</span>
+                      </button>
+                    </div>
                   ) : (
                     isApprovedStudent &&
                     unreadApprovedAnnouncements.length > 0 && (

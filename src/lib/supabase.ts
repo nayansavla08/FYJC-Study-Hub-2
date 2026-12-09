@@ -566,11 +566,18 @@ export function subscribeRulesRegulations(onUpdate: () => void): () => void {
 export async function registerStudent(
   payload: RegistrationPayload
 ): Promise<{ ok: boolean; message: string; student?: StudentProfile }> {
-  if (!supabase) {
+  const { fetchAccessControlStatus } = await import('./accessControl');
+  const gate = await fetchAccessControlStatus();
+  if (gate.isFrozen) {
     return {
       ok: false,
-      message:
-        'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+      message: 'Registration is closed',
+    };
+  }
+  if (gate.limitReached) {
+    return {
+      ok: false,
+      message: 'Registration Closed. 700 Seats Full.',
     };
   }
 
@@ -579,85 +586,52 @@ export async function registerStudent(
   const firstName = nameParts[0] || '';
   const surname = nameParts.slice(1).join(' ');
   const normalizedEmail = payload.email.trim().toLowerCase();
-  const trimmedClass = (payload.className || '').trim();
   const emailRedirectTo =
     typeof window !== 'undefined' ? window.location.origin : undefined;
 
-  const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
-    email: normalizedEmail,
-    password: payload.password,
-    options: {
-      emailRedirectTo,
-      data: {
-        full_name: trimmedName,
-        first_name: firstName,
-        surname,
+  try {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
       },
-    },
-  });
+      body: JSON.stringify({
+        email: normalizedEmail,
+        password: payload.password,
+        fullName: trimmedName,
+        firstName,
+        surname,
+        emailRedirectTo,
+      }),
+    });
 
-  if (signUpError) {
+    const data = (await res.json()) as {
+      ok?: boolean;
+      message?: string;
+    };
+
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        message: sanitizeErrorMessage(
+          data.message || 'Unable to register account right now.',
+          'Unable to register account right now.'
+        ),
+      };
+    }
+
+    return {
+      ok: true,
+      message:
+        data.message ||
+        'Registration successful! Verification link sent to your Email ID. Please verify your email before logging in.',
+    };
+  } catch {
     return {
       ok: false,
-      message: sanitizeErrorMessage(signUpError.message, 'Unable to register account right now.'),
+      message: 'Registration is closed',
     };
   }
-
-  if (signUpData.user && signUpData.session) {
-    const regInsert = await supabase.from('profiles').upsert(
-      [
-        {
-          id: signUpData.user.id,
-          email: normalizedEmail,
-          first_name: firstName,
-          surname,
-          division: trimmedClass,
-          batch: '',
-          roll_no: '',
-          seat_no: '',
-          phone: '',
-          role: 'student',
-          profile_completed: false,
-          approval_status: 'pending',
-          license_status: 'awaiting',
-        },
-      ],
-      { onConflict: 'id', ignoreDuplicates: true }
-    );
-    if (
-      regInsert.error &&
-      isMissingColumnError(
-        regInsert.error.message,
-        (regInsert.error as { code?: string }).code
-      )
-    ) {
-      await supabase.from('profiles').upsert(
-        [
-          {
-            id: signUpData.user.id,
-            email: normalizedEmail,
-            first_name: firstName,
-            surname,
-            division: trimmedClass,
-            batch: '',
-            roll_no: '',
-            seat_no: '',
-            phone: '',
-            role: 'student',
-            profile_completed: false,
-            approval_status: 'pending',
-          },
-        ],
-        { onConflict: 'id', ignoreDuplicates: true }
-      );
-    }
-  }
-
-  return {
-    ok: true,
-    message:
-      'Registration successful! Verification link sent to your Email ID. Please verify your email before logging in.',
-  };
 }
 
 function escapeLikePattern(value: string): string {
@@ -1036,6 +1010,62 @@ export async function loginAccount(
 
     const studentProfile = normalizeStudentRow(profileRow);
 
+    // 4b. Freeze-period login gate: during freeze, allow ONLY existing pre-freeze registered student (+ Admin above)
+    const { fetchAccessControlStatus, FREEZE_STARTED_ISO } = await import('./accessControl');
+    const gateStatus = await fetchAccessControlStatus();
+    if (gateStatus.isFrozen) {
+      const accessToken = authData.session?.access_token || '';
+      const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
+      const profileCreatedMs = Date.parse(toSafeString(profileRow.created_at));
+      const authCreatedMs = Date.parse(toSafeString(authData.user.created_at));
+      const earliestCreatedMs =
+        Number.isFinite(profileCreatedMs) && Number.isFinite(authCreatedMs)
+          ? Math.min(profileCreatedMs, authCreatedMs)
+          : Number.isFinite(profileCreatedMs)
+          ? profileCreatedMs
+          : authCreatedMs;
+
+      if (
+        !Number.isFinite(earliestCreatedMs) ||
+        earliestCreatedMs > freezeStartedMs
+      ) {
+        await client.auth.signOut();
+        clearSession();
+        return {
+          ok: false,
+          message:
+            'Login is temporarily restricted to the existing registered student and Admin.',
+        };
+      }
+
+      if (accessToken) {
+        try {
+          const eligRes = await fetch('/api/auth/login-eligibility', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          });
+          const eligData = (await eligRes.json()) as {
+            allowed?: boolean;
+            message?: string;
+          };
+          if (!eligRes.ok || eligData.allowed === false) {
+            await client.auth.signOut();
+            clearSession();
+            return {
+              ok: false,
+              message:
+                eligData.message ||
+                'Login is temporarily restricted to the existing registered student and Admin.',
+            };
+          }
+        } catch {
+          // If network check fails transiently, client created_at cutoff still applied above
+        }
+      }
+    }
+
     if ((studentProfile.approval_status || '').toLowerCase() === 'rejected') {
       await client.auth.signOut();
       clearSession();
@@ -1154,6 +1184,23 @@ export async function fetchStudentProfile(
   const role = toSafeString(profileRow.role).toLowerCase();
   if (role !== 'student') {
     return null;
+  }
+
+  const { fetchAccessControlStatus, FREEZE_STARTED_ISO } = await import('./accessControl');
+  const gateStatus = await fetchAccessControlStatus();
+  if (gateStatus.isFrozen) {
+    const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
+    const profileCreatedMs = Date.parse(toSafeString(profileRow.created_at));
+    const authCreatedMs = Date.parse(toSafeString(authData.user.created_at));
+    const earliestCreatedMs =
+      Number.isFinite(profileCreatedMs) && Number.isFinite(authCreatedMs)
+        ? Math.min(profileCreatedMs, authCreatedMs)
+        : Number.isFinite(profileCreatedMs)
+        ? profileCreatedMs
+        : authCreatedMs;
+    if (!Number.isFinite(earliestCreatedMs) || earliestCreatedMs > freezeStartedMs) {
+      return null;
+    }
   }
 
   return normalizeStudentRow(profileRow);

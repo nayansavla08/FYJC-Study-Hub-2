@@ -794,7 +794,238 @@ function groupMcqRows(rawRows: Record<string, unknown>[], subjectId?: string): M
     }
   }
 
-  return Array.from(groups.values());
+  const grouped = Array.from(groups.values());
+  const getSubjectChapterOrder = (
+    id: string
+  ): { subject: string; ch: number } | null => {
+    const match = /^(ocm|economics|sp)-ch(\d+)-mcq$/i.exec(id.trim());
+    return match
+      ? { subject: match[1].toLowerCase(), ch: Number(match[2]) }
+      : null;
+  };
+  grouped.sort((a, b) => {
+    const ordA = getSubjectChapterOrder(a.id);
+    const ordB = getSubjectChapterOrder(b.id);
+    if (ordA && ordB && ordA.subject === ordB.subject) {
+      return ordA.ch - ordB.ch;
+    }
+    return 0;
+  });
+  return grouped;
+}
+
+interface ChapterSeedMcqTest {
+  testGroupId: string;
+  subjectId: string;
+  testTitle: string;
+  timeLimitMinutes: number;
+  questions: {
+    question: string;
+    options: [string, string, string, string];
+    correctAnswer: 'A' | 'B' | 'C' | 'D';
+    explanation: string;
+  }[];
+}
+
+interface ChapterSyncTarget {
+  subjectKey: 'ocm' | 'economics' | 'sp';
+  storageKey: string;
+  load: () => Promise<readonly ChapterSeedMcqTest[]>;
+}
+
+const CHAPTER_SYNC_TARGETS: readonly ChapterSyncTarget[] = [
+  {
+    subjectKey: 'ocm',
+    storageKey: 'fyjc_ocm_ch5_8_seeded_v1',
+    load: async () => {
+      const mod = await import('../constants/ocmChapterMcqTests');
+      return mod.OCM_CHAPTER_MCQ_TESTS;
+    },
+  },
+  {
+    subjectKey: 'economics',
+    storageKey: 'fyjc_eco_ch6_10_seeded_v1',
+    load: async () => {
+      const mod = await import('../constants/economicsChapterMcqTests');
+      return mod.ECONOMICS_CHAPTER_MCQ_TESTS;
+    },
+  },
+  {
+    subjectKey: 'sp',
+    storageKey: 'fyjc_sp_ch7_12_seeded_v1',
+    load: async () => {
+      const mod = await import('../constants/spChapterMcqTests');
+      return mod.SP_CHAPTER_MCQ_TESTS;
+    },
+  },
+];
+
+const chapterSyncInFlightBySubject = new Map<string, Promise<boolean>>();
+
+async function ensureSubjectChapterMcqTestsSynced(
+  client: SupabaseClient,
+  existingTests: McqTest[],
+  target: ChapterSyncTarget
+): Promise<boolean> {
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.localStorage.getItem(target.storageKey) === '1') {
+        return false;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  const inFlight = chapterSyncInFlightBySubject.get(target.subjectKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const syncPromise = (async () => {
+    try {
+      const seedTests = await target.load();
+      const existingIds = new Set(existingTests.map((t) => t.id.trim()));
+      const existingTitles = new Set(
+        existingTests
+          .filter((t) => normalizeMcqSubjectKey(t.subjectId) === target.subjectKey)
+          .map((t) => t.title.trim().toLowerCase())
+      );
+
+      const missingTests = seedTests.filter(
+        (seed) =>
+          !existingIds.has(seed.testGroupId) &&
+          !existingTitles.has(seed.testTitle.trim().toLowerCase())
+      );
+
+      if (missingTests.length === 0) {
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(target.storageKey, '1');
+          } catch {
+            // Ignore
+          }
+        }
+        return false;
+      }
+
+      let insertedAny = false;
+      let allSucceeded = true;
+
+      // Save in reverse chapter order so created_at desc places chapters in ascending order naturally
+      for (const seed of [...missingTests].reverse()) {
+        const rpcQuestions = seed.questions.map((q) => ({
+          question: q.question,
+          option_a: q.options[0],
+          option_b: q.options[1],
+          option_c: q.options[2],
+          option_d: q.options[3],
+          correct_answer: q.correctAnswer,
+          explanation: q.explanation,
+        }));
+
+        const rpcRes = await client.rpc('admin_save_mcq_test', {
+          p_test_group_id: seed.testGroupId,
+          p_subject_id: seed.subjectId,
+          p_test_title: seed.testTitle,
+          p_time_limit_minutes: seed.timeLimitMinutes,
+          p_is_active: true,
+          p_questions: rpcQuestions,
+        });
+
+        if (!rpcRes.error) {
+          insertedAny = true;
+          continue;
+        }
+
+        if (
+          isMissingRpcOrTableError(
+            rpcRes.error.message,
+            (rpcRes.error as { code?: string }).code
+          )
+        ) {
+          const fullRows = seed.questions.map((q) => ({
+            subject_id: seed.subjectId,
+            test_group_id: seed.testGroupId,
+            test_title: seed.testTitle,
+            time_limit_minutes: seed.timeLimitMinutes,
+            is_active: true,
+            question: q.question,
+            option_a: q.options[0],
+            option_b: q.options[1],
+            option_c: q.options[2],
+            option_d: q.options[3],
+            correct_answer: q.correctAnswer,
+            explanation: q.explanation,
+          }));
+
+          const insRes = await client.from('mcq_tests').insert(fullRows);
+          if (!insRes.error) {
+            insertedAny = true;
+            continue;
+          }
+          if (
+            isMissingTableOrColumnError(
+              insRes.error.message,
+              (insRes.error as { code?: string }).code
+            )
+          ) {
+            const coreRows = fullRows.map(
+              ({ is_active: _omitActive, explanation: _omitExpl, ...rest }) => rest
+            );
+            const coreRes = await client.from('mcq_tests').insert(coreRows);
+            if (!coreRes.error) {
+              insertedAny = true;
+              continue;
+            }
+          }
+        }
+
+        allSucceeded = false;
+      }
+
+      if (allSucceeded && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(target.storageKey, '1');
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (insertedAny) {
+        notifyMcqTestsChange();
+      }
+      return insertedAny;
+    } catch {
+      return false;
+    } finally {
+      chapterSyncInFlightBySubject.delete(target.subjectKey);
+    }
+  })();
+
+  chapterSyncInFlightBySubject.set(target.subjectKey, syncPromise);
+  return syncPromise;
+}
+
+async function syncMissingChapterTestsIfAdmin(
+  client: SupabaseClient,
+  normalizedSubject: string,
+  existingTests: McqTest[]
+): Promise<boolean> {
+  const targets = CHAPTER_SYNC_TARGETS.filter(
+    (target) => !normalizedSubject || target.subjectKey === normalizedSubject
+  );
+  if (targets.length === 0) return false;
+  let insertedAny = false;
+  for (const target of targets) {
+    const synced = await ensureSubjectChapterMcqTestsSynced(
+      client,
+      existingTests,
+      target
+    );
+    if (synced) insertedAny = true;
+  }
+  return insertedAny;
 }
 
 export async function fetchMcqTests(
@@ -838,7 +1069,24 @@ export async function fetchMcqTests(
     });
     if (!adminRpc.error) {
       const rows = (Array.isArray(adminRpc.data) ? adminRpc.data : []) as Record<string, unknown>[];
-      return { ok: true, tests: groupMcqRows(rows, normalizedSubject) };
+      const grouped = groupMcqRows(rows, normalizedSubject);
+      const synced = await syncMissingChapterTestsIfAdmin(
+        client,
+        normalizedSubject,
+        grouped
+      );
+      if (synced) {
+        const refreshedRpc = await client.rpc('get_admin_mcq_tests', {
+          p_subject_id: normalizedSubject || null,
+        });
+        if (!refreshedRpc.error) {
+          const refreshedRows = (
+            Array.isArray(refreshedRpc.data) ? refreshedRpc.data : []
+          ) as Record<string, unknown>[];
+          return { ok: true, tests: groupMcqRows(refreshedRows, normalizedSubject) };
+        }
+      }
+      return { ok: true, tests: grouped };
     }
     if (!isMissingRpcOrTableError(adminRpc.error.message, (adminRpc.error as { code?: string }).code)) {
       if (import.meta.env.DEV) {
@@ -872,7 +1120,27 @@ export async function fetchMcqTests(
       const filteredActive = isAdmin
         ? directRows
         : directRows.filter((r) => r.is_active !== false);
-      return { ok: true, tests: groupMcqRows(filteredActive, normalizedSubject) };
+      const grouped = groupMcqRows(filteredActive, normalizedSubject);
+      if (isAdmin) {
+        const synced = await syncMissingChapterTestsIfAdmin(
+          client,
+          normalizedSubject,
+          grouped
+        );
+        if (synced) {
+          const refreshedDirect = await client
+            .from('mcq_tests')
+            .select(selectCols)
+            .order('created_at', { ascending: false });
+          if (!refreshedDirect.error) {
+            const refreshedRows = (
+              Array.isArray(refreshedDirect.data) ? refreshedDirect.data : []
+            ) as unknown as Record<string, unknown>[];
+            return { ok: true, tests: groupMcqRows(refreshedRows, normalizedSubject) };
+          }
+        }
+      }
+      return { ok: true, tests: grouped };
     }
     return {
       ok: false,

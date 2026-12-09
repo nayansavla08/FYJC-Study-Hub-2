@@ -135,6 +135,41 @@ const RESULT_NOTIFICATIONS_FILE = path.resolve(
   'result-notifications.json'
 );
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
+const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
+const REGISTRATION_GATE_FILE = path.resolve(DATA_DIR, 'registration-gate.json');
+
+const FREEZE_UNTIL_ISO = '2026-12-12T20:00:00+05:30';
+const FREEZE_STARTED_ISO = '2026-12-09T14:40:00+05:30';
+const MAX_STUDENT_REGISTRATIONS = 700;
+const DEFAULT_FREEZE_POPUP_ID = 'ad_freeze_registration_notice';
+const LEGACY_200_FREEZE_POPUP_TEXT = [
+  'Registration will start on 12 December 2026 at 9 PM',
+  'Strictly use your Gmail ID, NOT Somaiya Email ID.',
+  'Only 200 entries will be accepted. First 200 registrations will be accepted only.',
+].join('\n');
+const DEFAULT_FREEZE_POPUP_TEXT = [
+  'Registration will start on 12 December 2026 at 9 PM',
+  'Strictly use your Gmail ID, NOT Somaiya Email ID.',
+  'Only 700 entries will be accepted. First 700 registrations will be accepted only.',
+].join('\n');
+
+interface SiteAdvertisementRecord {
+  id: string;
+  text: string;
+  isPublished: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface AdvertisementStoreFile {
+  initializedDefault: boolean;
+  advertisements: SiteAdvertisementRecord[];
+}
+
+interface RegistrationGateLedgerFile {
+  trackedEmails: string[];
+}
 
 const EXAM_DATA_DIR = path.resolve(process.cwd(), 'data');
 const EXAM_DB_PATH = path.resolve(EXAM_DATA_DIR, 'portal-db.json');
@@ -265,6 +300,277 @@ function writeJsonFile(filePath: string, data: unknown): void {
   ensureDataDir();
   const safePath = assertInsideDataDir(filePath);
   fs.writeFileSync(safePath, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function readAdvertisementStore(): AdvertisementStoreFile {
+  const existing = readJsonFile<Partial<AdvertisementStoreFile> | null>(
+    ADVERTISEMENTS_FILE,
+    null
+  );
+  if (existing && existing.initializedDefault && Array.isArray(existing.advertisements)) {
+    let migratedLegacyDefault = false;
+    const cleaned = existing.advertisements
+      .filter(
+        (item): item is SiteAdvertisementRecord =>
+          Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')
+      )
+      .map((item) => {
+        if (
+          item.id === DEFAULT_FREEZE_POPUP_ID &&
+          item.text.trim() === LEGACY_200_FREEZE_POPUP_TEXT
+        ) {
+          migratedLegacyDefault = true;
+          return {
+            ...item,
+            text: DEFAULT_FREEZE_POPUP_TEXT,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return item;
+      });
+    const nextStore = {
+      initializedDefault: true,
+      advertisements: cleaned,
+    };
+    if (migratedLegacyDefault) {
+      writeJsonFile(ADVERTISEMENTS_FILE, nextStore);
+    }
+    return nextStore;
+  }
+
+  const nowIso = new Date().toISOString();
+  const seeded: AdvertisementStoreFile = {
+    initializedDefault: true,
+    advertisements: [
+      {
+        id: DEFAULT_FREEZE_POPUP_ID,
+        text: DEFAULT_FREEZE_POPUP_TEXT,
+        isPublished: true,
+        expiresAt: FREEZE_UNTIL_ISO,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+  };
+  writeJsonFile(ADVERTISEMENTS_FILE, seeded);
+  return seeded;
+}
+
+function writeAdvertisementStore(store: AdvertisementStoreFile): void {
+  writeJsonFile(ADVERTISEMENTS_FILE, {
+    initializedDefault: true,
+    advertisements: store.advertisements,
+  });
+}
+
+function getActiveAdvertisementFromStore(): SiteAdvertisementRecord | null {
+  const store = readAdvertisementStore();
+  const nowMs = Date.now();
+  const activeList = store.advertisements
+    .filter((ad) => {
+      if (!ad.isPublished || !ad.text.trim()) return false;
+      if (ad.expiresAt) {
+        const expMs = Date.parse(ad.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= nowMs) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const timeB = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+      const timeA = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+      return timeB - timeA;
+    });
+
+  return activeList[0] ?? null;
+}
+
+function readRegistrationGateLedger(): RegistrationGateLedgerFile {
+  const existing = readJsonFile<Partial<RegistrationGateLedgerFile> | null>(
+    REGISTRATION_GATE_FILE,
+    null
+  );
+  if (existing && Array.isArray(existing.trackedEmails)) {
+    return {
+      trackedEmails: Array.from(
+        new Set(
+          existing.trackedEmails
+            .map((e) => (typeof e === 'string' ? e.trim().toLowerCase() : ''))
+            .filter(Boolean)
+        )
+      ),
+    };
+  }
+  return { trackedEmails: [] };
+}
+
+function recordTrackedStudentRegistration(email: string): number {
+  const normalized = email.trim().toLowerCase();
+  const ledger = readRegistrationGateLedger();
+  if (normalized && !ledger.trackedEmails.includes(normalized)) {
+    ledger.trackedEmails.push(normalized);
+    writeJsonFile(REGISTRATION_GATE_FILE, ledger);
+  }
+  return ledger.trackedEmails.length;
+}
+
+async function fetchSupabaseRegistrationGate(): Promise<{
+  isFrozen?: boolean;
+  registeredCount?: number;
+  maxStudents?: number;
+  canRegister?: boolean;
+  message?: string;
+} | null> {
+  if (
+    !SUPABASE_URL ||
+    !SUPABASE_ANON_KEY ||
+    SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
+    SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
+  ) {
+    return null;
+  }
+
+  try {
+    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/rest/v1/rpc/get_registration_gate_status`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      is_frozen?: boolean;
+      registered_count?: number;
+      max_students?: number;
+      can_register?: boolean;
+      message?: string;
+    } | null;
+    if (!payload || typeof payload !== 'object') return null;
+    return {
+      isFrozen: typeof payload.is_frozen === 'boolean' ? payload.is_frozen : undefined,
+      registeredCount:
+        typeof payload.registered_count === 'number' ? payload.registered_count : undefined,
+      maxStudents:
+        typeof payload.max_students === 'number' ? payload.max_students : undefined,
+      canRegister:
+        typeof payload.can_register === 'boolean' ? payload.can_register : undefined,
+      message: typeof payload.message === 'string' ? payload.message : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function computeAuthoritativeAccessStatus(): Promise<{
+  serverNow: string;
+  freezeUntil: string;
+  freezeStartedCutoff: string;
+  isFrozen: boolean;
+  registeredCount: number;
+  maxStudents: number;
+  limitReached: boolean;
+  canRegister: boolean;
+  message: string;
+}> {
+  const nowMs = Date.now();
+  const freezeUntilMs = Date.parse(FREEZE_UNTIL_ISO);
+  const isFrozenByServerClock = nowMs < freezeUntilMs;
+  const localLedger = readRegistrationGateLedger();
+  const remoteGate = await fetchSupabaseRegistrationGate();
+
+  const registeredCount =
+    typeof remoteGate?.registeredCount === 'number'
+      ? remoteGate.registeredCount
+      : 1 + localLedger.trackedEmails.length;
+  const limitReached = registeredCount >= MAX_STUDENT_REGISTRATIONS;
+  const isFrozen = isFrozenByServerClock;
+  const canRegister = !isFrozen && !limitReached;
+
+  let message = 'Registration is open';
+  if (isFrozen) {
+    message = 'Registration is closed';
+  } else if (limitReached) {
+    message = 'Registration Closed. 700 Seats Full.';
+  }
+
+  return {
+    serverNow: new Date(nowMs).toISOString(),
+    freezeUntil: FREEZE_UNTIL_ISO,
+    freezeStartedCutoff: FREEZE_STARTED_ISO,
+    isFrozen,
+    registeredCount,
+    maxStudents: MAX_STUDENT_REGISTRATIONS,
+    limitReached,
+    canRegister,
+    message,
+  };
+}
+
+function getBearerTokenFromRequest(req: Request): string {
+  const header = req.headers.authorization || '';
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  return match ? match[1].trim() : '';
+}
+
+async function syncAdvertisementToSupabase(
+  bearerToken: string,
+  action: 'upsert' | 'delete',
+  ad?: SiteAdvertisementRecord,
+  deleteId?: string
+): Promise<void> {
+  if (
+    !bearerToken ||
+    verifyAdminToken(bearerToken) ||
+    !SUPABASE_URL ||
+    !SUPABASE_ANON_KEY ||
+    SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
+    SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
+  ) {
+    return;
+  }
+
+  const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+  try {
+    if (action === 'delete' && deleteId) {
+      await fetch(
+        `${baseUrl}/rest/v1/site_advertisements?id=eq.${encodeURIComponent(deleteId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${bearerToken}`,
+          },
+        }
+      );
+      return;
+    }
+
+    if (action === 'upsert' && ad) {
+      await fetch(`${baseUrl}/rest/v1/site_advertisements?on_conflict=id`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates',
+        },
+        body: JSON.stringify({
+          id: ad.id,
+          text: ad.text,
+          is_published: ad.isPublished,
+          expires_at: ad.expiresAt,
+          updated_at: ad.updatedAt,
+        }),
+      });
+    }
+  } catch {
+    // Non-fatal mirror failure; local server store stays authoritative
+  }
 }
 
 function createEmptyMarks(): TableMarksState {
@@ -4096,6 +4402,455 @@ async function startServer(): Promise<void> {
       res.status(500).json({ ok: false, error: msg });
     }
   });
+
+  // --------------------------------------------------------------------------
+  // ACCESS CONTROL, REGISTRATION FREEZE & 700-STUDENT CAP, AND ADVERTISEMENTS
+  // --------------------------------------------------------------------------
+  app.get('/api/access-control/status', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const status = await computeAuthoritativeAccessStatus();
+    res.json({
+      ok: true,
+      ...status,
+    });
+  });
+
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!checkAuthRateLimit(req, 'auth_register', 20)) {
+      res.status(429).json({
+        ok: false,
+        message: 'Too many registration attempts. Please try again later.',
+      });
+      return;
+    }
+
+    const status = await computeAuthoritativeAccessStatus();
+    if (status.isFrozen) {
+      res.status(403).json({
+        ok: false,
+        frozen: true,
+        message: 'Registration is closed',
+      });
+      return;
+    }
+
+    if (status.limitReached) {
+      res.status(403).json({
+        ok: false,
+        limitReached: true,
+        message: 'Registration Closed. 700 Seats Full.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      email?: unknown;
+      password?: unknown;
+      fullName?: unknown;
+      firstName?: unknown;
+      surname?: unknown;
+      emailRedirectTo?: unknown;
+    };
+
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
+    const firstName = typeof body.firstName === 'string' ? body.firstName.trim() : '';
+    const surname = typeof body.surname === 'string' ? body.surname.trim() : '';
+    const emailRedirectTo =
+      typeof body.emailRedirectTo === 'string' && body.emailRedirectTo.startsWith('http')
+        ? body.emailRedirectTo
+        : undefined;
+
+    if (!email || !email.includes('@') || email.length > 254) {
+      res.status(400).json({ ok: false, message: 'Please enter a valid email ID.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({
+        ok: false,
+        message: 'Password must be at least 6 characters long.',
+      });
+      return;
+    }
+
+    if (
+      !SUPABASE_URL ||
+      !SUPABASE_ANON_KEY ||
+      SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
+      SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
+    ) {
+      res.status(503).json({
+        ok: false,
+        message: 'Account registration service is not configured.',
+      });
+      return;
+    }
+
+    try {
+      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+      const signupUrl = new URL(`${baseUrl}/auth/v1/signup`);
+      if (emailRedirectTo) {
+        signupUrl.searchParams.set('redirect_to', emailRedirectTo);
+      }
+
+      const supabaseRes = await fetch(signupUrl.toString(), {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email,
+          password,
+          data: {
+            full_name: fullName,
+            first_name: firstName,
+            surname,
+          },
+        }),
+      });
+
+      const rawText = await supabaseRes.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        parsed = {};
+      }
+
+      if (!supabaseRes.ok) {
+        const rawMsg = String(
+          parsed.msg || parsed.error_description || parsed.message || ''
+        ).trim();
+        if (/registration is closed/i.test(rawMsg)) {
+          res.status(403).json({ ok: false, message: 'Registration is closed' });
+          return;
+        }
+        if (/700\s*seats\s*full|700\s*entries|200\s*entries/i.test(rawMsg)) {
+          res.status(403).json({
+            ok: false,
+            message: 'Registration Closed. 700 Seats Full.',
+          });
+          return;
+        }
+        res.status(supabaseRes.status >= 400 ? supabaseRes.status : 400).json({
+          ok: false,
+          message: rawMsg || 'Unable to register account right now.',
+        });
+        return;
+      }
+
+      recordTrackedStudentRegistration(email);
+      res.json({
+        ok: true,
+        user: parsed.user ?? null,
+        session: parsed.session ?? null,
+        message:
+          'Registration successful! Verification link sent to your Email ID. Please verify your email before logging in.',
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'Unable to reach account registration service.',
+      });
+    }
+  });
+
+  app.post('/api/auth/login-eligibility', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = getBearerTokenFromRequest(req);
+    if (!token) {
+      res.status(401).json({ ok: false, allowed: false, message: 'Unauthorized' });
+      return;
+    }
+
+    const status = await computeAuthoritativeAccessStatus();
+    if (!status.isFrozen) {
+      res.json({ ok: true, allowed: true, isFrozen: false });
+      return;
+    }
+
+    if (
+      !SUPABASE_URL ||
+      !SUPABASE_ANON_KEY ||
+      SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
+      SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
+    ) {
+      res.json({ ok: true, allowed: true, isFrozen: status.isFrozen });
+      return;
+    }
+
+    try {
+      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+      const authRes = await fetch(`${baseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!authRes.ok) {
+        res.status(401).json({
+          ok: false,
+          allowed: false,
+          message: 'Invalid Login Details',
+        });
+        return;
+      }
+
+      const authUser = (await authRes.json()) as {
+        id?: string;
+        email?: string;
+        created_at?: string;
+      };
+      const userId = authUser?.id || '';
+      const userEmail = (authUser?.email || '').trim().toLowerCase();
+      const effectiveAdminEmail = getEffectiveAdminEmail();
+
+      if (effectiveAdminEmail && userEmail === effectiveAdminEmail) {
+        res.json({ ok: true, allowed: true, role: 'super_admin' });
+        return;
+      }
+
+      let profileRole = 'student';
+      let profileCreatedAt = authUser.created_at || '';
+
+      if (userId) {
+        const profRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=role,created_at&limit=1`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+        if (profRes.ok) {
+          const rows = (await profRes.json()) as Array<{
+            role?: string;
+            created_at?: string;
+          }>;
+          if (rows[0]) {
+            profileRole = (rows[0].role || 'student').trim().toLowerCase();
+            if (rows[0].created_at) {
+              profileCreatedAt = rows[0].created_at;
+            }
+          }
+        }
+      }
+
+      if (profileRole === 'admin' || profileRole === 'super_admin') {
+        res.json({ ok: true, allowed: true, role: profileRole });
+        return;
+      }
+
+      const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
+      const accountCreatedMs = Date.parse(profileCreatedAt || '');
+      const authCreatedMs = Date.parse(authUser.created_at || '');
+      const effectiveCreatedMs =
+        Number.isFinite(authCreatedMs) && Number.isFinite(accountCreatedMs)
+          ? Math.min(authCreatedMs, accountCreatedMs)
+          : Number.isFinite(accountCreatedMs)
+          ? accountCreatedMs
+          : authCreatedMs;
+
+      if (!Number.isFinite(effectiveCreatedMs) || effectiveCreatedMs > freezeStartedMs) {
+        res.status(403).json({
+          ok: false,
+          allowed: false,
+          message:
+            'Login is temporarily restricted to the existing registered student and Admin.',
+        });
+        return;
+      }
+
+      res.json({ ok: true, allowed: true, role: 'student' });
+    } catch {
+      res.status(403).json({
+        ok: false,
+        allowed: false,
+        message: 'Unable to verify login access right now.',
+      });
+    }
+  });
+
+  app.get('/api/advertisement/active', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const active = getActiveAdvertisementFromStore();
+    res.json({
+      ok: true,
+      advertisement: active,
+      serverNow: new Date().toISOString(),
+    });
+  });
+
+  app.get(
+    '/api/admin/advertisements',
+    requireAdminOrDashboardAuth,
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const store = readAdvertisementStore();
+      res.json({
+        ok: true,
+        advertisements: store.advertisements,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/advertisements',
+    requireAdminOrDashboardAuth,
+    async (req: Request, res: Response) => {
+      const body = (req.body || {}) as {
+        text?: unknown;
+        isPublished?: unknown;
+        expiresAt?: unknown;
+      };
+      const rawText = typeof body.text === 'string' ? body.text.replace(/\r\n/g, '\n').trim() : '';
+      if (!rawText) {
+        res.status(400).json({ ok: false, error: 'Advertisement text is required.' });
+        return;
+      }
+      if (rawText.length > 2000) {
+        res.status(400).json({
+          ok: false,
+          error: 'Advertisement text must be 2000 characters or fewer.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const expiresAt =
+        typeof body.expiresAt === 'string' && body.expiresAt.trim()
+          ? body.expiresAt.trim()
+          : null;
+
+      const newAd: SiteAdvertisementRecord = {
+        id: `ad_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        text: rawText,
+        isPublished: Boolean(body.isPublished),
+        expiresAt,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const store = readAdvertisementStore();
+      store.advertisements = [newAd, ...store.advertisements];
+      writeAdvertisementStore(store);
+
+      void syncAdvertisementToSupabase(getBearerTokenFromRequest(req), 'upsert', newAd);
+      res.status(201).json({
+        ok: true,
+        advertisement: newAd,
+        advertisements: store.advertisements,
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/advertisements/:id',
+    requireAdminOrDashboardAuth,
+    async (req: Request, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      if (!targetId) {
+        res.status(400).json({ ok: false, error: 'Invalid advertisement ID.' });
+        return;
+      }
+
+      const store = readAdvertisementStore();
+      const idx = store.advertisements.findIndex((item) => item.id === targetId);
+      if (idx < 0) {
+        res.status(404).json({ ok: false, error: 'Advertisement not found.' });
+        return;
+      }
+
+      const existing = store.advertisements[idx];
+      const body = (req.body || {}) as {
+        text?: unknown;
+        isPublished?: unknown;
+        expiresAt?: unknown;
+      };
+
+      let nextText = existing.text;
+      if (typeof body.text === 'string') {
+        const cleaned = body.text.replace(/\r\n/g, '\n').trim();
+        if (!cleaned) {
+          res.status(400).json({ ok: false, error: 'Advertisement text cannot be empty.' });
+          return;
+        }
+        if (cleaned.length > 2000) {
+          res.status(400).json({
+            ok: false,
+            error: 'Advertisement text must be 2000 characters or fewer.',
+          });
+          return;
+        }
+        nextText = cleaned;
+      }
+
+      const nextPublished =
+        typeof body.isPublished === 'boolean' ? body.isPublished : existing.isPublished;
+      const nextExpiresAt =
+        body.expiresAt === null
+          ? null
+          : typeof body.expiresAt === 'string' && body.expiresAt.trim()
+          ? body.expiresAt.trim()
+          : existing.expiresAt;
+
+      const updated: SiteAdvertisementRecord = {
+        ...existing,
+        text: nextText,
+        isPublished: nextPublished,
+        expiresAt: nextExpiresAt,
+        updatedAt: new Date().toISOString(),
+      };
+
+      store.advertisements[idx] = updated;
+      writeAdvertisementStore(store);
+
+      void syncAdvertisementToSupabase(getBearerTokenFromRequest(req), 'upsert', updated);
+      res.json({
+        ok: true,
+        advertisement: updated,
+        advertisements: store.advertisements,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/advertisements/:id',
+    requireAdminOrDashboardAuth,
+    async (req: Request, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      if (!targetId) {
+        res.status(400).json({ ok: false, error: 'Invalid advertisement ID.' });
+        return;
+      }
+
+      const store = readAdvertisementStore();
+      const filtered = store.advertisements.filter((item) => item.id !== targetId);
+      if (filtered.length === store.advertisements.length) {
+        res.status(404).json({ ok: false, error: 'Advertisement not found.' });
+        return;
+      }
+
+      store.advertisements = filtered;
+      writeAdvertisementStore(store);
+
+      void syncAdvertisementToSupabase(
+        getBearerTokenFromRequest(req),
+        'delete',
+        undefined,
+        targetId
+      );
+      res.json({
+        ok: true,
+        advertisements: store.advertisements,
+      });
+    }
+  );
 
   // Mount Vite middleware in dev or serve production build from dist/
   if (process.env.NODE_ENV !== 'production') {
