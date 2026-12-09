@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { SiteAdvertisement } from '../lib/advertisements';
 
@@ -24,21 +25,21 @@ export default function AdvertisementPopupModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen || !advertisement || !advertisement.text.trim()) {
+  if (!isOpen || !advertisement || !advertisement.text.trim() || typeof document === 'undefined') {
     return null;
   }
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      className="fixed top-0 left-0 w-full h-full z-[9999] flex items-center justify-center bg-[rgba(0,0,0,0.4)] p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Important Notice"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[400px] rounded-[12px] bg-white border border-slate-200 shadow-2xl p-6 text-slate-900"
+        className="relative w-[90%] max-w-[420px] rounded-[12px] bg-white p-5 shadow-2xl border border-slate-200 text-slate-900"
       >
         <button
           type="button"
@@ -49,12 +50,13 @@ export default function AdvertisementPopupModal({
           <X className="w-4 h-4" />
         </button>
 
-        <div className="pt-2 pb-1 px-1">
+        <div className="pt-3 pb-1 px-1">
           <p className="text-center text-sm sm:text-[15px] font-semibold leading-relaxed text-slate-800 whitespace-pre-line">
             {advertisement.text}
           </p>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

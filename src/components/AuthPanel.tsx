@@ -112,7 +112,7 @@ export default function AuthPanel({
     getFallbackRegistrationBanner()
   );
   const [popupDismissed, setPopupDismissed] = useState(false);
-  const [popupDelayElapsed, setPopupDelayElapsed] = useState(false);
+  const [showPopup, setShowPopup] = useState(false);
   const registerFormRef = useRef<HTMLFormElement | null>(null);
 
   const isRegistrationLocked =
@@ -124,9 +124,9 @@ export default function AuthPanel({
     let adExpireTimerId: number | null = null;
     const popupDelayTimerId = window.setTimeout(() => {
       if (active) {
-        setPopupDelayElapsed(true);
+        setShowPopup(true);
       }
-    }, 1000);
+    }, 8000);
 
     const loadGateAndAd = async () => {
       const [status, adRes, banner] = await Promise.all([
@@ -1230,10 +1230,10 @@ export default function AuthPanel({
           </div>
         </div>
       )}
-      {/* LANDING POPUP ADVERTISEMENT (Delayed 1s over visible Blue page, dimmed overlay + centered white box) */}
+      {/* LANDING POPUP ADVERTISEMENT (Delayed 8s over visible Blue page, dimmed overlay + centered white box) */}
       <AdvertisementPopupModal
         advertisement={activeAd}
-        isOpen={popupDelayElapsed && !popupDismissed && Boolean(activeAd && activeAd.text.trim())}
+        isOpen={showPopup && !popupDismissed && Boolean(activeAd && activeAd.text.trim())}
         onClose={() => setPopupDismissed(true)}
       />
     </div>
