@@ -31,6 +31,13 @@ import {
   subscribeAdvertisementUpdates,
   type SiteAdvertisement,
 } from '../lib/advertisements';
+import {
+  DEFAULT_REGISTRATION_BANNER_ID,
+  fetchActiveRegistrationBanner,
+  getFallbackRegistrationBanner,
+  subscribeRegistrationBannerUpdates,
+  type RegistrationClosedBanner,
+} from '../lib/registrationBanners';
 import AdvertisementPopupModal from './AdvertisementPopupModal';
 
 export type AuthMode = 'register' | 'login';
@@ -101,7 +108,11 @@ export default function AuthPanel({
   const [activeAd, setActiveAd] = useState<SiteAdvertisement | null>(() =>
     getFallbackFreezeAdvertisement()
   );
+  const [activeBanner, setActiveBanner] = useState<RegistrationClosedBanner | null>(() =>
+    getFallbackRegistrationBanner()
+  );
   const [popupDismissed, setPopupDismissed] = useState(false);
+  const [popupDelayElapsed, setPopupDelayElapsed] = useState(false);
   const registerFormRef = useRef<HTMLFormElement | null>(null);
 
   const isRegistrationLocked =
@@ -111,16 +122,23 @@ export default function AuthPanel({
     let active = true;
     let unfreezeTimerId: number | null = null;
     let adExpireTimerId: number | null = null;
+    const popupDelayTimerId = window.setTimeout(() => {
+      if (active) {
+        setPopupDelayElapsed(true);
+      }
+    }, 1000);
 
     const loadGateAndAd = async () => {
-      const [status, adRes] = await Promise.all([
+      const [status, adRes, banner] = await Promise.all([
         fetchAccessControlStatus(),
         fetchActiveAdvertisement(),
+        fetchActiveRegistrationBanner(),
       ]);
       if (!active) return;
 
       setAccessStatus(status);
       setActiveAd(adRes.advertisement);
+      setActiveBanner(banner);
 
       const remainingMs = getMillisecondsUntilAutoUnfreeze(status.clockOffsetMs);
       if (remainingMs !== null && remainingMs > 0) {
@@ -156,11 +174,34 @@ export default function AuthPanel({
       });
     });
 
+    const refreshLiveBanner = () => {
+      void fetchActiveRegistrationBanner().then((freshBanner) => {
+        if (active) {
+          setActiveBanner(freshBanner);
+        }
+      });
+    };
+
+    const unsubBanner = subscribeRegistrationBannerUpdates(refreshLiveBanner);
+    const pollBannerId = window.setInterval(refreshLiveBanner, 8000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshLiveBanner();
+      }
+    };
+    window.addEventListener('focus', refreshLiveBanner);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
     return () => {
       active = false;
+      window.clearTimeout(popupDelayTimerId);
+      window.clearInterval(pollBannerId);
+      window.removeEventListener('focus', refreshLiveBanner);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       if (unfreezeTimerId !== null) window.clearTimeout(unfreezeTimerId);
       if (adExpireTimerId !== null) window.clearTimeout(adExpireTimerId);
       unsubAd();
+      unsubBanner();
     };
   }, []);
 
@@ -440,7 +481,7 @@ export default function AuthPanel({
       : 'w-full';
 
   return (
-    <div className="relative min-h-dvh md:h-dvh w-full overflow-x-hidden md:overflow-hidden bg-[#070922] text-white flex flex-col items-center justify-center gap-2 md:gap-2.5 lg:gap-4 px-3 py-2.5 sm:px-5 sm:py-2.5 lg:px-6 lg:py-4 selection:bg-cyan-400/30">
+    <div className="relative min-h-dvh md:h-dvh w-full overflow-x-hidden md:overflow-y-auto bg-[#070922] text-white flex flex-col items-center justify-center gap-2 md:gap-2.5 lg:gap-4 px-3 py-2.5 sm:px-5 sm:py-2.5 lg:px-6 lg:py-4 selection:bg-cyan-400/30">
       {/* Deep royal ambient backdrop gradients (static, clean) */}
       <div
         aria-hidden="true"
@@ -597,18 +638,27 @@ export default function AuthPanel({
                     noValidate
                     className="space-y-2 lg:space-y-2.5"
                   >
-                    {isRegistrationLocked && (
+                    {accessStatus.limitReached ? (
                       <div
                         role="status"
                         className="flex items-center gap-2 text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-lg px-3 py-1.5"
                       >
                         <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                        <span>
-                          {accessStatus.isFrozen
-                            ? 'Registration is closed until 12 December 2026, 8:00 PM.'
-                            : 'Registration Closed. 700 Seats Full.'}
-                        </span>
+                        <span>Registration Closed. 700 Seats Full.</span>
                       </div>
+                    ) : (
+                      activeBanner &&
+                      activeBanner.text.trim() &&
+                      (accessStatus.isFrozen ||
+                        activeBanner.id !== DEFAULT_REGISTRATION_BANNER_ID) && (
+                        <div
+                          role="status"
+                          className="flex items-center gap-2 text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-lg px-3 py-1.5"
+                        >
+                          <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <span>{activeBanner.text}</span>
+                        </div>
+                      )
                     )}
 
                     {regError && (
@@ -1168,7 +1218,9 @@ export default function AuthPanel({
             <button
               type="button"
               onClick={() => {
-                setAgreedTerms(true);
+                if (!isRegistrationLocked) {
+                  setAgreedTerms(true);
+                }
                 setShowTermsModal(false);
               }}
               className="mt-6 w-full rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-sm font-semibold text-white btn-3d-glow cursor-pointer whitespace-nowrap"
@@ -1178,10 +1230,10 @@ export default function AuthPanel({
           </div>
         </div>
       )}
-      {/* LANDING POPUP ADVERTISEMENT (White overlay + Small White Box + Cross X) */}
+      {/* LANDING POPUP ADVERTISEMENT (Delayed 1s over visible Blue page, dimmed overlay + centered white box) */}
       <AdvertisementPopupModal
         advertisement={activeAd}
-        isOpen={!popupDismissed && Boolean(activeAd && activeAd.text.trim())}
+        isOpen={popupDelayElapsed && !popupDismissed && Boolean(activeAd && activeAd.text.trim())}
         onClose={() => setPopupDismissed(true)}
       />
     </div>

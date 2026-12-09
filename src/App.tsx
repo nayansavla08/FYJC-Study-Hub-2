@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from 'react';
-import type { AuthMode } from './components/AuthPanel';
+import AuthPanel, { type AuthMode } from './components/AuthPanel';
 import BrowserProtection from './components/BrowserProtection';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
@@ -21,7 +21,6 @@ import {
   isStudentBlockedInStore,
 } from './lib/blockedStudents';
 
-const AuthPanel = lazyWithRetry(() => import('./components/AuthPanel'));
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
 const AdminAuthGate = lazyWithRetry(() =>
   import('./components/admin/AdminAuthGate').then((m) => ({ default: m.AdminAuthGate }))
@@ -278,13 +277,30 @@ export default function App() {
   return <MainPortalApp />;
 }
 
+function hasLocalAuthCandidate(): boolean {
+  if (!supabase || typeof window === 'undefined') return false;
+  if (getSavedSession()) return true;
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+        const val = window.localStorage.getItem(k);
+        if (val && val.includes('access_token')) return true;
+      }
+    }
+  } catch {
+    return Boolean(getSavedSession());
+  }
+  return false;
+}
+
 function MainPortalApp() {
   const [mode, setMode] = useState<AuthMode>('register');
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
   const [authErrorNotice, setAuthErrorNotice] = useState<string | null>(null);
-  const [checkingSession, setCheckingSession] = useState<boolean>(
-    Boolean(supabase)
+  const [checkingSession, setCheckingSession] = useState<boolean>(() =>
+    hasLocalAuthCandidate()
   );
 
   async function isStudentLicenseDeactivated(
@@ -590,8 +606,8 @@ function MainPortalApp() {
     return (
       <>
         <BrowserProtection enabled={protectPortal} />
-        <div className="min-h-screen w-full flex items-center justify-center bg-[#F5F7FA]">
-          <div className="w-8 h-8 rounded-full border-3 border-[#7C3AED] border-t-transparent animate-spin" />
+        <div className="min-h-screen w-full flex items-center justify-center bg-[#070922]">
+          <div className="w-8 h-8 rounded-full border-3 border-cyan-400 border-t-transparent animate-spin" />
         </div>
       </>
     );
@@ -633,18 +649,16 @@ function MainPortalApp() {
   return (
     <>
       <BrowserProtection enabled={protectPortal} />
-      <Suspense fallback={<PortalFallbackSpinner />}>
-        <AuthPanel
-          mode={mode}
-          onToggleMode={setMode}
-          onLoginSuccess={(result) => {
-            setAuthErrorNotice(null);
-            handleLoginSuccess(result);
-          }}
-          externalError={authErrorNotice}
-          onClearExternalError={() => setAuthErrorNotice(null)}
-        />
-      </Suspense>
+      <AuthPanel
+        mode={mode}
+        onToggleMode={setMode}
+        onLoginSuccess={(result) => {
+          setAuthErrorNotice(null);
+          handleLoginSuccess(result);
+        }}
+        externalError={authErrorNotice}
+        onClearExternalError={() => setAuthErrorNotice(null)}
+      />
     </>
   );
 }

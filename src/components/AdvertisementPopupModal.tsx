@@ -30,17 +30,21 @@ export default function AdvertisementPopupModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-white/95 backdrop-blur-sm p-4"
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Important Notice"
     >
-      <div className="relative w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-[0_24px_70px_-15px_rgba(15,23,42,0.22)] p-6 sm:p-7 text-slate-900">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-[400px] rounded-[12px] bg-white border border-slate-200 shadow-2xl p-6 text-slate-900"
+      >
         <button
           type="button"
           onClick={onClose}
           aria-label="Close popup"
-          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-950 flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-950 flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>

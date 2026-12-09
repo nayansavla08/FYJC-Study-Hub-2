@@ -116,6 +116,16 @@ function checkAuthRateLimit(
 ): boolean {
   const key = `${scope}:${getClientIp(req)}`;
   const now = Date.now();
+  if (authAttemptTracker.size > 5000) {
+    for (const [k, v] of authAttemptTracker.entries()) {
+      if (v.resetAt <= now) {
+        authAttemptTracker.delete(k);
+      }
+    }
+    if (authAttemptTracker.size > 5000) {
+      authAttemptTracker.clear();
+    }
+  }
   const existing = authAttemptTracker.get(key);
   if (!existing || existing.resetAt <= now) {
     authAttemptTracker.set(key, { count: 1, resetAt: now + AUTH_ATTEMPT_WINDOW_MS });
@@ -136,6 +146,7 @@ const RESULT_NOTIFICATIONS_FILE = path.resolve(
 );
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
+const REGISTRATION_BANNERS_FILE = path.resolve(DATA_DIR, 'registration-banners.json');
 const REGISTRATION_GATE_FILE = path.resolve(DATA_DIR, 'registration-gate.json');
 
 const FREEZE_UNTIL_ISO = '2026-12-12T20:00:00+05:30';
@@ -165,6 +176,21 @@ interface SiteAdvertisementRecord {
 interface AdvertisementStoreFile {
   initializedDefault: boolean;
   advertisements: SiteAdvertisementRecord[];
+}
+
+interface RegistrationClosedBannerRecord {
+  id: string;
+  text: string;
+  bannerDate: string;
+  bannerTime: string;
+  isPublished: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface RegistrationBannerStoreFile {
+  initializedDefault: boolean;
+  banners: RegistrationClosedBannerRecord[];
 }
 
 interface RegistrationGateLedgerFile {
@@ -356,16 +382,38 @@ function readAdvertisementStore(): AdvertisementStoreFile {
   return seeded;
 }
 
+let cachedAdStore: { expiresAtMs: number; value: AdvertisementStoreFile } | null = null;
+let cachedBannerStore: { expiresAtMs: number; value: RegistrationBannerStoreFile } | null = null;
+let cachedRemoteGate: {
+  expiresAtMs: number;
+  value: {
+    isFrozen?: boolean;
+    registeredCount?: number;
+    maxStudents?: number;
+    canRegister?: boolean;
+    message?: string;
+  } | null;
+} | null = null;
+
 function writeAdvertisementStore(store: AdvertisementStoreFile): void {
-  writeJsonFile(ADVERTISEMENTS_FILE, {
+  const normalized = {
     initializedDefault: true,
     advertisements: store.advertisements,
-  });
+  };
+  writeJsonFile(ADVERTISEMENTS_FILE, normalized);
+  cachedAdStore = { expiresAtMs: Date.now() + 3000, value: normalized };
 }
 
 function getActiveAdvertisementFromStore(): SiteAdvertisementRecord | null {
-  const store = readAdvertisementStore();
   const nowMs = Date.now();
+  const store =
+    cachedAdStore && cachedAdStore.expiresAtMs > nowMs
+      ? cachedAdStore.value
+      : (() => {
+          const fresh = readAdvertisementStore();
+          cachedAdStore = { expiresAtMs: nowMs + 3000, value: fresh };
+          return fresh;
+        })();
   const activeList = store.advertisements
     .filter((ad) => {
       if (!ad.isPublished || !ad.text.trim()) return false;
@@ -384,6 +432,73 @@ function getActiveAdvertisementFromStore(): SiteAdvertisementRecord | null {
     });
 
   return activeList[0] ?? null;
+}
+
+const DEFAULT_REG_BANNER_ID = 'banner_registration_closed_default';
+const DEFAULT_REG_BANNER_TEXT =
+  'Registration is closed until 12 December 2026, 8:00 PM';
+
+function readRegistrationBannerStore(): RegistrationBannerStoreFile {
+  const existing = readJsonFile<Partial<RegistrationBannerStoreFile> | null>(
+    REGISTRATION_BANNERS_FILE,
+    null
+  );
+  if (existing && existing.initializedDefault && Array.isArray(existing.banners)) {
+    return {
+      initializedDefault: true,
+      banners: existing.banners.filter(
+        (item): item is RegistrationClosedBannerRecord =>
+          Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')
+      ),
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const seeded: RegistrationBannerStoreFile = {
+    initializedDefault: true,
+    banners: [
+      {
+        id: DEFAULT_REG_BANNER_ID,
+        text: DEFAULT_REG_BANNER_TEXT,
+        bannerDate: '2026-12-12',
+        bannerTime: '20:00',
+        isPublished: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+  };
+  writeJsonFile(REGISTRATION_BANNERS_FILE, seeded);
+  return seeded;
+}
+
+function writeRegistrationBannerStore(store: RegistrationBannerStoreFile): void {
+  const normalized = {
+    initializedDefault: true,
+    banners: store.banners,
+  };
+  writeJsonFile(REGISTRATION_BANNERS_FILE, normalized);
+  cachedBannerStore = { expiresAtMs: Date.now() + 3000, value: normalized };
+}
+
+function getActiveRegistrationBannerFromStore(): RegistrationClosedBannerRecord | null {
+  const nowMs = Date.now();
+  const store =
+    cachedBannerStore && cachedBannerStore.expiresAtMs > nowMs
+      ? cachedBannerStore.value
+      : (() => {
+          const fresh = readRegistrationBannerStore();
+          cachedBannerStore = { expiresAtMs: nowMs + 3000, value: fresh };
+          return fresh;
+        })();
+  const published = store.banners
+    .filter((b) => b.isPublished && b.text.trim().length > 0)
+    .sort((a, b) => {
+      const timeB = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+      const timeA = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+      return timeB - timeA;
+    });
+  return published[0] ?? null;
 }
 
 function readRegistrationGateLedger(): RegistrationGateLedgerFile {
@@ -415,7 +530,7 @@ function recordTrackedStudentRegistration(email: string): number {
   return ledger.trackedEmails.length;
 }
 
-async function fetchSupabaseRegistrationGate(): Promise<{
+async function fetchSupabaseRegistrationGate(bypassCache = false): Promise<{
   isFrozen?: boolean;
   registeredCount?: number;
   maxStudents?: number;
@@ -431,10 +546,16 @@ async function fetchSupabaseRegistrationGate(): Promise<{
     return null;
   }
 
+  const nowMs = Date.now();
+  if (!bypassCache && cachedRemoteGate && cachedRemoteGate.expiresAtMs > nowMs) {
+    return cachedRemoteGate.value;
+  }
+
   try {
     const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
     const res = await fetch(`${baseUrl}/rest/v1/rpc/get_registration_gate_status`, {
       method: 'POST',
+      signal: AbortSignal.timeout(2500),
       headers: {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
@@ -451,7 +572,7 @@ async function fetchSupabaseRegistrationGate(): Promise<{
       message?: string;
     } | null;
     if (!payload || typeof payload !== 'object') return null;
-    return {
+    const parsedGate = {
       isFrozen: typeof payload.is_frozen === 'boolean' ? payload.is_frozen : undefined,
       registeredCount:
         typeof payload.registered_count === 'number' ? payload.registered_count : undefined,
@@ -461,12 +582,14 @@ async function fetchSupabaseRegistrationGate(): Promise<{
         typeof payload.can_register === 'boolean' ? payload.can_register : undefined,
       message: typeof payload.message === 'string' ? payload.message : undefined,
     };
+    cachedRemoteGate = { expiresAtMs: Date.now() + 3000, value: parsedGate };
+    return parsedGate;
   } catch {
     return null;
   }
 }
 
-async function computeAuthoritativeAccessStatus(): Promise<{
+async function computeAuthoritativeAccessStatus(bypassCache = false): Promise<{
   serverNow: string;
   freezeUntil: string;
   freezeStartedCutoff: string;
@@ -481,7 +604,7 @@ async function computeAuthoritativeAccessStatus(): Promise<{
   const freezeUntilMs = Date.parse(FREEZE_UNTIL_ISO);
   const isFrozenByServerClock = nowMs < freezeUntilMs;
   const localLedger = readRegistrationGateLedger();
-  const remoteGate = await fetchSupabaseRegistrationGate();
+  const remoteGate = await fetchSupabaseRegistrationGate(bypassCache);
 
   const registeredCount =
     typeof remoteGate?.registeredCount === 'number'
@@ -4425,7 +4548,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const status = await computeAuthoritativeAccessStatus();
+    const status = await computeAuthoritativeAccessStatus(true);
     if (status.isFrozen) {
       res.status(403).json({
         ok: false,
@@ -4544,6 +4667,7 @@ async function startServer(): Promise<void> {
       }
 
       recordTrackedStudentRegistration(email);
+      cachedRemoteGate = null;
       res.json({
         ok: true,
         user: parsed.user ?? null,
@@ -4579,7 +4703,12 @@ async function startServer(): Promise<void> {
       SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
       SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
     ) {
-      res.json({ ok: true, allowed: true, isFrozen: status.isFrozen });
+      res.status(403).json({
+        ok: false,
+        allowed: false,
+        isFrozen: status.isFrozen,
+        message: 'Login verification service unavailable during freeze.',
+      });
       return;
     }
 
@@ -4848,6 +4977,198 @@ async function startServer(): Promise<void> {
       res.json({
         ok: true,
         advertisements: store.advertisements,
+      });
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // REGISTRATION CLOSED YELLOW BANNER (PUBLIC READ + ADMIN-ONLY CRUD)
+  // --------------------------------------------------------------------------
+  app.get('/api/registration-banner/active', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const active = getActiveRegistrationBannerFromStore();
+    res.json({
+      ok: true,
+      banner: active,
+      serverNow: new Date().toISOString(),
+    });
+  });
+
+  app.get(
+    '/api/admin/registration-banners',
+    requireAdminOrDashboardAuth,
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const store = readRegistrationBannerStore();
+      res.json({
+        ok: true,
+        banners: store.banners,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/registration-banners',
+    requireAdminOrDashboardAuth,
+    (req: Request, res: Response) => {
+      const body = (req.body || {}) as {
+        text?: unknown;
+        bannerDate?: unknown;
+        bannerTime?: unknown;
+        isPublished?: unknown;
+      };
+      const rawText = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+      if (!rawText) {
+        res.status(400).json({ ok: false, error: 'Banner text is required.' });
+        return;
+      }
+      if (rawText.length > 500) {
+        res.status(400).json({
+          ok: false,
+          error: 'Banner text must be 500 characters or fewer.',
+        });
+        return;
+      }
+
+      const bannerDate =
+        typeof body.bannerDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.bannerDate.trim())
+          ? body.bannerDate.trim()
+          : '';
+      const bannerTime =
+        typeof body.bannerTime === 'string' && /^\d{2}:\d{2}$/.test(body.bannerTime.trim())
+          ? body.bannerTime.trim()
+          : '';
+      const isPublished = Boolean(body.isPublished);
+      const nowIso = new Date().toISOString();
+
+      const newBanner: RegistrationClosedBannerRecord = {
+        id: `banner_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        text: rawText,
+        bannerDate,
+        bannerTime,
+        isPublished,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const store = readRegistrationBannerStore();
+      const existingAdjusted = isPublished
+        ? store.banners.map((b) => ({ ...b, isPublished: false }))
+        : store.banners;
+      store.banners = [newBanner, ...existingAdjusted];
+      writeRegistrationBannerStore(store);
+
+      res.status(201).json({
+        ok: true,
+        banner: newBanner,
+        banners: store.banners,
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/registration-banners/:id',
+    requireAdminOrDashboardAuth,
+    (req: Request, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      if (!targetId) {
+        res.status(400).json({ ok: false, error: 'Invalid banner ID.' });
+        return;
+      }
+
+      const store = readRegistrationBannerStore();
+      const idx = store.banners.findIndex((item) => item.id === targetId);
+      if (idx < 0) {
+        res.status(404).json({ ok: false, error: 'Banner not found.' });
+        return;
+      }
+
+      const existing = store.banners[idx];
+      const body = (req.body || {}) as {
+        text?: unknown;
+        bannerDate?: unknown;
+        bannerTime?: unknown;
+        isPublished?: unknown;
+      };
+
+      let nextText = existing.text;
+      if (typeof body.text === 'string') {
+        const cleaned = body.text.replace(/\s+/g, ' ').trim();
+        if (!cleaned) {
+          res.status(400).json({ ok: false, error: 'Banner text cannot be empty.' });
+          return;
+        }
+        if (cleaned.length > 500) {
+          res.status(400).json({
+            ok: false,
+            error: 'Banner text must be 500 characters or fewer.',
+          });
+          return;
+        }
+        nextText = cleaned;
+      }
+
+      const nextDate =
+        typeof body.bannerDate === 'string'
+          ? /^\d{4}-\d{2}-\d{2}$/.test(body.bannerDate.trim())
+            ? body.bannerDate.trim()
+            : ''
+          : existing.bannerDate;
+      const nextTime =
+        typeof body.bannerTime === 'string'
+          ? /^\d{2}:\d{2}$/.test(body.bannerTime.trim())
+            ? body.bannerTime.trim()
+            : ''
+          : existing.bannerTime;
+      const nextPublished =
+        typeof body.isPublished === 'boolean' ? body.isPublished : existing.isPublished;
+
+      const updated: RegistrationClosedBannerRecord = {
+        ...existing,
+        text: nextText,
+        bannerDate: nextDate,
+        bannerTime: nextTime,
+        isPublished: nextPublished,
+        updatedAt: new Date().toISOString(),
+      };
+
+      store.banners = store.banners.map((item, i) => {
+        if (i === idx) return updated;
+        return nextPublished ? { ...item, isPublished: false } : item;
+      });
+      writeRegistrationBannerStore(store);
+
+      res.json({
+        ok: true,
+        banner: updated,
+        banners: store.banners,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/registration-banners/:id',
+    requireAdminOrDashboardAuth,
+    (req: Request, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      if (!targetId) {
+        res.status(400).json({ ok: false, error: 'Invalid banner ID.' });
+        return;
+      }
+
+      const store = readRegistrationBannerStore();
+      const filtered = store.banners.filter((item) => item.id !== targetId);
+      if (filtered.length === store.banners.length) {
+        res.status(404).json({ ok: false, error: 'Banner not found.' });
+        return;
+      }
+
+      store.banners = filtered;
+      writeRegistrationBannerStore(store);
+
+      res.json({
+        ok: true,
+        banners: store.banners,
       });
     }
   );
