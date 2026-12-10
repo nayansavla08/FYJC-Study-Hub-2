@@ -1,0 +1,327 @@
+FYJC STUDY HUB — THE FOUNDER SIGNATURE (COMPLETE SPECIFICATION & DATA)
+
+========================================================================
+1. WEBSITE & FEATURE OVERVIEW
+========================================================================
+Website Name: FYJC Study Hub
+Feature Name: The Founder Signature
+Location: Student Dashboard (Left Sidebar empty space below My Profile + Mobile below Hello Box)
+Published Status: Published (Visible to Student & Admin)
+Last Updated: 2026-12-09T18:43:46.848Z
+
+========================================================================
+2. BUTTON DESIGN (STUDENT & ADMIN DASHBOARD)
+========================================================================
+Button Text: The Founder Signature
+Button Style: Premium 3D Rounded Rectangle Button (rounded-xl)
+Button Colour: Website Blue Gradient (#2A5CFF -> #1E4FFF -> #173FD6) with soft 3D bottom shadow (#0f257a)
+Icon: Simple White Fingerprint Icon on Left Side of Text
+Alignment: Center Aligned
+Visible To: BOTH Student and Admin (ONLY when Published; Hidden from Student Dashboard when Unpublished)
+
+========================================================================
+3. POPUP DESIGN (ON BUTTON CLICK)
+========================================================================
+Popup Type: Center Modal Popup with Dark Blurred Background (bg-[#040614]/80 backdrop-blur-md)
+Modal Container Colour: Dark Website Blue (#0d1130) with border (#283170)
+Inner Message Box Colour: Dark Blue (#0a0d26) with border (#252d68)
+Close Button: Top Right Corner (Close X)
+Text Rendering: 100% Real Typed Selectable Text directly on Dark Blue Background (NO images, NO white strips)
+Responsive Fit: Centered and clean on both Mobile and Desktop without cutting or overlapping
+
+========================================================================
+4. POPUP CONTENT & STYLING (IN EXACT ORDER)
+========================================================================
+--- TOP HEADING ---
+Text: A MESSAGE TO EVERY DREAMER
+Colour: #FFC107
+Font Style: display (Bold)
+Font Size: md
+Alignment: Center
+
+--- MIDDLE PARAGRAPH ---
+Text: This journey started with one simple idea - to make learning easier for every student. No matter where you come from, what your background is, or how difficult things feel right now... Your dreams are valid. Your efforts matter. Your future is waiting for you.
+Colour: #ffffff
+Font Style: sans (Normal, Readable)
+Font Size: md
+Alignment: Center
+
+--- BOTTOM GOLDEN LINE ---
+Text:
+YOU WERE BORN TO BECOME MORE
+THAN WHAT THE WORLD EXPECTS OF YOU
+Colour: #FFC107
+Font Style: display (Bold)
+Font Size: md
+Alignment: Center (2 Lines on Mobile & Desktop)
+
+--- SIGNATURE PART (BELOW BLUE BOX) ---
+Subtitle Text: A Message from the Founder of FYJC Study Hub
+Subtitle Colour: #ffffff (White)
+Signature Name: Nayan Savla
+Icon: Small White Fingerprint Icon below Signature Name
+Alignment: Center
+
+========================================================================
+5. PERMISSIONS & ADMIN PANEL RULES
+========================================================================
+STUDENT:
+- Can ONLY VIEW "The Founder Signature" button and popup.
+- CANNOT Add, Edit, Delete, Change, or Hide anything.
+- CANNOT see the "Founder Signature" Admin tab.
+
+ADMIN (Admin Panel > "Founder Signature" Tab ONLY):
+1. ADD: Add new text or restore default lines.
+2. EDIT: Edit any text, heading, paragraph, closing line, subtitle, or signature name.
+3. DELETE: Delete any individual line or reset all.
+4. SAVE: Save changes.
+5. PUBLISH / UNPUBLISH: Button and updates appear on Student Dashboard ONLY when Published; Hidden immediately on Unpublish.
+6. CHANGE COLOUR: Change colour of any line (Golden #FFC107 / #FFD700, White #ffffff, Sky Blue #93c5fd, Mint #6ee7b7, or Any custom hex colour).
+7. CHANGE FONT: Switch font style per line (Plus Jakarta Display, DM Sans, Classic Serif, Signature Script, Monospace).
+8. CHANGE FONT SIZE: Switch font size per line (Small / Medium / Large).
+9. REAL-TIME SYNC: Published changes update Student sessions immediately via Server-Sent Events (SSE).
+
+========================================================================
+6. LIVE JSON CONFIGURATION DATA
+========================================================================
+{
+  "websiteName": "FYJC Study Hub",
+  "featureName": "The Founder Signature",
+  "button": {
+    "text": "The Founder Signature",
+    "style": "Premium 3D Rounded Rectangle Button",
+    "gradient": [
+      "#2A5CFF",
+      "#1E4FFF",
+      "#173FD6"
+    ],
+    "shadowColor": "#0f257a",
+    "icon": "Fingerprint (white, left)",
+    "alignment": "center"
+  },
+  "popup": {
+    "outerBackground": "#0d1130",
+    "innerBlueBox": "#0a0d26",
+    "backdrop": "dark blur",
+    "closeButton": "top-right Close (X)"
+  },
+  "founderSignature": {
+    "messageHeading": "A MESSAGE TO EVERY DREAMER",
+    "message": "This journey started with one simple idea - to make learning easier for every student. No matter where you come from, what your background is, or how difficult things feel right now... Your dreams are valid. Your efforts matter. Your future is waiting for you.",
+    "messageClosing": "YOU WERE BORN TO BECOME MORE\nTHAN WHAT THE WORLD EXPECTS OF YOU",
+    "founderSubtitle": "A Message from the Founder of FYJC Study Hub",
+    "signatureName": "Nayan Savla",
+    "headingStyle": {
+      "color": "#FFC107",
+      "fontStyle": "display",
+      "fontSize": "md"
+    },
+    "bodyStyle": {
+      "color": "#ffffff",
+      "fontStyle": "sans",
+      "fontSize": "md"
+    },
+    "closingStyle": {
+      "color": "#FFC107",
+      "fontStyle": "display",
+      "fontSize": "md"
+    },
+    "isPublished": true,
+    "updatedAt": "2026-12-09T18:43:46.848Z"
+  }
+}
+
+========================================================================
+7. REACT / TYPESCRIPT SOURCE CODE REFERENCE
+========================================================================
+
+--- FILE: src/types.ts ---
+export type FontStyleOption = 'display' | 'sans' | 'serif' | 'signature' | 'mono';
+export type FontSizeOption = 'sm' | 'md' | 'lg';
+
+export interface MessageLineStyle {
+  color: string;
+  fontStyle: FontStyleOption;
+  fontSize: FontSizeOption;
+}
+
+export interface FounderSignatureData {
+  messageHeading: string;
+  message: string;
+  messageClosing: string;
+  founderSubtitle: string;
+  signatureName: string;
+  headingStyle?: MessageLineStyle;
+  bodyStyle?: MessageLineStyle;
+  closingStyle?: MessageLineStyle;
+  isPublished: boolean;
+  updatedAt: string;
+}
+
+--- FILE: src/components/FounderSignatureButton.tsx ---
+import { Fingerprint } from 'lucide-react';
+
+interface FounderSignatureButtonProps {
+  onClick: () => void;
+  className?: string;
+}
+
+export function FounderSignatureButton({ onClick, className = '' }: FounderSignatureButtonProps) {
+  return (
+    <div className={`flex justify-center ${className}`}>
+      <button
+        type="button"
+        onClick={onClick}
+        className="group relative mx-auto flex w-full max-w-[230px] items-center justify-center gap-2.5 rounded-xl border border-[#60a5fa]/40 bg-gradient-to-b from-[#2A5CFF] via-[#1E4FFF] to-[#173FD6] px-4 py-3 text-sm font-semibold text-white whitespace-nowrap shrink-0 shadow-[0_12px_24px_-6px_rgba(30,79,255,0.6),0_4px_0_0_#0f257a,inset_0_1px_0_rgba(255,255,255,0.3)] transition-all duration-150 ease-out hover:-translate-y-0.5 hover:from-[#3b6bff] hover:via-[#2A5CFF] hover:to-[#1E4FFF] hover:shadow-[0_16px_28px_-6px_rgba(30,79,255,0.72),0_5px_0_0_#0f257a,inset_0_1px_0_rgba(255,255,255,0.4)] active:translate-y-[2px] active:shadow-[0_4px_10px_-2px_rgba(30,79,255,0.5),0_2px_0_0_#0f257a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60a5fa] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0d26] cursor-pointer"
+      >
+        <Fingerprint className="h-4 w-4 shrink-0 text-white transition-transform duration-150 group-hover:scale-110" />
+        <span className="truncate tracking-tight">The Founder Signature</span>
+      </button>
+    </div>
+  );
+}
+
+--- FILE: src/components/FounderSignatureModal.tsx ---
+import { useEffect } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Fingerprint, X } from 'lucide-react';
+import { FontSizeOption, FontStyleOption, FounderSignatureData } from '../types';
+import { DEFAULT_BODY_STYLE, DEFAULT_CLOSING_STYLE, DEFAULT_HEADING_STYLE } from '../data/portalData';
+
+interface FounderSignatureModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  data: FounderSignatureData;
+}
+
+function getFontClass(fontStyle: FontStyleOption): string {
+  switch (fontStyle) {
+    case 'display': return 'font-display';
+    case 'serif': return 'font-serif';
+    case 'signature': return 'font-signature';
+    case 'mono': return 'font-mono';
+    case 'sans':
+    default: return 'font-sans';
+  }
+}
+
+function getHeadingSizeClass(size: FontSizeOption): string {
+  switch (size) {
+    case 'sm': return 'text-xs sm:text-sm';
+    case 'lg': return 'text-base sm:text-lg';
+    case 'md':
+    default: return 'text-sm sm:text-base';
+  }
+}
+
+function getBodySizeClass(size: FontSizeOption): string {
+  switch (size) {
+    case 'sm': return 'text-[13px] leading-relaxed sm:text-sm sm:leading-6';
+    case 'lg': return 'text-base leading-relaxed sm:text-lg sm:leading-8';
+    case 'md':
+    default: return 'text-[15px] leading-relaxed sm:text-base sm:leading-7';
+  }
+}
+
+export function FounderSignatureModal({ isOpen, onClose, data }: FounderSignatureModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  const headingText = data.messageHeading?.trim() || '';
+  const bodyText = data.message?.trim() || '';
+  const closingText = data.messageClosing?.trim() || '';
+  const subtitleText = data.founderSubtitle?.trim() || 'A Message from the Founder of FYJC Study Hub';
+  const signatureDisplay = data.signatureName?.trim() || 'Founder, FYJC Study Hub';
+  const hasAnyMessageContent = Boolean(headingText || bodyText || closingText);
+
+  const headingStyle = { ...DEFAULT_HEADING_STYLE, ...(data.headingStyle || {}) };
+  const bodyStyle = { ...DEFAULT_BODY_STYLE, ...(data.bodyStyle || {}) };
+  const closingStyle = { ...DEFAULT_CLOSING_STYLE, ...(data.closingStyle || {}) };
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#040614]/80 p-4 backdrop-blur-md"
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="founder-signature-modal-title"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#283170] bg-[#0d1130] shadow-[0_28px_70px_rgba(0,0,0,0.75)]"
+          >
+            <div className="flex items-center justify-between border-b border-[#1d2454] bg-[#11163b] px-5 py-3.5 sm:px-7">
+              <div className="flex items-center gap-2.5">
+                <Fingerprint className="h-4 w-4 text-[#60a5fa]" />
+                <h2 id="founder-signature-modal-title" className="font-display text-sm font-semibold tracking-wide text-slate-100 sm:text-base">
+                  The Founder Signature
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2a3370] bg-[#171d4b] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-[#222b69] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60a5fa] cursor-pointer"
+              >
+                <span>Close</span>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-5 py-6 sm:px-8 sm:py-7">
+              <div className="rounded-xl border border-[#252d68] bg-[#0a0d26] px-5 py-7 shadow-inner sm:px-9 sm:py-9">
+                {hasAnyMessageContent ? (
+                  <div className="mx-auto max-w-xl text-center">
+                    {headingText && (
+                      <h3 className={`${getFontClass(headingStyle.fontStyle)} ${getHeadingSizeClass(headingStyle.fontSize)} whitespace-pre-wrap font-bold tracking-wide`} style={{ color: headingStyle.color }}>
+                        {headingText}
+                      </h3>
+                    )}
+                    {bodyText && (
+                      <p className={`${getFontClass(bodyStyle.fontStyle)} ${getBodySizeClass(bodyStyle.fontSize)} mt-5 whitespace-pre-wrap`} style={{ color: bodyStyle.color }}>
+                        {bodyText}
+                      </p>
+                    )}
+                    {closingText && (
+                      <p className={`${getFontClass(closingStyle.fontStyle)} ${getHeadingSizeClass(closingStyle.fontSize)} mt-6 whitespace-pre-wrap font-bold tracking-wide leading-relaxed sm:leading-7`} style={{ color: closingStyle.color }}>
+                        {closingText}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="py-4 text-center text-sm text-slate-400">No founder message has been added yet.</p>
+                )}
+              </div>
+
+              <div className="mt-6 flex flex-col items-center border-t border-[#1d2454] pt-5 text-center">
+                <p className="mb-3 text-xs font-medium text-white sm:text-sm">{subtitleText}</p>
+                <p className="font-signature text-3xl text-white sm:text-4xl">{signatureDisplay}</p>
+                <div className="mt-2.5 flex items-center justify-center">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full border border-[#3b82f6]/35 bg-[#151c4d]">
+                    <Fingerprint className="h-4 w-4 text-white" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

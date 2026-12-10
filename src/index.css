@@ -39,7 +39,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.font-script {
+.font-script,
+.font-signature {
   font-family: 'Caveat', cursive;
 }
 

@@ -54,6 +54,7 @@ import {
   ShieldBan,
   Archive,
   Radio,
+  Fingerprint,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
@@ -63,6 +64,7 @@ const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressor
 const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
+const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
 import LiveTickerBar from './LiveTickerBar';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
@@ -297,6 +299,7 @@ import {
 
 type NavTab =
   | SidebarMenuTabId
+  | 'founders_signature'
   | 'evs_project'
   | 'rules'
   | 'live_announcement'
@@ -4852,7 +4855,7 @@ export default function Dashboard(props: DashboardProps) {
         </div>
 
         {/* Exact Menu Items */}
-        <nav aria-label="Dashboard Navigation" className="space-y-1 flex-1 min-h-0 overflow-y-auto pr-0.5">
+        <nav aria-label="Dashboard Navigation" className="space-y-1 min-h-0 overflow-y-auto pr-0.5 shrink">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -4919,6 +4922,25 @@ export default function Dashboard(props: DashboardProps) {
             );
           })}
         </nav>
+
+        {/* Unique Golden 3D Founders Signature Button centered cleanly in the gap between My Profile and Logout */}
+        {!isBlockedStudent && (
+          <div className="flex-1 min-h-[54px] flex items-center justify-center py-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSelectNav('founders_signature')}
+              aria-current={activeTab === 'founders_signature' ? 'page' : undefined}
+              className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[13px] font-bold text-black whitespace-nowrap cursor-pointer transition-all duration-150 border border-[#B8860B] bg-gradient-to-b from-[#FFF176] via-[#FFD54F] to-[#E6A100] shadow-[0_4px_0_0_#9A6B00,0_8px_18px_-2px_rgba(234,179,8,0.45),inset_0_1px_1px_rgba(255,255,255,0.85)] hover:brightness-105 hover:-translate-y-[1px] active:translate-y-[2px] active:shadow-[0_2px_0_0_#9A6B00,0_4px_10px_-2px_rgba(234,179,8,0.4)] ${
+                activeTab === 'founders_signature'
+                  ? 'ring-2 ring-[#9A6B00] ring-offset-1 ring-offset-white dark:ring-offset-[#10173D]'
+                  : ''
+              }`}
+            >
+              <Fingerprint className="w-[17px] h-[17px] text-black shrink-0" />
+              <span>Founders Signature</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Admin-Only Manage Menu & Tabs + Bottom Logout */}
@@ -4964,10 +4986,13 @@ export default function Dashboard(props: DashboardProps) {
     ? pendingAnnouncements.length
     : unreadApprovedAnnouncements.length;
 
+  const isStudentFoundersOneScreen =
+    !isAdmin && !isBlockedStudent && activeTab === 'founders_signature';
+
   return (
     <div
       className={`${
-        mcqFullTestMode
+        mcqFullTestMode || isStudentFoundersOneScreen
           ? 'h-[100dvh] w-screen overflow-hidden'
           : 'min-h-screen w-full lg:h-screen lg:w-screen lg:overflow-hidden'
       } flex bg-[#F5F7FA] dark:bg-[#090E2B] text-[#0F172A] dark:text-white transition-colors`}
@@ -5070,6 +5095,8 @@ export default function Dashboard(props: DashboardProps) {
         className={`flex-1 flex flex-col min-w-0 ${
           mcqFullTestMode
             ? 'h-full px-2 py-2 sm:px-3 sm:py-2.5 lg:px-4 lg:py-3 overflow-hidden'
+            : isStudentFoundersOneScreen
+            ? 'h-full min-h-0 px-3 pt-1.5 pb-2.5 lg:px-4 lg:pt-1.5 lg:pb-3 xl:px-5 xl:pt-2 xl:pb-3 gap-1.5 xl:gap-2 overflow-hidden'
             : 'lg:h-full px-3 pt-1.5 pb-2.5 lg:px-4 lg:pt-1.5 lg:pb-3 xl:px-5 xl:pt-2 xl:pb-3 gap-1.5 xl:gap-2'
         }`}
       >
@@ -7466,6 +7493,10 @@ export default function Dashboard(props: DashboardProps) {
                   isAdmin={isAdmin}
                   onBack={() => handleSelectNav('dashboard')}
                 />
+              </Suspense>
+            ) : activeTab === 'founders_signature' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <FoundersSignatureSection isAdmin={isAdmin} />
               </Suspense>
             ) : activeTab === 'announcements' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
