@@ -327,6 +327,7 @@ interface SubjectDetailViewProps {
   onActivity?: () => void;
   onStartBoardExam?: (paper: ExamPaper) => void;
   onOpenExamAdmin?: () => void;
+  onGuidedTestModeChange?: (active: boolean) => void;
 }
 
 export default function SubjectDetailView({
@@ -342,9 +343,30 @@ export default function SubjectDetailView({
   onActivity,
   onStartBoardExam,
   onOpenExamAdmin,
+  onGuidedTestModeChange,
 }: SubjectDetailViewProps) {
   const canManage = isAdmin;
   const [activeTab, setActiveTab] = useState<SubjectDetailTabId>('pyq');
+  const [guidedTestActive, setGuidedTestActive] = useState(false);
+
+  const handleGuidedTestModeChange = useCallback(
+    (active: boolean) => {
+      setGuidedTestActive(active);
+      onGuidedTestModeChange?.(active);
+    },
+    [onGuidedTestModeChange]
+  );
+
+  useEffect(() => {
+    setGuidedTestActive(false);
+    onGuidedTestModeChange?.(false);
+  }, [subject.id, onGuidedTestModeChange]);
+
+  useEffect(() => {
+    return () => {
+      onGuidedTestModeChange?.(false);
+    };
+  }, [onGuidedTestModeChange]);
 
   // Admin-managed tabs per admin + subject (DB = Single Source of Truth; shimmer until fetched)
   const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(EMPTY_TABS_STORE);
@@ -2020,46 +2042,54 @@ export default function SubjectDetailView({
       : 'lg:grid-cols-6';
 
   return (
-    <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
-      {/* Header matching existing Subject Detail Page design */}
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => attemptProtectedAction(onBack)}
-            className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white hover:opacity-80 cursor-pointer shrink-0"
-            aria-label="Back"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white truncate">
-            {subject.name}
-          </h2>
-        </div>
+    <section
+      className={`flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] flex flex-col ${
+        guidedTestActive
+          ? 'p-2.5 sm:p-3.5 gap-2 overflow-hidden'
+          : 'p-4 xl:p-5 gap-3.5 overflow-y-auto'
+      }`}
+    >
+      {/* Header matching existing Subject Detail Page design (Hidden during Full Test Mode) */}
+      {!guidedTestActive && (
+        <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => attemptProtectedAction(onBack)}
+              className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white hover:opacity-80 cursor-pointer shrink-0"
+              aria-label="Back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white truncate">
+              {subject.name}
+            </h2>
+          </div>
 
-        {canManage && (
-          <button
-            type="button"
-            onClick={() => {
-              if (manageTabsOpen) {
-                attemptProtectedAction(() => {
-                  setManageTabsOpen(false);
-                  setTabsFeedback(null);
-                });
-              } else {
-                openManageTabsPanel();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shrink-0"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
-            <span>{manageTabsOpen ? 'Close Tabs Manager' : 'Manage Tabs'}</span>
-          </button>
-        )}
-      </div>
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => {
+                if (manageTabsOpen) {
+                  attemptProtectedAction(() => {
+                    setManageTabsOpen(false);
+                    setTabsFeedback(null);
+                  });
+                } else {
+                  openManageTabsPanel();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
+              <span>{manageTabsOpen ? 'Close Tabs Manager' : 'Manage Tabs'}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Admin-Only Subject Tabs Management Panel (Add / Rename / Reorder / Delete + Explicit Save Changes) */}
-      {canManage && manageTabsOpen && (
+      {!guidedTestActive && canManage && manageTabsOpen && (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-3 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -2278,8 +2308,8 @@ export default function SubjectDetailView({
         </div>
       )}
 
-      {/* Navigation Tabs side-by-side at the top (loading shimmer until Supabase resolves) */}
-      {tabsLoading ? (
+      {/* Navigation Tabs side-by-side at the top (Hidden during Full Test Mode) */}
+      {!guidedTestActive && (tabsLoading ? (
         <div
           role="tablist"
           aria-label={`Loading ${subject.name} tabs`}
@@ -2340,7 +2370,7 @@ export default function SubjectDetailView({
             );
           })}
         </div>
-      )}
+      ))}
 
       {tabsLoading ? (
         <div className="flex-1 min-h-[240px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-3 animate-pulse">
@@ -3100,6 +3130,7 @@ export default function SubjectDetailView({
             onActivity={onActivity}
             onStartBoardExam={onStartBoardExam}
             onOpenExamAdmin={onOpenExamAdmin}
+            onGuidedTestModeChange={handleGuidedTestModeChange}
           />
         </Suspense>
       ) : isCustomSubjectTabId(activeTab) ? (
@@ -3155,6 +3186,7 @@ export default function SubjectDetailView({
             onActivity={onActivity}
             onStartBoardExam={onStartBoardExam}
             onOpenExamAdmin={onOpenExamAdmin}
+            onGuidedTestModeChange={handleGuidedTestModeChange}
           />
         </Suspense>
       )}

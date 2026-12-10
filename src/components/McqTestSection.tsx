@@ -38,6 +38,7 @@ import {
   type McqSubmissionResult,
   type McqResultRecord,
   type StudentMcqLockRecord,
+  type McqTestInstructionsConfig,
   MCQ_SUBJECT_OPTIONS,
   getMcqSubjectLabel,
   normalizeMcqSubjectKey,
@@ -59,6 +60,10 @@ import {
   fetchMcqProgress,
   clearMcqProgress,
   writeLocalMcqProgress,
+  readLocalMcqTestInstructions,
+  fetchMcqTestInstructions,
+  subscribeMcqTestInstructions,
+  interpolateMcqInstructionText,
 } from '../lib/subjectResources';
 import { createApprovedAnnouncement } from '../lib/announcements';
 
@@ -74,6 +79,7 @@ interface McqTestSectionProps {
   onActivity?: () => void;
   onStartBoardExam?: (paper: ExamPaper) => void;
   onOpenExamAdmin?: () => void;
+  onGuidedTestModeChange?: (active: boolean) => void;
 }
 
 const GUIDED_MCQ_SUBJECT_KEYS = new Set(['economics', 'ocm', 'sp']);
@@ -161,6 +167,7 @@ export default function McqTestSection({
   onActivity,
   onStartBoardExam,
   onOpenExamAdmin,
+  onGuidedTestModeChange,
 }: McqTestSectionProps) {
   const canManage = isAdmin;
 
@@ -251,6 +258,8 @@ export default function McqTestSection({
   } | null>(null);
 
   // Active Test Player & Guided Flow state
+  const [instructionsConfig, setInstructionsConfig] =
+    useState<McqTestInstructionsConfig>(() => readLocalMcqTestInstructions());
   const [myAttempts, setMyAttempts] = useState<Record<string, StudentMcqLockRecord>>({});
   const [checkingTestId, setCheckingTestId] = useState<string | null>(null);
   const [startPopup, setStartPopup] = useState<{
@@ -390,6 +399,54 @@ export default function McqTestSection({
       window.removeEventListener('fyjc-exam-papers-updated', handleUpdated);
     };
   }, [mode, subjectId]);
+
+  // Fetch & subscribe to Admin-managed Start Test instructions
+  useEffect(() => {
+    let active = true;
+    const syncInstructions = async () => {
+      const res = await fetchMcqTestInstructions();
+      if (active) {
+        setInstructionsConfig(res.config);
+      }
+    };
+    void syncInstructions();
+    const unsub = subscribeMcqTestInstructions(() => {
+      void syncInstructions();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Notify parent layout (SubjectDetailView -> Dashboard) when distraction-free Full Test Mode is active
+  const isGuidedTestRunning = Boolean(
+    activeTest &&
+      isGuidedChapterSubject(activeTest.subjectId, subjectId, subjectName) &&
+      !testSubmitted &&
+      !(!canManage && myAttempts[activeTest.id])
+  );
+
+  useEffect(() => {
+    onGuidedTestModeChange?.(isGuidedTestRunning);
+  }, [isGuidedTestRunning, onGuidedTestModeChange]);
+
+  useEffect(() => {
+    return () => {
+      onGuidedTestModeChange?.(false);
+    };
+  }, [onGuidedTestModeChange]);
+
+  // Block browser Back navigation while an active guided test is in progress (No Exit until Finish Test)
+  useEffect(() => {
+    if (!isGuidedTestRunning) return;
+    window.history.pushState({ mcqFullTest: true }, '');
+    const handleActivePopState = () => {
+      window.history.pushState({ mcqFullTest: true }, '');
+    };
+    window.addEventListener('popstate', handleActivePopState);
+    return () => window.removeEventListener('popstate', handleActivePopState);
+  }, [isGuidedTestRunning]);
 
   // Guard browser Back button after submitting a test so student cannot return to questions
   useEffect(() => {
@@ -696,7 +753,11 @@ export default function McqTestSection({
       }
 
       if (useGuidedFlow) {
-        const savedProgress = await fetchMcqProgress(test.id, resolvedStudentId);
+        const [savedProgress, instRes] = await Promise.all([
+          fetchMcqProgress(test.id, resolvedStudentId),
+          fetchMcqTestInstructions(),
+        ]);
+        setInstructionsConfig(instRes.config);
         setCheckingTestId(null);
         setStartPopup({ test, savedProgress });
         return;
@@ -704,6 +765,10 @@ export default function McqTestSection({
 
       setCheckingTestId(null);
     } else if (useGuidedFlow) {
+      setCheckingTestId(test.id);
+      const instRes = await fetchMcqTestInstructions();
+      setInstructionsConfig(instRes.config);
+      setCheckingTestId(null);
       setStartPopup({ test, savedProgress: null });
       return;
     }
@@ -1316,11 +1381,12 @@ export default function McqTestSection({
               <button
                 type="button"
                 onClick={() => handleStartEditTest(test)}
-                className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                aria-label="Edit MCQ test"
-                title="Edit Test & Questions"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 hover:text-[#7C3AED] cursor-pointer"
+                aria-label="Manage Questions"
+                title="Edit Test & Manage Questions"
               >
                 <Pencil className="w-3.5 h-3.5" />
+                <span>Manage Questions</span>
               </button>
               <button
                 type="button"
@@ -1552,41 +1618,22 @@ export default function McqTestSection({
         );
       }
 
-      // PART 3: TEST SCREEN — ONE QUESTION PER SCREEN
+      // PART 3: FULL TEST MODE — ONE QUESTION PER SCREEN, NO SCROLL, NO EXIT
       return (
-        <div className="flex-1 min-h-0 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 h-full flex flex-col justify-between gap-2 sm:gap-2.5 overflow-hidden">
           {mcqError && (
-            <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3.5 py-2 text-[12px] font-medium text-red-700 dark:text-red-300 shrink-0">
+            <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-1.5 text-[11.5px] font-medium text-red-700 dark:text-red-300 shrink-0">
               {mcqError}
             </div>
           )}
 
-          {/* Top Bar: Chapter Name, Timer Countdown, Question X / Total, Answered Count */}
-          <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="min-w-0">
-              <h3 className="text-[15.5px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
-                {chapterInfo.displayTitle}
-              </h3>
-              <div className="text-[12.5px] font-semibold text-[#64748B] dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
-                <span className="font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
-                  Question {safeIdx + 1} / {totalQuestions}
-                </span>
-                <span>&bull;</span>
-                <span>
-                  Answered: {answeredCount} / {totalQuestions}
-                </span>
-                {lastSavedFeedback && (
-                  <>
-                    <span>&bull;</span>
-                    <span className="text-emerald-600 dark:text-emerald-300 font-bold">
-                      {lastSavedFeedback}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+          {/* Top Bar: Chapter Name + Exact Timer Clock (No Exit Button) */}
+          <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between gap-3 shrink-0">
+            <h3 className="text-[13.5px] sm:text-[15.5px] font-extrabold text-[#0F172A] dark:text-white leading-tight truncate min-w-0">
+              {chapterInfo.displayTitle}
+            </h3>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <div
                 aria-label="Remaining time"
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-[13.5px] font-extrabold tabular-nums shadow-sm ${
@@ -1598,26 +1645,36 @@ export default function McqTestSection({
                 <Clock className="w-4 h-4 shrink-0" />
                 <span>{formatTimer(remainingSeconds)}</span>
               </div>
-              <button
-                type="button"
-                disabled={submittingTest}
-                onClick={exitTestToList}
-                className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
-              >
-                Exit
-              </button>
             </div>
           </div>
 
-          {/* Single Question Screen */}
+          {/* Single Question Screen (Fits One Screen Without Scrolling on Mobile, Tablet, Laptop & PC) */}
           {currentQ && (
-            <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 sm:p-5 space-y-4 flex-1 flex flex-col justify-between">
-              <div className="space-y-4">
-                <div className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-relaxed whitespace-pre-line">
+            <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 sm:px-5 sm:py-3.5 flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden">
+              {/* Question Number & Answered Count Row */}
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0]/80 dark:border-[#253066] shrink-0 tabular-nums">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] sm:text-[13px] font-extrabold text-[#7C3AED] dark:text-[#C4B5FD]">
+                  Q{safeIdx + 1} / {totalQuestions}
+                </span>
+                <div className="flex items-center gap-2 text-[11.5px] sm:text-[12px] font-semibold text-[#64748B] dark:text-slate-300">
+                  {lastSavedFeedback && (
+                    <span className="text-emerald-600 dark:text-emerald-300 font-bold">
+                      {lastSavedFeedback}
+                    </span>
+                  )}
+                  <span>
+                    Answered: {answeredCount} / {totalQuestions}
+                  </span>
+                </div>
+              </div>
+
+              {/* Middle Question Text + 4 Options */}
+              <div className="flex-1 min-h-0 flex flex-col justify-center gap-2 sm:gap-2.5 py-0.5 overflow-hidden">
+                <div className="text-[13.5px] sm:text-[15px] lg:text-[16px] font-bold text-[#0F172A] dark:text-white leading-snug whitespace-pre-line break-words">
                   Q{safeIdx + 1}. {currentQ.question}
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5">
+                <div className="grid grid-cols-1 gap-1.5 sm:gap-2">
                   {currentQ.options.map((opt, optIdx) => {
                     const letter = String.fromCharCode(65 + optIdx);
                     const isChosen = currentAnswer === optIdx;
@@ -1634,7 +1691,7 @@ export default function McqTestSection({
                           setSelectedAnswers(nextAnswers);
                           persistCurrentProgress(nextAnswers, safeIdx, remainingSeconds);
                         }}
-                        className={`flex items-center justify-between gap-2 px-4 py-3 rounded-xl border text-left text-[13.5px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl border text-left text-[12.5px] sm:text-[13.5px] font-medium leading-snug transition-colors cursor-pointer disabled:opacity-60 ${
                           isChosen
                             ? 'bg-blue-50 dark:bg-blue-950/50 border-[#2563EB] dark:border-blue-400 text-[#1E3A8A] dark:text-blue-100 ring-1 ring-[#2563EB]/30'
                             : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#2563EB]/50'
@@ -1650,7 +1707,7 @@ export default function McqTestSection({
                 </div>
 
                 {typeof currentAnswer === 'number' && !submittingTest && (
-                  <div>
+                  <div className="shrink-0">
                     <button
                       type="button"
                       onClick={() => {
@@ -1659,7 +1716,7 @@ export default function McqTestSection({
                         setSelectedAnswers(nextAnswers);
                         persistCurrentProgress(nextAnswers, safeIdx, remainingSeconds);
                       }}
-                      className="text-[12px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white underline cursor-pointer"
+                      className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white underline cursor-pointer"
                     >
                       Clear Selection
                     </button>
@@ -1667,8 +1724,8 @@ export default function McqTestSection({
                 )}
               </div>
 
-              {/* Navigation Buttons: Q1 = Save & Next | Q2..n-1 = Previous + Save & Next | Last = Previous + Save & Next + Finish Test */}
-              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#253066] flex flex-wrap items-center justify-between gap-2.5">
+              {/* Bottom Navigation Buttons: Q1 = Save & Next | Q2..n-1 = Previous + Save & Next | Last = Previous + Save & Next + Finish Test */}
+              <div className="pt-2 sm:pt-2.5 border-t border-[#E2E8F0] dark:border-[#253066] flex items-center justify-between gap-2 shrink-0">
                 <div>
                   {!isFirstQuestion && (
                     <button
@@ -1680,7 +1737,7 @@ export default function McqTestSection({
                         setActiveQuestionIdx(prevIdx);
                         setLastSavedFeedback(null);
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] sm:text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
                     >
                       <ChevronLeft className="w-4 h-4" />
                       <span>Previous</span>
@@ -1688,7 +1745,7 @@ export default function McqTestSection({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={submittingTest}
@@ -1711,7 +1768,7 @@ export default function McqTestSection({
                         );
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-50"
                     style={{
                       background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
                     }}
@@ -1725,7 +1782,7 @@ export default function McqTestSection({
                       type="button"
                       disabled={submittingTest}
                       onClick={() => void executeSubmitTest(false)}
-                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                      className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
                       style={{
                         background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                       }}
@@ -2573,8 +2630,8 @@ export default function McqTestSection({
                       )}
                     </div>
 
-                    <input
-                      type="text"
+                    <textarea
+                      rows={2}
                       value={q.question}
                       onChange={(e) =>
                         updateBuilderQuestion(qIdx, (prev) => ({
@@ -2583,34 +2640,38 @@ export default function McqTestSection({
                         }))
                       }
                       placeholder="Question Text"
-                      className="w-full h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
+                      className="w-full px-3 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
                     />
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {[0, 1, 2, 3].map((optIdx) => (
-                        <input
-                          key={optIdx}
-                          type="text"
-                          value={q.options[optIdx]}
-                          onChange={(e) =>
-                            updateBuilderQuestion(qIdx, (prev) => {
-                              const nextOpts = [...prev.options] as [
-                                string,
-                                string,
-                                string,
-                                string,
-                              ];
-                              nextOpts[optIdx] = e.target.value;
-                              return { ...prev, options: nextOpts };
-                            })
-                          }
-                          placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
-                          className="h-8.5 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white"
-                        />
+                        <div key={optIdx} className="flex items-center gap-1.5">
+                          <span className="w-5 text-center text-[11.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] shrink-0">
+                            {String.fromCharCode(65 + optIdx)}.
+                          </span>
+                          <input
+                            type="text"
+                            value={q.options[optIdx]}
+                            onChange={(e) =>
+                              updateBuilderQuestion(qIdx, (prev) => {
+                                const nextOpts = [...prev.options] as [
+                                  string,
+                                  string,
+                                  string,
+                                  string,
+                                ];
+                                nextOpts[optIdx] = e.target.value;
+                                return { ...prev, options: nextOpts };
+                              })
+                            }
+                            placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                            className="flex-1 min-w-0 h-8.5 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white"
+                          />
+                        </div>
                       ))}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start pt-0.5">
                       <div className="sm:col-span-4 flex items-center gap-2">
                         <span className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 shrink-0">
                           Correct Answer:
@@ -2634,7 +2695,7 @@ export default function McqTestSection({
 
                       <div className="sm:col-span-3 flex items-center gap-2">
                         <span className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 shrink-0">
-                          Level:
+                          Difficulty:
                         </span>
                         <select
                           value={q.difficulty || 'Medium'}
@@ -2662,7 +2723,7 @@ export default function McqTestSection({
                               explanation: e.target.value,
                             }))
                           }
-                          placeholder="Explanation (Optional)"
+                          placeholder="Why this answer is correct? (Shown in View Result)"
                           className="w-full h-8 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] text-[#0F172A] dark:text-white"
                         />
                       </div>
@@ -2903,7 +2964,7 @@ export default function McqTestSection({
         </>
       )}
 
-      {/* PART 2: START TEST POPUP WINDOW INSIDE DASHBOARD */}
+      {/* PART 2: DYNAMIC START TEST POPUP WINDOW INSIDE DASHBOARD (Loaded from Supabase) */}
       {startPopup && (
         <div
           role="dialog"
@@ -2928,12 +2989,34 @@ export default function McqTestSection({
                   startPopup.savedProgress.remainingSeconds <
                     Math.max(1, tMins) * 60)
             );
+            const vars = {
+              studentName: resolvedStudentName,
+              chapterTitle: chapterLine,
+              questionsCount: qCount,
+              minutesCount: tMins,
+              marksCount: mCount,
+            };
+            const renderedTitle = interpolateMcqInstructionText(
+              instructionsConfig.titleTemplate,
+              vars
+            );
+            const renderedIntro = interpolateMcqInstructionText(
+              instructionsConfig.introTemplate,
+              vars
+            );
+            const renderedSummary = interpolateMcqInstructionText(
+              instructionsConfig.summaryTemplate,
+              vars
+            );
+            const activePoints = instructionsConfig.points.filter(
+              (pt) => pt.isActive && pt.instructionText.trim().length > 0
+            );
 
             return (
               <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 sm:p-6 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <h3 className="text-[17px] font-extrabold text-[#0F172A] dark:text-white">
-                    Dear {resolvedStudentName},
+                    {renderedTitle}
                   </h3>
                   <button
                     type="button"
@@ -2946,35 +3029,28 @@ export default function McqTestSection({
                 </div>
 
                 <div className="space-y-3 text-[13.5px] text-[#334155] dark:text-slate-200 leading-relaxed">
-                  <p>
-                    Dear <strong className="text-[#0F172A] dark:text-white">{resolvedStudentName}</strong>,
-                    <br />
-                    You are about to start the test for{' '}
-                    <strong className="text-[#0F172A] dark:text-white">{chapterLine}</strong>.
+                  <p className="font-medium text-[#0F172A] dark:text-white">
+                    {renderedIntro}
                   </p>
 
                   <p className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 font-medium text-[#0F172A] dark:text-white">
-                    This test contains <strong>{qCount}</strong>{' '}
-                    {qCount === 1 ? 'Question' : 'Questions'}. You will be given{' '}
-                    <strong>{tMins}</strong> {tMins === 1 ? 'Minute' : 'Minutes'} to
-                    complete it. This test is of <strong>{mCount}</strong>{' '}
-                    {mCount === 1 ? 'Mark' : 'Marks'}.
+                    {renderedSummary}
                   </p>
 
-                  <div>
-                    <div className="font-bold text-[#0F172A] dark:text-white mb-1">
-                      Important Instructions:
+                  {activePoints.length > 0 && (
+                    <div>
+                      <div className="font-bold text-[#0F172A] dark:text-white mb-1">
+                        Important Instructions:
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-[13px]">
+                        {activePoints.map((pt) => (
+                          <li key={pt.id}>
+                            {interpolateMcqInstructionText(pt.instructionText, vars)}
+                          </li>
+                        ))}
+                      </ol>
                     </div>
-                    <ol className="list-decimal list-inside space-y-1 text-[13px]">
-                      <li>This test can be attempted ONLY ONCE. One Attempt Only.</li>
-                      <li>Complete this test in ONE GO.</li>
-                      <li>If you Exit in between, your test will be AUTO-SAVED.</li>
-                      <li>
-                        You can skip a question. Skipped questions will be shown as
-                        Unattempted.
-                      </li>
-                    </ol>
-                  </div>
+                  )}
 
                   {hasSavedResume && startPopup.savedProgress && (
                     <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3 py-2 text-[12.5px] font-semibold text-blue-800 dark:text-blue-200">

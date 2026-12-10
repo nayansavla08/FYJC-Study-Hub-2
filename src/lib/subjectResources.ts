@@ -2364,3 +2364,520 @@ export async function clearMcqProgress(
     // Graceful fallback if Phase 28 RPC isn't migrated yet
   }
 }
+
+// ============================================================================
+// EDITABLE START-TEST POPUP INSTRUCTIONS (mcq_test_instructions)
+// ============================================================================
+export type McqInstructionRowType = 'title' | 'intro' | 'summary' | 'point';
+
+export interface McqTestInstructionItem {
+  id: string;
+  rowType: McqInstructionRowType;
+  instructionText: string;
+  order: number;
+  isActive: boolean;
+}
+
+export interface McqTestInstructionsConfig {
+  titleTemplate: string;
+  introTemplate: string;
+  summaryTemplate: string;
+  points: McqTestInstructionItem[];
+  updatedAt?: string;
+}
+
+const MCQ_INSTRUCTIONS_LOCAL_KEY = 'fyjc_mcq_test_instructions_v1';
+const MCQ_INSTRUCTIONS_EVENT = 'fyjc-mcq-instructions-changed';
+const MCQ_INSTRUCTIONS_CHANNEL = 'fyjc_mcq_instructions_updates';
+const MCQ_INSTRUCTIONS_DB_SENTINEL = '__mcq_test_instructions_config__';
+
+export const DEFAULT_MCQ_TEST_INSTRUCTIONS: McqTestInstructionsConfig = {
+  titleTemplate: 'Dear [Student Name],',
+  introTemplate: 'You are about to start the test for [Chapter].',
+  summaryTemplate:
+    'This test contains [Questions] Questions. You will be given [Minutes] Minutes to complete it. This test is of [Marks] Marks.',
+  points: [
+    {
+      id: 'default-pt-1',
+      rowType: 'point',
+      instructionText: 'This test can be attempted ONLY ONCE. One Attempt Only.',
+      order: 1,
+      isActive: true,
+    },
+    {
+      id: 'default-pt-2',
+      rowType: 'point',
+      instructionText: 'Complete this test in ONE GO.',
+      order: 2,
+      isActive: true,
+    },
+    {
+      id: 'default-pt-3',
+      rowType: 'point',
+      instructionText: 'You must complete all questions before submitting. No Exit once test begins.',
+      order: 3,
+      isActive: true,
+    },
+    {
+      id: 'default-pt-4',
+      rowType: 'point',
+      instructionText: 'You can skip a question. Skipped questions will be shown as Unattempted.',
+      order: 4,
+      isActive: true,
+    },
+  ],
+};
+
+function normalizeMcqInstructionsConfig(raw: unknown): McqTestInstructionsConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_MCQ_TEST_INSTRUCTIONS,
+      points: DEFAULT_MCQ_TEST_INSTRUCTIONS.points.map((p) => ({ ...p })),
+    };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const titleTemplate =
+    typeof obj.titleTemplate === 'string' && obj.titleTemplate.trim()
+      ? obj.titleTemplate.trim()
+      : DEFAULT_MCQ_TEST_INSTRUCTIONS.titleTemplate;
+  const introTemplate =
+    typeof obj.introTemplate === 'string' && obj.introTemplate.trim()
+      ? obj.introTemplate.trim()
+      : DEFAULT_MCQ_TEST_INSTRUCTIONS.introTemplate;
+  const summaryTemplate =
+    typeof obj.summaryTemplate === 'string' && obj.summaryTemplate.trim()
+      ? obj.summaryTemplate.trim()
+      : DEFAULT_MCQ_TEST_INSTRUCTIONS.summaryTemplate;
+
+  const rawPoints = Array.isArray(obj.points) ? obj.points : [];
+  const points: McqTestInstructionItem[] = [];
+  rawPoints.forEach((p, idx) => {
+    if (!p || typeof p !== 'object') return;
+    const rec = p as Record<string, unknown>;
+    const text =
+      typeof rec.instructionText === 'string'
+        ? rec.instructionText.trim()
+        : typeof rec.instruction_text === 'string'
+        ? rec.instruction_text.trim()
+        : '';
+    if (!text) return;
+    points.push({
+      id:
+        typeof rec.id === 'string' && rec.id.trim()
+          ? rec.id.trim()
+          : `inst-${idx + 1}`,
+      rowType: 'point',
+      instructionText: text,
+      order:
+        typeof rec.order === 'number' && Number.isFinite(rec.order)
+          ? rec.order
+          : idx + 1,
+      isActive: rec.isActive === false || rec.is_active === false ? false : true,
+    });
+  });
+
+  points.sort((a, b) => a.order - b.order);
+
+  return {
+    titleTemplate,
+    introTemplate,
+    summaryTemplate,
+    points,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+  };
+}
+
+function rowsToMcqInstructionsConfig(
+  rows: Record<string, unknown>[]
+): McqTestInstructionsConfig {
+  let titleTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.titleTemplate;
+  let introTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.introTemplate;
+  let summaryTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.summaryTemplate;
+  const points: McqTestInstructionItem[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const rowText =
+      typeof r.instruction_text === 'string' ? r.instruction_text.trim() : '';
+    if (!rowText) continue;
+    const orderNum =
+      typeof r.order === 'number' && Number.isFinite(r.order) ? r.order : i + 1;
+    const isActive = r.is_active === false ? false : true;
+    const rawType = typeof r.row_type === 'string' ? r.row_type.trim().toLowerCase() : '';
+    const inferredType: McqInstructionRowType =
+      rawType === 'title' || rawType === 'intro' || rawType === 'summary' || rawType === 'point'
+        ? (rawType as McqInstructionRowType)
+        : orderNum === -3
+        ? 'title'
+        : orderNum === -2
+        ? 'intro'
+        : orderNum === -1
+        ? 'summary'
+        : 'point';
+
+    if (inferredType === 'title') {
+      if (isActive) titleTemplate = rowText;
+    } else if (inferredType === 'intro') {
+      if (isActive) introTemplate = rowText;
+    } else if (inferredType === 'summary') {
+      if (isActive) summaryTemplate = rowText;
+    } else if (isActive) {
+      points.push({
+        id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `inst-${i + 1}`,
+        rowType: 'point',
+        instructionText: rowText,
+        order: orderNum > 0 ? orderNum : points.length + 1,
+        isActive,
+      });
+    }
+  }
+
+  points.sort((a, b) => a.order - b.order);
+
+  return {
+    titleTemplate,
+    introTemplate,
+    summaryTemplate,
+    points,
+  };
+}
+
+export function readLocalMcqTestInstructions(): McqTestInstructionsConfig {
+  if (typeof window === 'undefined') {
+    return {
+      ...DEFAULT_MCQ_TEST_INSTRUCTIONS,
+      points: DEFAULT_MCQ_TEST_INSTRUCTIONS.points.map((p) => ({ ...p })),
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(MCQ_INSTRUCTIONS_LOCAL_KEY);
+    if (!raw) {
+      return {
+        ...DEFAULT_MCQ_TEST_INSTRUCTIONS,
+        points: DEFAULT_MCQ_TEST_INSTRUCTIONS.points.map((p) => ({ ...p })),
+      };
+    }
+    return normalizeMcqInstructionsConfig(JSON.parse(raw));
+  } catch {
+    return {
+      ...DEFAULT_MCQ_TEST_INSTRUCTIONS,
+      points: DEFAULT_MCQ_TEST_INSTRUCTIONS.points.map((p) => ({ ...p })),
+    };
+  }
+}
+
+function writeLocalMcqTestInstructions(config: McqTestInstructionsConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MCQ_INSTRUCTIONS_LOCAL_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function broadcastMcqInstructionsChange(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(MCQ_INSTRUCTIONS_EVENT));
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel(MCQ_INSTRUCTIONS_CHANNEL);
+      ch.postMessage({ type: 'updated', ts: Date.now() });
+      ch.close();
+    } catch {
+      // Ignore BroadcastChannel unavailability
+    }
+  }
+}
+
+export async function fetchMcqTestInstructions(): Promise<{
+  ok: boolean;
+  config: McqTestInstructionsConfig;
+  source?: 'table' | 'fallback';
+}> {
+  const localCfg = readLocalMcqTestInstructions();
+  if (!supabase) {
+    return { ok: true, config: localCfg, source: 'fallback' };
+  }
+
+  try {
+    const rpcRes = await supabase.rpc('get_mcq_test_instructions');
+    if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
+      const parsed = rowsToMcqInstructionsConfig(
+        rpcRes.data as Record<string, unknown>[]
+      );
+      writeLocalMcqTestInstructions(parsed);
+      return { ok: true, config: parsed, source: 'table' };
+    }
+
+    // Try direct table read if RPC wasn't present
+    const directRes = await supabase
+      .from('mcq_test_instructions')
+      .select('id, row_type, instruction_text, "order", is_active')
+      .eq('is_active', true)
+      .order('order', { ascending: true });
+
+    if (!directRes.error && Array.isArray(directRes.data) && directRes.data.length > 0) {
+      const parsed = rowsToMcqInstructionsConfig(
+        directRes.data as unknown as Record<string, unknown>[]
+      );
+      writeLocalMcqTestInstructions(parsed);
+      return { ok: true, config: parsed, source: 'table' };
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // Cross-device fallback in exam_portions if migration 029 table is not run yet
+  try {
+    const { data: rows, error } = await supabase
+      .from('exam_portions')
+      .select('instructions, updated_at')
+      .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
+      .order('updated_at', { ascending: false })
+      .limit(1);
+
+    if (!error && Array.isArray(rows) && rows.length > 0) {
+      const rawJson =
+        typeof rows[0]?.instructions === 'string' ? rows[0].instructions.trim() : '';
+      if (rawJson) {
+        const parsed = normalizeMcqInstructionsConfig(JSON.parse(rawJson));
+        writeLocalMcqTestInstructions(parsed);
+        return { ok: true, config: parsed, source: 'fallback' };
+      }
+    }
+  } catch {
+    // Fall back to local config
+  }
+
+  return { ok: true, config: localCfg, source: 'fallback' };
+}
+
+export async function saveMcqTestInstructions(
+  nextConfig: McqTestInstructionsConfig
+): Promise<{
+  ok: boolean;
+  config: McqTestInstructionsConfig;
+  error?: string;
+}> {
+  const normalized = normalizeMcqInstructionsConfig({
+    ...nextConfig,
+    points: nextConfig.points.map((p, idx) => ({
+      ...p,
+      order: idx + 1,
+      isActive: true,
+    })),
+    updatedAt: new Date().toISOString(),
+  });
+
+  writeLocalMcqTestInstructions(normalized);
+
+  if (!supabase) {
+    broadcastMcqInstructionsChange();
+    return { ok: true, config: normalized };
+  }
+
+  const rpcRows = [
+    {
+      row_type: 'title',
+      instruction_text: normalized.titleTemplate,
+      order: -3,
+      is_active: true,
+    },
+    {
+      row_type: 'intro',
+      instruction_text: normalized.introTemplate,
+      order: -2,
+      is_active: true,
+    },
+    {
+      row_type: 'summary',
+      instruction_text: normalized.summaryTemplate,
+      order: -1,
+      is_active: true,
+    },
+    ...normalized.points.map((p, idx) => ({
+      row_type: 'point',
+      instruction_text: p.instructionText,
+      order: idx + 1,
+      is_active: p.isActive,
+    })),
+  ];
+
+  let savedToPrimary = false;
+  let lastErrorMsg: string | undefined;
+
+  const rpcRes = await supabase.rpc('admin_save_mcq_test_instructions', {
+    p_rows: rpcRows,
+  });
+  if (!rpcRes.error) {
+    savedToPrimary = true;
+  } else {
+    lastErrorMsg = rpcRes.error.message;
+    if (
+      isMissingRpcOrTableError(
+        rpcRes.error.message,
+        (rpcRes.error as { code?: string }).code
+      )
+    ) {
+      // Try direct table replace in case table exists without RPC
+      const delRes = await supabase
+        .from('mcq_test_instructions')
+        .delete()
+        .neq('instruction_text', '__never__');
+      if (!delRes.error) {
+        const insRes = await supabase
+          .from('mcq_test_instructions')
+          .insert(rpcRows);
+        if (!insRes.error) {
+          savedToPrimary = true;
+        } else {
+          lastErrorMsg = insRes.error.message;
+        }
+      }
+    }
+  }
+
+  // Mirror to exam_portions sentinel if mcq_test_instructions table isn't created yet
+  if (!savedToPrimary) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const uid = sessionData?.session?.user?.id;
+      if (uid) {
+        const { data: existingRows } = await supabase
+          .from('exam_portions')
+          .select('id')
+          .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
+          .order('updated_at', { ascending: false });
+
+        const payloadJson = JSON.stringify(normalized);
+        const existingId =
+          Array.isArray(existingRows) && existingRows[0]?.id
+            ? String(existingRows[0].id)
+            : null;
+
+        if (existingId) {
+          const { error: upErr } = await supabase
+            .from('exam_portions')
+            .update({ instructions: payloadJson, updated_at: new Date().toISOString() })
+            .eq('id', existingId);
+          if (!upErr) savedToPrimary = true;
+          else lastErrorMsg = upErr.message;
+        } else {
+          const { error: insErr } = await supabase.from('exam_portions').insert([
+            {
+              subject_id: MCQ_INSTRUCTIONS_DB_SENTINEL,
+              title: 'Online MCQ Test Instructions',
+              instructions: payloadJson,
+              created_by: uid,
+            },
+          ]);
+          if (!insErr) savedToPrimary = true;
+          else lastErrorMsg = insErr.message;
+        }
+      }
+    } catch {
+      // Ignore fallback exception
+    }
+  }
+
+  if (!savedToPrimary) {
+    return {
+      ok: false,
+      config: normalized,
+      error: sanitizeErrorMessage(lastErrorMsg, 'Unable to save instructions.'),
+    };
+  }
+
+  broadcastMcqInstructionsChange();
+  return { ok: true, config: normalized };
+}
+
+export function subscribeMcqTestInstructions(onUpdate: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let active = true;
+  let debounceTimer: number | null = null;
+
+  const trigger = () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      if (active) onUpdate();
+    }, 120);
+  };
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === MCQ_INSTRUCTIONS_LOCAL_KEY) trigger();
+  };
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      channel = new BroadcastChannel(MCQ_INSTRUCTIONS_CHANNEL);
+      channel.onmessage = () => trigger();
+    } catch {
+      channel = null;
+    }
+  }
+
+  let rtChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  if (supabase) {
+    rtChannel = supabase
+      .channel(`mcq-instructions-live-${Math.random().toString(36).slice(2)}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'mcq_test_instructions' },
+        trigger
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'exam_portions',
+          filter: `subject_id=eq.${MCQ_INSTRUCTIONS_DB_SENTINEL}`,
+        },
+        trigger
+      )
+      .subscribe();
+  }
+
+  window.addEventListener(MCQ_INSTRUCTIONS_EVENT, trigger);
+  window.addEventListener('storage', handleStorage);
+
+  return () => {
+    active = false;
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    window.removeEventListener(MCQ_INSTRUCTIONS_EVENT, trigger);
+    window.removeEventListener('storage', handleStorage);
+    if (channel) {
+      try {
+        channel.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    if (rtChannel && supabase) {
+      void supabase.removeChannel(rtChannel);
+    }
+  };
+}
+
+export function interpolateMcqInstructionText(
+  template: string,
+  vars: {
+    studentName: string;
+    chapterTitle: string;
+    questionsCount: number;
+    minutesCount: number;
+    marksCount: number;
+  }
+): string {
+  return (template || '')
+    .replace(/\[Student Name\]/gi, vars.studentName)
+    .replace(/\[Chapter\]/gi, vars.chapterTitle)
+    .replace(/\[Questions\]/gi, String(vars.questionsCount))
+    .replace(/\[Minutes\]/gi, String(vars.minutesCount))
+    .replace(/\[Marks\]/gi, String(vars.marksCount));
+}
+

@@ -28,6 +28,7 @@ import {
   Plus,
   Pencil,
   ClipboardCheck,
+  ClipboardList,
   Award,
   FileText,
   Upload,
@@ -61,6 +62,7 @@ const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
 const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
 const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
+const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 import LiveTickerBar from './LiveTickerBar';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
@@ -293,7 +295,13 @@ import {
   type LiveTickerConfig,
 } from '../lib/liveTicker';
 
-type NavTab = SidebarMenuTabId | 'evs_project' | 'rules' | 'live_announcement' | 'advertisement';
+type NavTab =
+  | SidebarMenuTabId
+  | 'evs_project'
+  | 'rules'
+  | 'live_announcement'
+  | 'advertisement'
+  | 'mcq_instructions';
 
 type DashboardProps =
   | {
@@ -500,12 +508,19 @@ export default function Dashboard(props: DashboardProps) {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [mcqFullTestMode, setMcqFullTestMode] = useState(false);
   const [subjectTabRequest, setSubjectTabRequest] = useState<{
     kind: 'mcq';
     nonce: number;
   } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'subjects' || !selectedSubjectId) {
+      setMcqFullTestMode(false);
+    }
+  }, [activeTab, selectedSubjectId]);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeMode>(() =>
     readLocalGlobalThemeMode()
@@ -1993,7 +2008,12 @@ export default function Dashboard(props: DashboardProps) {
   };
 
   const handleSelectNav = (tab: NavTab) => {
-    if (!isAdmin && (tab === 'live_announcement' || tab === 'advertisement')) {
+    if (
+      !isAdmin &&
+      (tab === 'live_announcement' ||
+        tab === 'advertisement' ||
+        tab === 'mcq_instructions')
+    ) {
       setActiveTab('dashboard');
       setSelectedSubjectId(null);
       setMobileMenuOpen(false);
@@ -4511,10 +4531,15 @@ export default function Dashboard(props: DashboardProps) {
         label: 'Advertisement',
         icon: Megaphone,
       };
+      const mcqInstItem = {
+        id: 'mcq_instructions' as NavTab,
+        label: 'Online MCQ Test Instructions',
+        icon: ClipboardList,
+      };
       if (dashboardIdx >= 0) {
-        orderedItems.splice(dashboardIdx + 1, 0, liveItem, adItem);
+        orderedItems.splice(dashboardIdx + 1, 0, liveItem, adItem, mcqInstItem);
       } else {
-        orderedItems.unshift(liveItem, adItem);
+        orderedItems.unshift(liveItem, adItem, mcqInstItem);
       }
     }
 
@@ -4537,7 +4562,12 @@ export default function Dashboard(props: DashboardProps) {
       }
       return;
     }
-    if (!isAdmin && (activeTab === 'live_announcement' || activeTab === 'advertisement')) {
+    if (
+      !isAdmin &&
+      (activeTab === 'live_announcement' ||
+        activeTab === 'advertisement' ||
+        activeTab === 'mcq_instructions')
+    ) {
       setActiveTab('dashboard');
       return;
     }
@@ -4935,38 +4965,46 @@ export default function Dashboard(props: DashboardProps) {
     : unreadApprovedAnnouncements.length;
 
   return (
-    <div className="min-h-screen w-full lg:h-screen lg:w-screen lg:overflow-hidden flex bg-[#F5F7FA] dark:bg-[#090E2B] text-[#0F172A] dark:text-white transition-colors">
-      {/* Desktop Left Sidebar with Smooth Minimize / Expand Toggle */}
-      <aside
-        aria-hidden={sidebarCollapsed}
-        className={`hidden lg:block h-full shrink-0 relative transition-all duration-300 ease-in-out ${
-          sidebarCollapsed
-            ? 'w-0 overflow-hidden pointer-events-none'
-            : 'w-[225px] xl:w-[244px]'
-        }`}
-      >
-        <div
-          className={`w-[225px] xl:w-[244px] h-full relative transition-transform duration-300 ease-in-out ${
-            sidebarCollapsed ? '-translate-x-full' : 'translate-x-0'
+    <div
+      className={`${
+        mcqFullTestMode
+          ? 'h-[100dvh] w-screen overflow-hidden'
+          : 'min-h-screen w-full lg:h-screen lg:w-screen lg:overflow-hidden'
+      } flex bg-[#F5F7FA] dark:bg-[#090E2B] text-[#0F172A] dark:text-white transition-colors`}
+    >
+      {/* Desktop Left Sidebar with Smooth Minimize / Expand Toggle (Hidden in Full Test Mode) */}
+      {!mcqFullTestMode && (
+        <aside
+          aria-hidden={sidebarCollapsed}
+          className={`hidden lg:block h-full shrink-0 relative transition-all duration-300 ease-in-out ${
+            sidebarCollapsed
+              ? 'w-0 overflow-hidden pointer-events-none'
+              : 'w-[225px] xl:w-[244px]'
           }`}
         >
-          {sidebarContent}
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed(true)}
-              aria-label="Minimize sidebar"
-              title="Minimize sidebar"
-              className="hidden lg:flex items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-30 cursor-pointer transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </aside>
+          <div
+            className={`w-[225px] xl:w-[244px] h-full relative transition-transform duration-300 ease-in-out ${
+              sidebarCollapsed ? '-translate-x-full' : 'translate-x-0'
+            }`}
+          >
+            {sidebarContent}
+            {!sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                aria-label="Minimize sidebar"
+                title="Minimize sidebar"
+                className="hidden lg:flex items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-30 cursor-pointer transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </aside>
+      )}
 
       {/* Desktop Floating Expand Arrow on Left Edge */}
-      {sidebarCollapsed && (
+      {!mcqFullTestMode && sidebarCollapsed && (
         <button
           type="button"
           onClick={() => setSidebarCollapsed(false)}
@@ -4979,41 +5017,43 @@ export default function Dashboard(props: DashboardProps) {
       )}
 
       {/* Mobile / Tablet Collapsible Drawer Sidebar with Slide Animation */}
-      <div
-        aria-hidden={!mobileMenuOpen}
-        className={`fixed inset-0 z-50 lg:hidden flex transition-opacity duration-300 ease-in-out ${
-          mobileMenuOpen
-            ? 'opacity-100 pointer-events-auto'
-            : 'opacity-0 pointer-events-none'
-        }`}
-      >
+      {!mcqFullTestMode && (
         <div
-          className="fixed inset-0 bg-black/50"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-hidden="true"
-        />
-        <aside
-          className={`relative z-10 w-[250px] max-w-[80vw] h-full transition-transform duration-300 ease-in-out ${
-            mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+          aria-hidden={!mobileMenuOpen}
+          className={`fixed inset-0 z-50 lg:hidden flex transition-opacity duration-300 ease-in-out ${
+            mobileMenuOpen
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none'
           }`}
         >
-          {sidebarContent}
-          {mobileMenuOpen && (
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="Minimize sidebar"
-              title="Minimize sidebar"
-              className="flex lg:hidden items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-20 cursor-pointer transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-          )}
-        </aside>
-      </div>
+          <div
+            className="fixed inset-0 bg-black/50"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside
+            className={`relative z-10 w-[250px] max-w-[80vw] h-full transition-transform duration-300 ease-in-out ${
+              mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+            }`}
+          >
+            {sidebarContent}
+            {mobileMenuOpen && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Minimize sidebar"
+                title="Minimize sidebar"
+                className="flex lg:hidden items-center justify-center w-6 h-11 rounded-r-xl bg-white dark:bg-[#10173D] border border-l-0 border-[#E2E8F0] dark:border-[#232D61] text-[#475569] dark:text-slate-200 hover:text-[#7C3AED] shadow-md absolute -right-6 top-1/2 -translate-y-1/2 z-20 cursor-pointer transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+          </aside>
+        </div>
+      )}
 
       {/* Mobile / Tablet Floating Expand Arrow on Left Edge */}
-      {!mobileMenuOpen && (
+      {!mcqFullTestMode && !mobileMenuOpen && (
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
@@ -5026,19 +5066,26 @@ export default function Dashboard(props: DashboardProps) {
       )}
 
       {/* Main Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 lg:h-full px-3 pt-1.5 pb-2.5 lg:px-4 lg:pt-1.5 lg:pb-3 xl:px-5 xl:pt-2 xl:pb-3 gap-1.5 xl:gap-2">
-        {/* Top Bar */}
-        <header className="h-[30px] xl:h-[34px] shrink-0 flex items-center justify-between gap-2.5">
-          <div className="flex items-center">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
-              className="lg:hidden p-1.5 rounded-lg bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#232D61] text-[#0F172A] dark:text-white"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-          </div>
+      <div
+        className={`flex-1 flex flex-col min-w-0 ${
+          mcqFullTestMode
+            ? 'h-full px-2 py-2 sm:px-3 sm:py-2.5 lg:px-4 lg:py-3 overflow-hidden'
+            : 'lg:h-full px-3 pt-1.5 pb-2.5 lg:px-4 lg:pt-1.5 lg:pb-3 xl:px-5 xl:pt-2 xl:pb-3 gap-1.5 xl:gap-2'
+        }`}
+      >
+        {/* Top Bar (Hidden during Full Test Mode) */}
+        {!mcqFullTestMode && (
+          <header className="h-[30px] xl:h-[34px] shrink-0 flex items-center justify-between gap-2.5">
+            <div className="flex items-center">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open menu"
+                className="lg:hidden p-1.5 rounded-lg bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#232D61] text-[#0F172A] dark:text-white"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Bell Icon (Hidden for Blocked Student; Golden + Shake Animation on Unread) */}
@@ -5127,6 +5174,7 @@ export default function Dashboard(props: DashboardProps) {
 
           </div>
         </header>
+        )}
 
         {/* Main Workspace Content (Full Width) */}
         <div className="flex-1 min-h-0 flex flex-col gap-2 xl:gap-2.5">
@@ -7020,9 +7068,11 @@ export default function Dashboard(props: DashboardProps) {
                     studentName={examStudentName}
                     initialTabRequest={subjectTabRequest}
                     onBack={() => {
+                      setMcqFullTestMode(false);
                       setSelectedSubjectId(null);
                       setSubjectTabRequest(null);
                     }}
+                    onGuidedTestModeChange={setMcqFullTestMode}
                     onGoToDashboard={() => handleSelectNav('dashboard')}
                     onStartBoardExam={handleStartBoardExam}
                     onOpenExamAdmin={isAdmin ? handleOpenExamAdmin : undefined}
@@ -7406,6 +7456,13 @@ export default function Dashboard(props: DashboardProps) {
             ) : isAdmin && activeTab === 'advertisement' ? (
               <Suspense fallback={<DashboardSubViewFallback />}>
                 <AdminAdvertisementSection
+                  isAdmin={isAdmin}
+                  onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'mcq_instructions' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminMcqInstructionsSection
                   isAdmin={isAdmin}
                   onBack={() => handleSelectNav('dashboard')}
                 />
