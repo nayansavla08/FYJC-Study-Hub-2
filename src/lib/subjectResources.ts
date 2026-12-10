@@ -669,30 +669,50 @@ function isMissingRpcOrTableError(message: string, code?: string): boolean {
 
 export function normalizeMcqSubjectKey(subjectId: string): string {
   const lower = (subjectId || '').trim().toLowerCase();
+  const compact = lower.replace(/[^a-z0-9]/g, '');
   if (
     lower === 'book-keeping' ||
     lower === 'book keeping' ||
     lower === 'bk' ||
     lower === 'b.k.' ||
     lower === 'b.k' ||
-    lower === 'book keeping & accountancy'
+    lower === 'book keeping & accountancy' ||
+    compact === 'bookkeeping'
   ) {
     return 'book-keeping';
   }
-  if (lower === 'economics' || lower === 'eco') return 'economics';
+  if (
+    lower === 'economics' ||
+    lower === 'eco' ||
+    lower === 'econ' ||
+    lower.includes('economic')
+  ) {
+    return 'economics';
+  }
   if (
     lower === 'ocm' ||
+    lower === 'oc' ||
+    lower === 'o.c.' ||
+    lower === 'o.c' ||
+    lower === 'o.c.m.' ||
+    lower === 'o.c.m' ||
     lower === 'organisation of commerce & management' ||
     lower === 'organisation of commerce and management' ||
-    lower === 'organisation-of-commerce-and-management'
+    lower === 'organisation-of-commerce-and-management' ||
+    lower.includes('organisation of commerce') ||
+    lower.includes('organization of commerce') ||
+    compact === 'ocm'
   ) {
     return 'ocm';
   }
   if (
     lower === 'sp' ||
     lower === 's.p.' ||
+    lower === 's.p' ||
     lower === 'secretarial practice' ||
-    lower === 'secretarial-practice'
+    lower === 'secretarial-practice' ||
+    lower.includes('secretarial practice') ||
+    compact === 'sp'
   ) {
     return 'sp';
   }

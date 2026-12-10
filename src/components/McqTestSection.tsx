@@ -78,9 +78,14 @@ interface McqTestSectionProps {
 
 const GUIDED_MCQ_SUBJECT_KEYS = new Set(['economics', 'ocm', 'sp']);
 
-function isGuidedChapterSubject(subjectId?: string): boolean {
-  const norm = normalizeMcqSubjectKey(subjectId || '');
-  return GUIDED_MCQ_SUBJECT_KEYS.has(norm);
+function isGuidedChapterSubject(
+  testSubjectId?: string,
+  propSubjectId?: string,
+  propSubjectName?: string
+): boolean {
+  return [testSubjectId, propSubjectId, propSubjectName].some((val) =>
+    GUIDED_MCQ_SUBJECT_KEYS.has(normalizeMcqSubjectKey(val || ''))
+  );
 }
 
 interface ChapterDisplayInfo {
@@ -210,6 +215,7 @@ export default function McqTestSection({
   // Filter / Admin sub-tab state
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('all');
   const [adminViewTab, setAdminViewTab] = useState<'tests' | 'results'>('tests');
+  const [previewStudentView, setPreviewStudentView] = useState(false);
   const [allResults, setAllResults] = useState<McqResultRecord[]>([]);
   const [resultsLoading, setResultsLoading] = useState(false);
   const [resultsSearch, setResultsSearch] = useState('');
@@ -328,6 +334,7 @@ export default function McqTestSection({
     submitInFlightRef.current = false;
     setShowBuilder(false);
     setEditingTest(null);
+    setPreviewStudentView(false);
     setFormSubjectId(subjectId ? normalizeMcqSubjectKey(subjectId) : 'english');
     setMcqError(null);
     setMcqSuccess(null);
@@ -446,7 +453,7 @@ export default function McqTestSection({
       !t ||
       canManage ||
       latestProgressRef.current.isResultView ||
-      !isGuidedChapterSubject(t.subjectId)
+      !isGuidedChapterSubject(t.subjectId, subjectId, subjectName)
     ) {
       return;
     }
@@ -480,7 +487,7 @@ export default function McqTestSection({
       testSubmitted ||
       canManage ||
       myAttempts[activeTest.id] ||
-      !isGuidedChapterSubject(activeTest.subjectId)
+      !isGuidedChapterSubject(activeTest.subjectId, subjectId, subjectName)
     ) {
       return;
     }
@@ -649,7 +656,11 @@ export default function McqTestSection({
 
   const startTest = async (test: McqTest, openDetailDirectly = false) => {
     setMcqError(null);
-    const useGuidedFlow = !canManage && isGuidedChapterSubject(test.subjectId);
+    const useGuidedFlow = isGuidedChapterSubject(
+      test.subjectId,
+      subjectId,
+      subjectName
+    );
 
     if (!canManage) {
       setCheckingTestId(test.id);
@@ -692,6 +703,9 @@ export default function McqTestSection({
       }
 
       setCheckingTestId(null);
+    } else if (useGuidedFlow) {
+      setStartPopup({ test, savedProgress: null });
+      return;
     }
 
     setActiveTest(test);
@@ -1127,9 +1141,14 @@ export default function McqTestSection({
     const isLocked = Boolean(lockedAttempt);
     const isChecking = checkingTestId === test.id;
 
+    const effectiveStudentView = !canManage || previewStudentView;
+
     // PART 1: Clean Student List View for Economics, OCM, and SP
     // Shows ONLY Chapter Number + Chapter Name and [Start Test] (or [View Test] if already attempted)
-    if (!canManage && isGuidedChapterSubject(test.subjectId)) {
+    if (
+      effectiveStudentView &&
+      isGuidedChapterSubject(test.subjectId, subjectId, subjectName)
+    ) {
       const chapterInfo = formatMcqChapterDisplay(test.title);
       return (
         <div
@@ -1333,8 +1352,8 @@ export default function McqTestSection({
       (q) => typeof selectedAnswers[q.id] === 'number'
     ).length;
 
-    // GUIDED STUDENT FLOW (Economics, OCM, SP): Parts 3, 4, 5
-    if (!canManage && isGuidedChapterSubject(activeTest.subjectId)) {
+    // GUIDED FLOW (Economics, OCM, SP): Parts 3, 4, 5 (for Students and Admin Preview)
+    if (isGuidedChapterSubject(activeTest.subjectId, subjectId, subjectName)) {
       const chapterInfo = formatMcqChapterDisplay(activeTest.title);
       const safeIdx = Math.min(Math.max(0, activeQuestionIdx), Math.max(0, totalQuestions - 1));
       const currentQ = activeTest.questions[safeIdx];
@@ -2185,17 +2204,20 @@ export default function McqTestSection({
       </div>
     ) : canManage ? (
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setAdminViewTab('tests')}
+            onClick={() => {
+              setPreviewStudentView(false);
+              setAdminViewTab('tests');
+            }}
             className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
-              adminViewTab === 'tests'
+              adminViewTab === 'tests' && !previewStudentView
                 ? 'text-white'
                 : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
             }`}
             style={
-              adminViewTab === 'tests'
+              adminViewTab === 'tests' && !previewStudentView
                 ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
                 : undefined
             }
@@ -2205,6 +2227,7 @@ export default function McqTestSection({
           <button
             type="button"
             onClick={() => {
+              setPreviewStudentView(false);
               setAdminViewTab('results');
               void loadResults();
             }}
@@ -2221,11 +2244,35 @@ export default function McqTestSection({
           >
             Student Results ({allResults.length})
           </button>
+          {isGuidedChapterSubject(undefined, subjectId, subjectName) && (
+            <button
+              type="button"
+              onClick={() => {
+                setAdminViewTab('tests');
+                setShowBuilder(false);
+                setPreviewStudentView((prev) => !prev);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+                previewStudentView && adminViewTab === 'tests'
+                  ? 'text-white'
+                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+              }`}
+              style={
+                previewStudentView && adminViewTab === 'tests'
+                  ? { background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)' }
+                  : undefined
+              }
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>{previewStudentView ? 'Student View (On)' : 'Student View'}</span>
+            </button>
+          )}
         </div>
 
         <button
           type="button"
           onClick={() => {
+            setPreviewStudentView(false);
             if (showBuilder) {
               setShowBuilder(false);
               resetBuilder();

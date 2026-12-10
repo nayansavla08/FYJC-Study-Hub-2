@@ -302,6 +302,8 @@ export function isMcqSubjectTabLabel(label: string): boolean {
   ) {
     return true;
   }
+  const collapsed = norm.replace(/\s+/g, '');
+  if (collapsed.includes('mcq')) return true;
   return /\bmcqs?\b/.test(norm);
 }
 
