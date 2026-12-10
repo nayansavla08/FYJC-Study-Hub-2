@@ -129,14 +129,6 @@ export default function AdminMcqInstructionsSection({
       }))
       .filter((p) => p.instructionText.length > 0);
 
-    if (!titleTemplate.trim() || !introTemplate.trim() || !summaryTemplate.trim()) {
-      setFeedback({
-        type: 'error',
-        text: 'Title, Start Test notice line, and Test Details line cannot be empty.',
-      });
-      return;
-    }
-
     const payload: McqTestInstructionsConfig = {
       titleTemplate: titleTemplate.trim(),
       introTemplate: introTemplate.trim(),
@@ -274,7 +266,7 @@ export default function AdminMcqInstructionsSection({
 
               <div>
                 <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
-                  Title Line
+                  Title Line <span className="font-normal">(Optional — leave blank to hide)</span>
                 </label>
                 <input
                   type="text"
@@ -283,13 +275,14 @@ export default function AdminMcqInstructionsSection({
                     setTitleTemplate(e.target.value);
                     setFeedback(null);
                   }}
+                  placeholder="Optional: e.g. Dear [Student Name],"
                   className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                 />
               </div>
 
               <div>
                 <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
-                  Chapter Intro Line
+                  Chapter Intro Line <span className="font-normal">(Optional — leave blank to hide)</span>
                 </label>
                 <input
                   type="text"
@@ -298,13 +291,14 @@ export default function AdminMcqInstructionsSection({
                     setIntroTemplate(e.target.value);
                     setFeedback(null);
                   }}
+                  placeholder="Optional: e.g. You are about to start the test for [Chapter]."
                   className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                 />
               </div>
 
               <div>
                 <label className="block text-[11.5px] font-bold text-[#64748B] dark:text-slate-300 mb-1">
-                  Questions / Minutes / Marks Line
+                  Questions / Minutes / Marks Line <span className="font-normal">(Optional — leave blank to hide)</span>
                 </label>
                 <textarea
                   rows={2}
@@ -313,6 +307,7 @@ export default function AdminMcqInstructionsSection({
                     setSummaryTemplate(e.target.value);
                     setFeedback(null);
                   }}
+                  placeholder="Optional: e.g. This test contains [Questions] Questions..."
                   className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                 />
               </div>
@@ -405,50 +400,92 @@ export default function AdminMcqInstructionsSection({
                 Live Student Popup Preview
               </div>
 
-              <div className="rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-md p-5 space-y-3.5">
-                <h3 className="text-[16.5px] font-extrabold text-[#0F172A] dark:text-white">
-                  {interpolateMcqInstructionText(titleTemplate, previewVars)}
-                </h3>
-                <div className="space-y-2.5 text-[13px] text-[#334155] dark:text-slate-200 leading-relaxed">
-                  <p>{interpolateMcqInstructionText(introTemplate, previewVars)}</p>
-                  <p className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 font-medium text-[#0F172A] dark:text-white">
-                    {interpolateMcqInstructionText(summaryTemplate, previewVars)}
-                  </p>
-                  {points.filter((p) => p.instructionText.trim()).length > 0 && (
-                    <div>
-                      <div className="font-bold text-[#0F172A] dark:text-white mb-1">
-                        Important Instructions:
+              {(() => {
+                const previewTitle = interpolateMcqInstructionText(
+                  titleTemplate,
+                  previewVars
+                ).trim();
+                const rawPreviewIntro = interpolateMcqInstructionText(
+                  introTemplate,
+                  previewVars
+                ).trim();
+                const previewIntro = previewTitle
+                  ? rawPreviewIntro
+                      .replace(
+                        new RegExp(
+                          `^\\s*dear\\s+${previewVars.studentName.replace(
+                            /[.*+?^${}()|[\]\\]/g,
+                            '\\$&'
+                          )}\\s*,?\\s*`,
+                          'i'
+                        ),
+                        ''
+                      )
+                      .trim()
+                  : rawPreviewIntro;
+                const previewSummary = interpolateMcqInstructionText(
+                  summaryTemplate,
+                  previewVars
+                ).trim();
+                const previewPoints = points
+                  .map((p) => ({
+                    ...p,
+                    text: interpolateMcqInstructionText(
+                      p.instructionText,
+                      previewVars
+                    ).trim(),
+                  }))
+                  .filter((p) => p.text.length > 0);
+                const hasBody = Boolean(
+                  previewIntro || previewSummary || previewPoints.length > 0
+                );
+
+                return (
+                  <div className="rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-md p-5 space-y-3.5">
+                    {previewTitle && (
+                      <h3 className="text-[16.5px] font-extrabold text-[#0F172A] dark:text-white">
+                        {previewTitle}
+                      </h3>
+                    )}
+                    {hasBody && (
+                      <div className="space-y-2.5 text-[13px] text-[#334155] dark:text-slate-200 leading-relaxed">
+                        {previewIntro && <p>{previewIntro}</p>}
+                        {previewSummary && (
+                          <p className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 font-medium text-[#0F172A] dark:text-white">
+                            {previewSummary}
+                          </p>
+                        )}
+                        {previewPoints.length > 0 && (
+                          <div>
+                            <div className="font-bold text-[#0F172A] dark:text-white mb-1">
+                              Important Instructions:
+                            </div>
+                            <ol className="list-decimal list-inside space-y-1 text-[12.5px]">
+                              {previewPoints.map((p) => (
+                                <li key={p.id}>{p.text}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
                       </div>
-                      <ol className="list-decimal list-inside space-y-1 text-[12.5px]">
-                        {points
-                          .filter((p) => p.instructionText.trim())
-                          .map((p) => (
-                            <li key={p.id}>
-                              {interpolateMcqInstructionText(
-                                p.instructionText,
-                                previewVars
-                              )}
-                            </li>
-                          ))}
-                      </ol>
+                    )}
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#253066]">
+                      <span className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white">
+                        Cancel
+                      </span>
+                      <span
+                        className="px-4 py-1.5 rounded-lg text-[12.5px] font-extrabold text-white"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        Begin Test
+                      </span>
                     </div>
-                  )}
-                </div>
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#253066]">
-                  <span className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white">
-                    Cancel
-                  </span>
-                  <span
-                    className="px-4 py-1.5 rounded-lg text-[12.5px] font-extrabold text-white"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
-                  >
-                    Begin Test
-                  </span>
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

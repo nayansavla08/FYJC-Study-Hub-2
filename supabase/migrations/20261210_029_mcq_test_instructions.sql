@@ -96,7 +96,9 @@ begin
     i.is_active,
     i.updated_at
   from public.mcq_test_instructions i
-  where v_is_admin or i.is_active = true
+  where v_is_admin
+     or i.row_type in ('title', 'intro', 'summary')
+     or i.is_active = true
   order by i."order" asc, i.created_at asc, i.id asc;
 end;
 $$;
@@ -138,12 +140,16 @@ begin
     end if;
 
     v_text := trim(coalesce(v_item ->> 'instruction_text', ''));
-    if v_text = '' then
+    if v_type = 'point' and v_text = '' then
       continue;
     end if;
 
     v_order := coalesce(nullif(v_item ->> 'order', '')::integer, 1);
-    v_active := coalesce((v_item ->> 'is_active')::boolean, true);
+    if v_type in ('title', 'intro', 'summary') then
+      v_active := true;
+    else
+      v_active := coalesce((v_item ->> 'is_active')::boolean, true);
+    end if;
 
     insert into public.mcq_test_instructions (
       row_type,

@@ -685,6 +685,7 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
     lower === 'economics' ||
     lower === 'eco' ||
     lower === 'econ' ||
+    compact === 'eco' ||
     lower.includes('economic')
   ) {
     return 'economics';
@@ -701,7 +702,8 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
     lower === 'organisation-of-commerce-and-management' ||
     lower.includes('organisation of commerce') ||
     lower.includes('organization of commerce') ||
-    compact === 'ocm'
+    compact === 'ocm' ||
+    compact === 'oc'
   ) {
     return 'ocm';
   }
@@ -711,7 +713,7 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
     lower === 's.p' ||
     lower === 'secretarial practice' ||
     lower === 'secretarial-practice' ||
-    lower.includes('secretarial practice') ||
+    lower.includes('secretarial') ||
     compact === 'sp'
   ) {
     return 'sp';
@@ -2438,15 +2440,15 @@ function normalizeMcqInstructionsConfig(raw: unknown): McqTestInstructionsConfig
 
   const obj = raw as Record<string, unknown>;
   const titleTemplate =
-    typeof obj.titleTemplate === 'string' && obj.titleTemplate.trim()
+    typeof obj.titleTemplate === 'string'
       ? obj.titleTemplate.trim()
       : DEFAULT_MCQ_TEST_INSTRUCTIONS.titleTemplate;
   const introTemplate =
-    typeof obj.introTemplate === 'string' && obj.introTemplate.trim()
+    typeof obj.introTemplate === 'string'
       ? obj.introTemplate.trim()
       : DEFAULT_MCQ_TEST_INSTRUCTIONS.introTemplate;
   const summaryTemplate =
-    typeof obj.summaryTemplate === 'string' && obj.summaryTemplate.trim()
+    typeof obj.summaryTemplate === 'string'
       ? obj.summaryTemplate.trim()
       : DEFAULT_MCQ_TEST_INSTRUCTIONS.summaryTemplate;
 
@@ -2491,16 +2493,15 @@ function normalizeMcqInstructionsConfig(raw: unknown): McqTestInstructionsConfig
 function rowsToMcqInstructionsConfig(
   rows: Record<string, unknown>[]
 ): McqTestInstructionsConfig {
-  let titleTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.titleTemplate;
-  let introTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.introTemplate;
-  let summaryTemplate = DEFAULT_MCQ_TEST_INSTRUCTIONS.summaryTemplate;
+  let titleTemplate = '';
+  let introTemplate = '';
+  let summaryTemplate = '';
   const points: McqTestInstructionItem[] = [];
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const rowText =
       typeof r.instruction_text === 'string' ? r.instruction_text.trim() : '';
-    if (!rowText) continue;
     const orderNum =
       typeof r.order === 'number' && Number.isFinite(r.order) ? r.order : i + 1;
     const isActive = r.is_active === false ? false : true;
@@ -2517,12 +2518,12 @@ function rowsToMcqInstructionsConfig(
         : 'point';
 
     if (inferredType === 'title') {
-      if (isActive) titleTemplate = rowText;
+      titleTemplate = isActive ? rowText : '';
     } else if (inferredType === 'intro') {
-      if (isActive) introTemplate = rowText;
+      introTemplate = isActive ? rowText : '';
     } else if (inferredType === 'summary') {
-      if (isActive) summaryTemplate = rowText;
-    } else if (isActive) {
+      summaryTemplate = isActive ? rowText : '';
+    } else if (isActive && rowText) {
       points.push({
         id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `inst-${i + 1}`,
         rowType: 'point',
@@ -2614,7 +2615,6 @@ export async function fetchMcqTestInstructions(): Promise<{
     const directRes = await supabase
       .from('mcq_test_instructions')
       .select('id, row_type, instruction_text, "order", is_active')
-      .eq('is_active', true)
       .order('order', { ascending: true });
 
     if (!directRes.error && Array.isArray(directRes.data) && directRes.data.length > 0) {

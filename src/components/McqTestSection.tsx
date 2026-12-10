@@ -276,8 +276,10 @@ export default function McqTestSection({
   const [submittedResult, setSubmittedResult] = useState<McqSubmissionResult | null>(null);
   const [showDetailResultList, setShowDetailResultList] = useState(false);
   const [lastSavedFeedback, setLastSavedFeedback] = useState<string | null>(null);
+  const [copyWarningVisible, setCopyWarningVisible] = useState(false);
   const submitInFlightRef = useRef(false);
   const savedFeedbackTimerRef = useRef<number | null>(null);
+  const copyWarningTimerRef = useRef<number | null>(null);
   const latestProgressRef = useRef<{
     activeTest: McqTest | null;
     selectedAnswers: Record<string, number>;
@@ -419,7 +421,7 @@ export default function McqTestSection({
     };
   }, []);
 
-  // Notify parent layout (SubjectDetailView -> Dashboard) when distraction-free Full Test Mode is active
+  // Notify parent layout (SubjectDetailView -> Dashboard) during active test AND result view until [Back to MCQ Test]
   const isGuidedTestRunning = Boolean(
     activeTest &&
       isGuidedChapterSubject(activeTest.subjectId, subjectId, subjectName) &&
@@ -427,9 +429,14 @@ export default function McqTestSection({
       !(!canManage && myAttempts[activeTest.id])
   );
 
+  const isGuidedFullShell = Boolean(
+    activeTest &&
+      isGuidedChapterSubject(activeTest.subjectId, subjectId, subjectName)
+  );
+
   useEffect(() => {
-    onGuidedTestModeChange?.(isGuidedTestRunning);
-  }, [isGuidedTestRunning, onGuidedTestModeChange]);
+    onGuidedTestModeChange?.(isGuidedFullShell);
+  }, [isGuidedFullShell, onGuidedTestModeChange]);
 
   useEffect(() => {
     return () => {
@@ -446,6 +453,108 @@ export default function McqTestSection({
     };
     window.addEventListener('popstate', handleActivePopState);
     return () => window.removeEventListener('popstate', handleActivePopState);
+  }, [isGuidedTestRunning]);
+
+  // Strict Anti-Copy / Anti-Cheat protection ONLY during active test screen
+  useEffect(() => {
+    if (!isGuidedTestRunning) {
+      setCopyWarningVisible(false);
+      return;
+    }
+
+    const showCopyWarning = () => {
+      setCopyWarningVisible(true);
+      if (copyWarningTimerRef.current !== null) {
+        window.clearTimeout(copyWarningTimerRef.current);
+      }
+      copyWarningTimerRef.current = window.setTimeout(() => {
+        copyWarningTimerRef.current = null;
+        setCopyWarningVisible(false);
+      }, 3000);
+    };
+
+    const clearAnySelection = () => {
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // Ignore selection API errors
+      }
+    };
+
+    const blockClipboardAndWarn = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearAnySelection();
+      showCopyWarning();
+    };
+
+    const blockSelection = (e: Event) => {
+      e.preventDefault();
+      clearAnySelection();
+    };
+
+    const handleKeyGuard = (e: KeyboardEvent) => {
+      const lowerKey = (e.key || '').toLowerCase();
+      const isModifier = e.ctrlKey || e.metaKey;
+      const isBlockedShortcut =
+        isModifier &&
+        (lowerKey === 'c' ||
+          lowerKey === 'x' ||
+          lowerKey === 'a' ||
+          lowerKey === 'v' ||
+          lowerKey === 'p' ||
+          lowerKey === 's' ||
+          lowerKey === 'u');
+      const isPrintScreen =
+        e.key === 'PrintScreen' ||
+        e.code === 'PrintScreen' ||
+        e.keyCode === 44;
+      const isScreenshotChord =
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        (lowerKey === '3' ||
+          lowerKey === '4' ||
+          lowerKey === '5' ||
+          lowerKey === 's');
+
+      if (isBlockedShortcut || isPrintScreen || isScreenshotChord) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearAnySelection();
+        if (isPrintScreen && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText('').catch(() => {});
+        }
+        showCopyWarning();
+      }
+    };
+
+    document.body.classList.add('select-none');
+    clearAnySelection();
+
+    document.addEventListener('contextmenu', blockClipboardAndWarn, true);
+    document.addEventListener('copy', blockClipboardAndWarn, true);
+    document.addEventListener('cut', blockClipboardAndWarn, true);
+    document.addEventListener('paste', blockClipboardAndWarn, true);
+    document.addEventListener('selectstart', blockSelection, true);
+    document.addEventListener('dragstart', blockSelection, true);
+    window.addEventListener('keydown', handleKeyGuard, true);
+    window.addEventListener('keyup', handleKeyGuard, true);
+
+    return () => {
+      document.body.classList.remove('select-none');
+      if (copyWarningTimerRef.current !== null) {
+        window.clearTimeout(copyWarningTimerRef.current);
+        copyWarningTimerRef.current = null;
+      }
+      document.removeEventListener('contextmenu', blockClipboardAndWarn, true);
+      document.removeEventListener('copy', blockClipboardAndWarn, true);
+      document.removeEventListener('cut', blockClipboardAndWarn, true);
+      document.removeEventListener('paste', blockClipboardAndWarn, true);
+      document.removeEventListener('selectstart', blockSelection, true);
+      document.removeEventListener('dragstart', blockSelection, true);
+      window.removeEventListener('keydown', handleKeyGuard, true);
+      window.removeEventListener('keyup', handleKeyGuard, true);
+    };
   }, [isGuidedTestRunning]);
 
   // Guard browser Back button after submitting a test so student cannot return to questions
@@ -1436,7 +1545,7 @@ export default function McqTestSection({
         const unattemptedCount = Math.max(0, activeResult.total - activeResult.attempted);
 
         return (
-          <div className="flex-1 min-h-0 flex flex-col gap-3">
+          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto pr-0.5">
             {mcqError && (
               <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3.5 py-2 text-[12px] font-medium text-red-700 dark:text-red-300 shrink-0">
                 {mcqError}
@@ -1459,7 +1568,7 @@ export default function McqTestSection({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to Tests</span>
+                <span>Back to MCQ Test</span>
               </button>
             </div>
 
@@ -1514,7 +1623,7 @@ export default function McqTestSection({
 
             {/* PART 5: VIEW YOUR RESULT - DETAIL LIST */}
             {showDetailResultList && (
-              <div className="space-y-3">
+              <div className="space-y-3 pb-2">
                 <div className="text-[14px] font-bold text-[#0F172A] dark:text-white px-0.5">
                   Question-wise Result Details
                 </div>
@@ -1612,15 +1721,62 @@ export default function McqTestSection({
                     </div>
                   );
                 })}
+
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={exitTestToList}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shadow-sm"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back to MCQ Test</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
         );
       }
 
-      // PART 3: FULL TEST MODE — ONE QUESTION PER SCREEN, NO SCROLL, NO EXIT
+      // PART 3: FULL TEST MODE — ONE QUESTION PER SCREEN, NO SCROLL, NO EXIT, STRICT ANTI-COPY
       return (
-        <div className="flex-1 min-h-0 h-full flex flex-col justify-between gap-2 sm:gap-2.5 overflow-hidden">
+        <div
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setCopyWarningVisible(true);
+            if (copyWarningTimerRef.current !== null) {
+              window.clearTimeout(copyWarningTimerRef.current);
+            }
+            copyWarningTimerRef.current = window.setTimeout(() => {
+              copyWarningTimerRef.current = null;
+              setCopyWarningVisible(false);
+            }, 3000);
+          }}
+          onCopy={(e) => {
+            e.preventDefault();
+            setCopyWarningVisible(true);
+          }}
+          onCut={(e) => {
+            e.preventDefault();
+            setCopyWarningVisible(true);
+          }}
+          onPaste={(e) => {
+            e.preventDefault();
+            setCopyWarningVisible(true);
+          }}
+          onDragStart={(e) => e.preventDefault()}
+          className="flex-1 min-h-0 h-full flex flex-col justify-between gap-2 sm:gap-2.5 overflow-hidden select-none [&_*]:select-none"
+        >
+          {copyWarningVisible && (
+            <div
+              role="alert"
+              className="rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 px-3.5 py-1.5 text-[12px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-2 shrink-0"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Copying is not allowed during test.</span>
+            </div>
+          )}
+
           {mcqError && (
             <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-1.5 text-[11.5px] font-medium text-red-700 dark:text-red-300 shrink-0">
               {mcqError}
@@ -1633,18 +1789,16 @@ export default function McqTestSection({
               {chapterInfo.displayTitle}
             </h3>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <div
-                aria-label="Remaining time"
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-[13.5px] font-extrabold tabular-nums shadow-sm ${
-                  remainingSeconds <= 60
-                    ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-700 text-red-600 dark:text-red-300'
-                    : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD]'
-                }`}
-              >
-                <Clock className="w-4 h-4 shrink-0" />
-                <span>{formatTimer(remainingSeconds)}</span>
-              </div>
+            <div
+              aria-label="Remaining time"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-[13.5px] font-extrabold tabular-nums shadow-sm shrink-0 ${
+                remainingSeconds <= 60
+                  ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-700 text-red-600 dark:text-red-300'
+                  : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD]'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>{formatTimer(remainingSeconds)}</span>
             </div>
           </div>
 
@@ -2996,70 +3150,109 @@ export default function McqTestSection({
               minutesCount: tMins,
               marksCount: mCount,
             };
+            const escapedName = resolvedStudentName.replace(
+              /[.*+?^${}()|[\]\\]/g,
+              '\\$&'
+            );
             const renderedTitle = interpolateMcqInstructionText(
               instructionsConfig.titleTemplate,
               vars
-            );
-            const renderedIntro = interpolateMcqInstructionText(
+            ).trim();
+            const rawRenderedIntro = interpolateMcqInstructionText(
               instructionsConfig.introTemplate,
               vars
-            );
+            ).trim();
+            // Ensure Student Name never duplicates below the top bold greeting line
+            const renderedIntro = renderedTitle
+              ? rawRenderedIntro
+                  .replace(
+                    new RegExp(`^\\s*dear\\s+${escapedName}\\s*,?\\s*`, 'i'),
+                    ''
+                  )
+                  .replace(/^\s*dear\s+[^,\n]+,?\s*/i, (m) =>
+                    renderedTitle.toLowerCase().startsWith('dear') ? '' : m
+                  )
+                  .trim()
+              : rawRenderedIntro;
             const renderedSummary = interpolateMcqInstructionText(
               instructionsConfig.summaryTemplate,
               vars
-            );
-            const activePoints = instructionsConfig.points.filter(
-              (pt) => pt.isActive && pt.instructionText.trim().length > 0
+            ).trim();
+            const activePoints = instructionsConfig.points
+              .filter((pt) => pt.isActive)
+              .map((pt) => ({
+                ...pt,
+                renderedText: interpolateMcqInstructionText(
+                  pt.instructionText,
+                  vars
+                ).trim(),
+              }))
+              .filter((pt) => pt.renderedText.length > 0);
+            const hasBodyContent = Boolean(
+              renderedIntro ||
+                renderedSummary ||
+                activePoints.length > 0 ||
+                (hasSavedResume && startPopup.savedProgress)
             );
 
             return (
               <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 sm:p-6 space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <h3 className="text-[17px] font-extrabold text-[#0F172A] dark:text-white">
-                    {renderedTitle}
-                  </h3>
+                <div
+                  className={`flex items-start gap-3 ${
+                    renderedTitle ? 'justify-between' : 'justify-end'
+                  }`}
+                >
+                  {renderedTitle && (
+                    <h3 className="text-[17px] font-extrabold text-[#0F172A] dark:text-white">
+                      {renderedTitle}
+                    </h3>
+                  )}
                   <button
                     type="button"
                     onClick={() => setStartPopup(null)}
                     aria-label="Close"
-                    className="p-1 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:text-slate-300 dark:hover:text-white cursor-pointer"
+                    className="p-1 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:text-slate-300 dark:hover:text-white cursor-pointer shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="space-y-3 text-[13.5px] text-[#334155] dark:text-slate-200 leading-relaxed">
-                  <p className="font-medium text-[#0F172A] dark:text-white">
-                    {renderedIntro}
-                  </p>
+                {hasBodyContent && (
+                  <div className="space-y-3 text-[13.5px] text-[#334155] dark:text-slate-200 leading-relaxed">
+                    {renderedIntro && (
+                      <p className="font-medium text-[#0F172A] dark:text-white">
+                        {renderedIntro}
+                      </p>
+                    )}
 
-                  <p className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 font-medium text-[#0F172A] dark:text-white">
-                    {renderedSummary}
-                  </p>
+                    {renderedSummary && (
+                      <p className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3.5 py-2.5 font-medium text-[#0F172A] dark:text-white">
+                        {renderedSummary}
+                      </p>
+                    )}
 
-                  {activePoints.length > 0 && (
-                    <div>
-                      <div className="font-bold text-[#0F172A] dark:text-white mb-1">
-                        Important Instructions:
+                    {activePoints.length > 0 && (
+                      <div>
+                        <div className="font-bold text-[#0F172A] dark:text-white mb-1">
+                          Important Instructions:
+                        </div>
+                        <ol className="list-decimal list-inside space-y-1 text-[13px]">
+                          {activePoints.map((pt) => (
+                            <li key={pt.id}>{pt.renderedText}</li>
+                          ))}
+                        </ol>
                       </div>
-                      <ol className="list-decimal list-inside space-y-1 text-[13px]">
-                        {activePoints.map((pt) => (
-                          <li key={pt.id}>
-                            {interpolateMcqInstructionText(pt.instructionText, vars)}
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
+                    )}
 
-                  {hasSavedResume && startPopup.savedProgress && (
-                    <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3 py-2 text-[12.5px] font-semibold text-blue-800 dark:text-blue-200">
-                      Auto-saved progress found ({savedCount} answered,{' '}
-                      {formatTimer(startPopup.savedProgress.remainingSeconds)} left). Your
-                      progress will resume automatically.
-                    </div>
-                  )}
-                </div>
+                    {hasSavedResume && startPopup.savedProgress && (
+                      <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3 py-2 text-[12.5px] font-semibold text-blue-800 dark:text-blue-200">
+                        Auto-saved progress found ({savedCount} answered,{' '}
+                        {formatTimer(startPopup.savedProgress.remainingSeconds)} left). Your
+                        progress will resume automatically.
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E2E8F0] dark:border-[#253066]">
                   <button
