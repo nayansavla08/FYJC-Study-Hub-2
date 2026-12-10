@@ -13,6 +13,8 @@ export interface GoogleClassroomTabLabels {
   subjectId: string;
   notesTabLabel: string;
   videosTabLabel: string;
+  notesTabVisible?: boolean;
+  videosTabVisible?: boolean;
   updatedAt?: string;
 }
 
@@ -523,23 +525,92 @@ export async function fetchGoogleClassroomTabLabels(
     subjectId,
     notesTabLabel: DEFAULT_NOTES_TAB_LABEL,
     videosTabLabel: DEFAULT_VIDEOS_TAB_LABEL,
+    notesTabVisible: true,
+    videosTabVisible: true,
   };
 
   if (!supabase) {
     const localMap = readLocalTabLabelsMap();
-    return localMap[subjectId] || defaults;
+    const local = localMap[subjectId];
+    return local
+      ? {
+          ...defaults,
+          ...local,
+          notesTabVisible: local.notesTabVisible !== false,
+          videosTabVisible: local.videosTabVisible !== false,
+        }
+      : defaults;
   }
 
   if (!(await ensureAuthenticatedSupabaseSession())) {
     return defaults;
   }
 
-  // 1. Dedicated google_classroom_tab_settings table
-  let { data, error } = await supabase
+  // Also check sentinel JSON for visibility flags when migration 031 columns aren't added yet
+  let sentinelNotesVisible: boolean | undefined;
+  let sentinelVideosVisible: boolean | undefined;
+  let sentinelNotesLabel: string | undefined;
+  let sentinelVideosLabel: string | undefined;
+  let sentinelUpdatedAt: string | undefined;
+  try {
+    const { data: sentinelMeta } = await supabase
+      .from('exam_portions')
+      .select('instructions, updated_at')
+      .eq('subject_id', `${GC_TAB_SENTINEL_PREFIX}${subjectId}`)
+      .maybeSingle();
+    if (sentinelMeta && typeof sentinelMeta.instructions === 'string') {
+      const parsed = JSON.parse(sentinelMeta.instructions) as {
+        notesTabLabel?: string;
+        videosTabLabel?: string;
+        notesTabVisible?: unknown;
+        videosTabVisible?: unknown;
+      };
+      if (typeof parsed.notesTabLabel === 'string' && parsed.notesTabLabel.trim()) {
+        sentinelNotesLabel = parsed.notesTabLabel.trim();
+      }
+      if (typeof parsed.videosTabLabel === 'string' && parsed.videosTabLabel.trim()) {
+        sentinelVideosLabel = parsed.videosTabLabel.trim();
+      }
+      if (typeof parsed.notesTabVisible === 'boolean') {
+        sentinelNotesVisible = parsed.notesTabVisible;
+      }
+      if (typeof parsed.videosTabVisible === 'boolean') {
+        sentinelVideosVisible = parsed.videosTabVisible;
+      }
+      sentinelUpdatedAt =
+        typeof sentinelMeta.updated_at === 'string' ? sentinelMeta.updated_at : undefined;
+    }
+  } catch {
+    // Ignore sentinel read error
+  }
+
+  // 1. Dedicated google_classroom_tab_settings table (with optional visibility columns)
+  let rowData: Record<string, unknown> | null = null;
+  let error: { message: string; code?: string } | null = null;
+
+  const fullAttempt = await supabase
     .from('google_classroom_tab_settings')
-    .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
+    .select(
+      'subject_id, notes_tab_label, videos_tab_label, notes_tab_visible, videos_tab_visible, updated_at'
+    )
     .eq('subject_id', subjectId)
     .maybeSingle();
+
+  if (
+    fullAttempt.error &&
+    isMissingRelationOrColumn(fullAttempt.error.message, fullAttempt.error.code)
+  ) {
+    const legacyAttempt = await supabase
+      .from('google_classroom_tab_settings')
+      .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
+      .eq('subject_id', subjectId)
+      .maybeSingle();
+    rowData = (legacyAttempt.data as Record<string, unknown> | null) ?? null;
+    error = legacyAttempt.error;
+  } else {
+    rowData = (fullAttempt.data as Record<string, unknown> | null) ?? null;
+    error = fullAttempt.error;
+  }
 
   if (error && isPermissionDeniedError(error)) {
     const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: null }));
@@ -549,57 +620,51 @@ export async function fetchGoogleClassroomTabLabels(
         .select('subject_id, notes_tab_label, videos_tab_label, updated_at')
         .eq('subject_id', subjectId)
         .maybeSingle();
-      data = retry.data;
+      rowData = (retry.data as Record<string, unknown> | null) ?? null;
       error = retry.error;
     }
   }
 
-  if (!error && data) {
+  if (!error && rowData) {
     const normalized: GoogleClassroomTabLabels = {
       subjectId,
       notesTabLabel:
-        typeof data.notes_tab_label === 'string' && data.notes_tab_label.trim()
-          ? data.notes_tab_label.trim()
-          : DEFAULT_NOTES_TAB_LABEL,
+        typeof rowData.notes_tab_label === 'string' && rowData.notes_tab_label.trim()
+          ? rowData.notes_tab_label.trim()
+          : sentinelNotesLabel || DEFAULT_NOTES_TAB_LABEL,
       videosTabLabel:
-        typeof data.videos_tab_label === 'string' && data.videos_tab_label.trim()
-          ? data.videos_tab_label.trim()
-          : DEFAULT_VIDEOS_TAB_LABEL,
-      updatedAt: typeof data.updated_at === 'string' ? data.updated_at : undefined,
+        typeof rowData.videos_tab_label === 'string' && rowData.videos_tab_label.trim()
+          ? rowData.videos_tab_label.trim()
+          : sentinelVideosLabel || DEFAULT_VIDEOS_TAB_LABEL,
+      notesTabVisible:
+        typeof rowData.notes_tab_visible === 'boolean'
+          ? rowData.notes_tab_visible
+          : sentinelNotesVisible !== undefined
+          ? sentinelNotesVisible
+          : true,
+      videosTabVisible:
+        typeof rowData.videos_tab_visible === 'boolean'
+          ? rowData.videos_tab_visible
+          : sentinelVideosVisible !== undefined
+          ? sentinelVideosVisible
+          : true,
+      updatedAt: typeof rowData.updated_at === 'string' ? rowData.updated_at : sentinelUpdatedAt,
     };
     writeLocalTabLabels(normalized);
     return normalized;
   }
 
-  // 2. Graceful sentinel fallback on exam_portions before migration 019 runs
-  if (error && isMissingRelationOrColumn(error.message, error.code)) {
-    const { data: sentinel } = await supabase
-      .from('exam_portions')
-      .select('instructions, updated_at')
-      .eq('subject_id', `${GC_TAB_SENTINEL_PREFIX}${subjectId}`)
-      .maybeSingle();
-
-    if (sentinel && typeof sentinel.instructions === 'string') {
-      try {
-        const parsed = JSON.parse(sentinel.instructions) as {
-          notesTabLabel?: string;
-          videosTabLabel?: string;
-        };
-        const normalized: GoogleClassroomTabLabels = {
-          subjectId,
-          notesTabLabel: parsed.notesTabLabel?.trim() || DEFAULT_NOTES_TAB_LABEL,
-          videosTabLabel: parsed.videosTabLabel?.trim() || DEFAULT_VIDEOS_TAB_LABEL,
-          updatedAt:
-            typeof sentinel.updated_at === 'string'
-              ? sentinel.updated_at
-              : undefined,
-        };
-        writeLocalTabLabels(normalized);
-        return normalized;
-      } catch {
-        // Ignore parse error
-      }
-    }
+  if (sentinelNotesLabel || sentinelVideosLabel || sentinelNotesVisible !== undefined || sentinelVideosVisible !== undefined) {
+    const normalized: GoogleClassroomTabLabels = {
+      subjectId,
+      notesTabLabel: sentinelNotesLabel || DEFAULT_NOTES_TAB_LABEL,
+      videosTabLabel: sentinelVideosLabel || DEFAULT_VIDEOS_TAB_LABEL,
+      notesTabVisible: sentinelNotesVisible !== false,
+      videosTabVisible: sentinelVideosVisible !== false,
+      updatedAt: sentinelUpdatedAt,
+    };
+    writeLocalTabLabels(normalized);
+    return normalized;
   }
 
   return defaults;
@@ -608,22 +673,47 @@ export async function fetchGoogleClassroomTabLabels(
 export async function saveGoogleClassroomTabLabels(
   subjectId: string,
   notesTabLabel: string,
-  videosTabLabel: string
+  videosTabLabel: string,
+  visibility?: {
+    notesTabVisible?: boolean;
+    videosTabVisible?: boolean;
+  }
 ): Promise<{ ok: boolean; labels: GoogleClassroomTabLabels; error?: string }> {
   const cleanNotes = notesTabLabel.trim().replace(/\s+/g, ' ');
   const cleanVideos = videosTabLabel.trim().replace(/\s+/g, ' ');
+  const current = await fetchGoogleClassroomTabLabels(subjectId).catch(() => null);
+  const nextNotesVisible =
+    visibility?.notesTabVisible !== undefined
+      ? visibility.notesTabVisible
+      : current?.notesTabVisible !== false;
+  const nextVideosVisible =
+    visibility?.videosTabVisible !== undefined
+      ? visibility.videosTabVisible
+      : current?.videosTabVisible !== false;
 
   if (!cleanNotes || !cleanVideos) {
     return {
       ok: false,
-      labels: await fetchGoogleClassroomTabLabels(subjectId),
+      labels: current || {
+        subjectId,
+        notesTabLabel: DEFAULT_NOTES_TAB_LABEL,
+        videosTabLabel: DEFAULT_VIDEOS_TAB_LABEL,
+        notesTabVisible: nextNotesVisible,
+        videosTabVisible: nextVideosVisible,
+      },
       error: 'Both tab names cannot be empty.',
     };
   }
   if (cleanNotes.toLowerCase() === cleanVideos.toLowerCase()) {
     return {
       ok: false,
-      labels: await fetchGoogleClassroomTabLabels(subjectId),
+      labels: current || {
+        subjectId,
+        notesTabLabel: DEFAULT_NOTES_TAB_LABEL,
+        videosTabLabel: DEFAULT_VIDEOS_TAB_LABEL,
+        notesTabVisible: nextNotesVisible,
+        videosTabVisible: nextVideosVisible,
+      },
       error: 'Notes and Videos sub-tabs cannot have identical names.',
     };
   }
@@ -632,6 +722,8 @@ export async function saveGoogleClassroomTabLabels(
     subjectId,
     notesTabLabel: cleanNotes,
     videosTabLabel: cleanVideos,
+    notesTabVisible: nextNotesVisible,
+    videosTabVisible: nextVideosVisible,
     updatedAt: new Date().toISOString(),
   };
 
@@ -651,11 +743,81 @@ export async function saveGoogleClassroomTabLabels(
   }
 
   const { data: authData } = await supabase.auth.getUser();
-  const { error } = await supabase.from('google_classroom_tab_settings').upsert(
+
+  // Always update sentinel JSON so visibility flags persist reliably even before migration 031
+  const sentinelKey = `${GC_TAB_SENTINEL_PREFIX}${subjectId}`;
+  const sentinelPayload = JSON.stringify({
+    notesTabLabel: cleanNotes,
+    videosTabLabel: cleanVideos,
+    notesTabVisible: nextNotesVisible,
+    videosTabVisible: nextVideosVisible,
+  });
+  try {
+    const { data: existing } = await supabase
+      .from('exam_portions')
+      .select('id')
+      .eq('subject_id', sentinelKey)
+      .maybeSingle();
+
+    if (existing?.id) {
+      await supabase
+        .from('exam_portions')
+        .update({ instructions: sentinelPayload, updated_at: nextLabels.updatedAt })
+        .eq('id', existing.id);
+    } else {
+      await supabase.from('exam_portions').insert([
+        {
+          subject_id: sentinelKey,
+          title: 'Google Classroom Sub-Tabs',
+          instructions: sentinelPayload,
+          created_by: authData?.user?.id || null,
+        },
+      ]);
+    }
+  } catch {
+    // Continue to table upsert
+  }
+
+  // Also sync normalized rows into public.subject_sub_tabs when migration 031 is applied
+  try {
+    await supabase.from('subject_sub_tabs').upsert(
+      [
+        {
+          subject_id: subjectId,
+          parent_tab_id: 'google_classroom',
+          sub_tab_id: 'notes',
+          label: cleanNotes,
+          is_built_in: true,
+          sort_order: 0,
+          is_visible: nextNotesVisible,
+          updated_by: authData?.user?.id || null,
+          updated_at: nextLabels.updatedAt,
+        },
+        {
+          subject_id: subjectId,
+          parent_tab_id: 'google_classroom',
+          sub_tab_id: 'videos',
+          label: cleanVideos,
+          is_built_in: true,
+          sort_order: 1,
+          is_visible: nextVideosVisible,
+          updated_by: authData?.user?.id || null,
+          updated_at: nextLabels.updatedAt,
+        },
+      ],
+      { onConflict: 'subject_id,parent_tab_id,sub_tab_id' }
+    );
+  } catch {
+    // Ignore before migration 031
+  }
+
+  let { error } = await supabase.from('google_classroom_tab_settings').upsert(
     {
       subject_id: subjectId,
       notes_tab_label: cleanNotes,
       videos_tab_label: cleanVideos,
+      notes_tab_visible: nextNotesVisible,
+      videos_tab_visible: nextVideosVisible,
       updated_by: authData?.user?.id || null,
       updated_at: nextLabels.updatedAt,
     },
@@ -663,34 +825,20 @@ export async function saveGoogleClassroomTabLabels(
   );
 
   if (error && isMissingRelationOrColumn(error.message, error.code)) {
-    const sentinelKey = `${GC_TAB_SENTINEL_PREFIX}${subjectId}`;
-    const { data: existing } = await supabase
-      .from('exam_portions')
-      .select('id')
-      .eq('subject_id', sentinelKey)
-      .maybeSingle();
+    const legacy = await supabase.from('google_classroom_tab_settings').upsert(
+      {
+        subject_id: subjectId,
+        notes_tab_label: cleanNotes,
+        videos_tab_label: cleanVideos,
+        updated_by: authData?.user?.id || null,
+        updated_at: nextLabels.updatedAt,
+      },
+      { onConflict: 'subject_id' }
+    );
+    error = legacy.error;
+  }
 
-    const payload = JSON.stringify({
-      notesTabLabel: cleanNotes,
-      videosTabLabel: cleanVideos,
-    });
-
-    if (existing?.id) {
-      await supabase
-        .from('exam_portions')
-        .update({ instructions: payload, updated_at: nextLabels.updatedAt })
-        .eq('id', existing.id);
-    } else {
-      await supabase.from('exam_portions').insert([
-        {
-          subject_id: sentinelKey,
-          title: 'Google Classroom Sub-Tabs',
-          instructions: payload,
-          created_by: authData?.user?.id || null,
-        },
-      ]);
-    }
-
+  if (error && isMissingRelationOrColumn(error.message, error.code)) {
     broadcastGoogleClassroomChange(subjectId);
     return { ok: true, labels: nextLabels };
   }
@@ -699,7 +847,7 @@ export async function saveGoogleClassroomTabLabels(
     return {
       ok: false,
       labels: nextLabels,
-      error: sanitizeErrorMessage(error.message, 'Unable to update sub-tab names.'),
+      error: sanitizeErrorMessage(error.message, 'Unable to update sub-tab settings.'),
     };
   }
 

@@ -19,11 +19,13 @@ export interface CustomSubjectTabDef {
   id: CustomSubjectTabId;
   label: string;
   createdAt: string;
+  is_visible?: boolean;
 }
 
 export interface SubjectTabsConfig {
   order: SubjectDetailTabId[];
   deletedBuiltInIds: BuiltInSubjectTabId[];
+  hiddenTabIds?: SubjectDetailTabId[];
   labelOverrides: Record<string, string>;
   customTabs: CustomSubjectTabDef[];
   updatedByAdmin?: string;
@@ -110,6 +112,7 @@ export function getDefaultSubjectTabsConfig(subjectId: string): SubjectTabsConfi
   return {
     order,
     deletedBuiltInIds: [],
+    hiddenTabIds: [],
     labelOverrides: {},
     customTabs: [],
   };
@@ -125,6 +128,7 @@ export function normalizeSubjectTabsConfig(
   const rec = raw as {
     order?: unknown;
     deletedBuiltInIds?: unknown;
+    hiddenTabIds?: unknown;
     labelOverrides?: unknown;
     customTabs?: unknown;
     updatedByAdmin?: unknown;
@@ -133,18 +137,29 @@ export function normalizeSubjectTabsConfig(
 
   const customTabs: CustomSubjectTabDef[] = [];
   const customIds = new Set<CustomSubjectTabId>();
+  const hiddenSet = new Set<SubjectDetailTabId>();
 
   if (Array.isArray(rec.customTabs)) {
     for (const item of rec.customTabs) {
       if (!item || typeof item !== 'object') continue;
-      const c = item as { id?: unknown; label?: unknown; createdAt?: unknown };
+      const c = item as {
+        id?: unknown;
+        label?: unknown;
+        createdAt?: unknown;
+        is_visible?: unknown;
+      };
       if (!isCustomSubjectTabId(c.id) || customIds.has(c.id)) continue;
       const label =
         typeof c.label === 'string' && c.label.trim() ? c.label.trim() : 'Custom Tab';
+      const isVisible = c.is_visible !== false;
       customIds.add(c.id);
+      if (!isVisible) {
+        hiddenSet.add(c.id);
+      }
       customTabs.push({
         id: c.id,
         label,
+        is_visible: isVisible,
         createdAt:
           typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
       });
@@ -162,6 +177,14 @@ export function normalizeSubjectTabsConfig(
 
   const isValidTab = (id: unknown): id is SubjectDetailTabId =>
     isBuiltInSubjectTabId(id) || (isCustomSubjectTabId(id) && customIds.has(id));
+
+  if (Array.isArray(rec.hiddenTabIds)) {
+    for (const item of rec.hiddenTabIds) {
+      if (isValidTab(item)) {
+        hiddenSet.add(item);
+      }
+    }
+  }
 
   const seen = new Set<SubjectDetailTabId>();
   const order: SubjectDetailTabId[] = [];
@@ -216,11 +239,13 @@ export function normalizeSubjectTabsConfig(
     if (labelOverrides[cTab.id]) {
       cTab.label = labelOverrides[cTab.id];
     }
+    cTab.is_visible = !hiddenSet.has(cTab.id);
   }
 
   return {
     order,
     deletedBuiltInIds: Array.from(deletedSet),
+    hiddenTabIds: Array.from(hiddenSet).filter((id) => !deletedSet.has(id as BuiltInSubjectTabId)),
     labelOverrides,
     customTabs,
     ...(typeof rec.updatedByAdmin === 'string' && rec.updatedByAdmin.trim()
@@ -230,6 +255,20 @@ export function normalizeSubjectTabsConfig(
       ? { updatedAt: rec.updatedAt.trim() }
       : {}),
   };
+}
+
+export function isSubjectTabVisible(
+  config: SubjectTabsConfig,
+  tabId: SubjectDetailTabId
+): boolean {
+  if (Array.isArray(config.hiddenTabIds) && config.hiddenTabIds.includes(tabId)) {
+    return false;
+  }
+  if (isCustomSubjectTabId(tabId)) {
+    const custom = config.customTabs.find((t) => t.id === tabId);
+    if (custom && custom.is_visible === false) return false;
+  }
+  return true;
 }
 
 export function resolveSubjectTabLabel(
@@ -245,27 +284,45 @@ export function resolveSubjectTabLabel(
 
 export function getVisibleSubjectTabs(
   subjectId: string,
-  config: SubjectTabsConfig
-): Array<{ id: SubjectDetailTabId; label: string; isCustom: boolean }> {
+  config: SubjectTabsConfig,
+  options?: { includeHidden?: boolean }
+): Array<{
+  id: SubjectDetailTabId;
+  label: string;
+  isCustom: boolean;
+  isVisible: boolean;
+}> {
+  const includeHidden = Boolean(options?.includeHidden);
   const deletedSet = new Set(config.deletedBuiltInIds);
-  const result: Array<{ id: SubjectDetailTabId; label: string; isCustom: boolean }> = [];
+  const result: Array<{
+    id: SubjectDetailTabId;
+    label: string;
+    isCustom: boolean;
+    isVisible: boolean;
+  }> = [];
   for (const id of config.order) {
     if (isBuiltInSubjectTabId(id)) {
       if (id === 'appreciation' && subjectId !== 'english') continue;
       if (id === 'google_classroom' && !GOOGLE_CLASSROOM_SUBJECT_IDS.has(subjectId)) continue;
       if (deletedSet.has(id)) continue;
+      const visible = isSubjectTabVisible(config, id);
+      if (!includeHidden && !visible) continue;
       result.push({
         id,
         label: resolveSubjectTabLabel(config, id),
         isCustom: false,
+        isVisible: visible,
       });
     } else if (isCustomSubjectTabId(id)) {
       const exists = config.customTabs.some((t) => t.id === id);
       if (!exists) continue;
+      const visible = isSubjectTabVisible(config, id);
+      if (!includeHidden && !visible) continue;
       result.push({
         id,
         label: resolveSubjectTabLabel(config, id),
         isCustom: true,
+        isVisible: visible,
       });
     }
   }
@@ -318,9 +375,10 @@ export function isMcqSubjectTab(
 
 export function findMcqTabIdForSubject(
   subjectId: string,
-  config: SubjectTabsConfig
+  config: SubjectTabsConfig,
+  options?: { includeHidden?: boolean }
 ): SubjectDetailTabId | null {
-  const visible = getVisibleSubjectTabs(subjectId, config);
+  const visible = getVisibleSubjectTabs(subjectId, config, options);
   const exact = visible.find((t) => isMcqSubjectTab(config, t.id));
   return exact ? exact.id : null;
 }
@@ -329,7 +387,7 @@ export function validateSubjectTabsDraft(
   subjectId: string,
   config: SubjectTabsConfig
 ): string | null {
-  const visible = getVisibleSubjectTabs(subjectId, config);
+  const visible = getVisibleSubjectTabs(subjectId, config, { includeHidden: true });
   if (visible.length === 0) {
     return 'At least one tab must remain in a subject.';
   }
@@ -784,7 +842,61 @@ export async function saveSubjectTabsForSubject(
       dbErrorMsg = err instanceof Error ? err.message : undefined;
     }
 
-    // 2. Also mirror to Storage JSON file
+    // 2. Also sync per-tab rows (including is_visible) to public.subject_tabs when available
+    try {
+      const allManagedTabs = getVisibleSubjectTabs(subjectId, normalizedSubjectCfg, {
+        includeHidden: true,
+      });
+      const rowsToUpsert = allManagedTabs.map((t, idx) => ({
+        subject_id: subjectId,
+        tab_id: t.id,
+        label: t.label,
+        is_custom: t.isCustom,
+        sort_order: idx,
+        is_visible: t.isVisible,
+        is_deleted: false,
+        updated_by: user.id,
+        updated_at: nowIso,
+      }));
+      for (const delId of normalizedSubjectCfg.deletedBuiltInIds) {
+        rowsToUpsert.push({
+          subject_id: subjectId,
+          tab_id: delId,
+          label: resolveSubjectTabLabel(normalizedSubjectCfg, delId),
+          is_custom: false,
+          sort_order: 999,
+          is_visible: false,
+          is_deleted: true,
+          updated_by: user.id,
+          updated_at: nowIso,
+        });
+      }
+      if (rowsToUpsert.length > 0) {
+        const { error: stErr } = await supabase
+          .from('subject_tabs')
+          .upsert(rowsToUpsert, { onConflict: 'subject_id,tab_id' });
+        if (!stErr) {
+          const activeTabIds = new Set(rowsToUpsert.map((r) => r.tab_id));
+          const { data: existingSubjTabs } = await supabase
+            .from('subject_tabs')
+            .select('id, tab_id')
+            .eq('subject_id', subjectId);
+          if (Array.isArray(existingSubjTabs)) {
+            const staleIds = existingSubjTabs
+              .filter((r) => !activeTabIds.has(String(r.tab_id || '')))
+              .map((r) => String(r.id || ''))
+              .filter(Boolean);
+            if (staleIds.length > 0) {
+              await supabase.from('subject_tabs').delete().in('id', staleIds);
+            }
+          }
+        }
+      }
+    } catch {
+      // Graceful fallback before migration 031 is applied
+    }
+
+    // 3. Also mirror to Storage JSON file
     let storageSaved = false;
     let storageErrorMsg: string | undefined;
     const resolved = await resolveStorageBucket();
@@ -898,6 +1010,15 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
           schema: 'public',
           table: 'exam_portions',
           filter: `subject_id=eq.${SUBJECT_TABS_DB_SENTINEL}`,
+        },
+        trigger
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'subject_tabs',
         },
         trigger
       )
