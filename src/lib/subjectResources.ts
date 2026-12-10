@@ -20,12 +20,33 @@ export interface SubjectPaper {
   createdAt?: string;
 }
 
+export type McqDifficulty = 'Easy' | 'Medium' | 'Hard';
+
+export interface McqDifficultyBucket {
+  total: number;
+  correct: number;
+}
+
+export interface McqDifficultyBreakdown {
+  easy: McqDifficultyBucket;
+  medium: McqDifficultyBucket;
+  hard: McqDifficultyBucket;
+}
+
+export interface McqSavedProgress {
+  answers: Record<string, number>;
+  currentQuestionIndex: number;
+  remainingSeconds: number;
+  savedAt: string;
+}
+
 export interface McqQuestion {
   id: string;
   question: string;
   options: [string, string, string, string];
   // Present only while admin creates/edits a test; never returned to test-takers before submit
   correctIndex?: 0 | 1 | 2 | 3;
+  difficulty?: McqDifficulty;
   explanation?: string;
 }
 
@@ -43,6 +64,7 @@ export interface McqQuestionSubmissionResult {
   chosenIndex: number | null;
   correctIndex: 0 | 1 | 2 | 3;
   isCorrect: boolean;
+  difficulty?: McqDifficulty;
   explanation?: string;
 }
 
@@ -57,6 +79,7 @@ export interface McqSubmissionResult {
   attemptedAt?: string;
   duplicateSuppressed?: boolean;
   alreadyAttempted?: boolean;
+  difficultyBreakdown?: McqDifficultyBreakdown;
   questionResults: Record<string, McqQuestionSubmissionResult>;
 }
 
@@ -71,6 +94,7 @@ export interface StudentMcqLockRecord {
   scorePercent: number;
   passed: boolean;
   timeTakenSeconds: number;
+  difficultyBreakdown?: McqDifficultyBreakdown;
   questionResults: Record<string, McqQuestionSubmissionResult>;
   attempted: boolean;
   attemptedAt: string;
@@ -656,8 +680,22 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
     return 'book-keeping';
   }
   if (lower === 'economics' || lower === 'eco') return 'economics';
-  if (lower === 'ocm' || lower === 'organisation of commerce & management') return 'ocm';
-  if (lower === 'sp' || lower === 's.p.' || lower === 'secretarial practice') return 'sp';
+  if (
+    lower === 'ocm' ||
+    lower === 'organisation of commerce & management' ||
+    lower === 'organisation of commerce and management' ||
+    lower === 'organisation-of-commerce-and-management'
+  ) {
+    return 'ocm';
+  }
+  if (
+    lower === 'sp' ||
+    lower === 's.p.' ||
+    lower === 'secretarial practice' ||
+    lower === 'secretarial-practice'
+  ) {
+    return 'sp';
+  }
   if (lower === 'mathematics' || lower === 'maths' || lower === 'math') return 'mathematics';
   if (lower === 'english' || lower === 'eng') return 'english';
   if (lower === 'it' || lower === 'i.t.' || lower === 'i.t' || lower === 'information technology') {
@@ -690,6 +728,83 @@ function parseCorrectIndexValue(raw: unknown, opts?: [string, string, string, st
     if (matchIdx >= 0 && matchIdx <= 3) return matchIdx as 0 | 1 | 2 | 3;
   }
   return undefined;
+}
+
+export function normalizeMcqDifficulty(
+  raw: unknown,
+  orderOrIndex?: number
+): McqDifficulty {
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (clean === 'easy') return 'Easy';
+    if (clean === 'hard') return 'Hard';
+    if (clean === 'medium') return 'Medium';
+  }
+  const slot =
+    typeof orderOrIndex === 'number' && Number.isFinite(orderOrIndex) && orderOrIndex > 0
+      ? ((Math.round(orderOrIndex) - 1) % 10) + 1
+      : 0;
+  if (slot === 1 || slot === 2 || slot === 6) return 'Easy';
+  if (slot === 8 || slot === 9 || slot === 10) return 'Hard';
+  return 'Medium';
+}
+
+export function computeMcqDifficultyBreakdown(
+  questions: readonly McqQuestion[],
+  questionResults: Record<string, McqQuestionSubmissionResult>,
+  rawBreakdown?: unknown
+): McqDifficultyBreakdown {
+  if (questions.length > 0) {
+    const breakdown: McqDifficultyBreakdown = {
+      easy: { total: 0, correct: 0 },
+      medium: { total: 0, correct: 0 },
+      hard: { total: 0, correct: 0 },
+    };
+
+    questions.forEach((q, idx) => {
+      const qRes = questionResults[q.id];
+      const diff = normalizeMcqDifficulty(qRes?.difficulty || q.difficulty, idx + 1);
+      const isCorrect = qRes?.isCorrect === true;
+      if (diff === 'Easy') {
+        breakdown.easy.total += 1;
+        if (isCorrect) breakdown.easy.correct += 1;
+      } else if (diff === 'Hard') {
+        breakdown.hard.total += 1;
+        if (isCorrect) breakdown.hard.correct += 1;
+      } else {
+        breakdown.medium.total += 1;
+        if (isCorrect) breakdown.medium.correct += 1;
+      }
+    });
+
+    return breakdown;
+  }
+
+  return parseDifficultyBreakdown(rawBreakdown);
+}
+
+function parseDifficultyBreakdown(raw: unknown): McqDifficultyBreakdown {
+  const empty: McqDifficultyBreakdown = {
+    easy: { total: 0, correct: 0 },
+    medium: { total: 0, correct: 0 },
+    hard: { total: 0, correct: 0 },
+  };
+  if (!raw || typeof raw !== 'object') return empty;
+  const obj = raw as Record<string, unknown>;
+  const readBucket = (key: string): McqDifficultyBucket => {
+    const b = obj[key];
+    if (!b || typeof b !== 'object') return { total: 0, correct: 0 };
+    const rec = b as Record<string, unknown>;
+    return {
+      total: Math.max(0, Number(rec.total ?? 0) || 0),
+      correct: Math.max(0, Number(rec.correct ?? 0) || 0),
+    };
+  };
+  return {
+    easy: readBucket('easy'),
+    medium: readBucket('medium'),
+    hard: readBucket('hard'),
+  };
 }
 
 function groupMcqRows(rawRows: Record<string, unknown>[], subjectId?: string): McqTest[] {
@@ -768,16 +883,22 @@ function groupMcqRows(rawRows: Record<string, unknown>[], subjectId?: string): M
     }
 
     const mapKey = normReq ? groupKey : `${rowSubjectNorm}::${groupKey}`;
+    const existing = groups.get(mapKey);
+    const orderNum =
+      typeof row.question_order === 'number' && Number.isFinite(row.question_order)
+        ? row.question_order
+        : (existing ? existing.questions.length : 0) + 1;
+    const difficulty = normalizeMcqDifficulty(row.difficulty, orderNum);
 
     const questionItem: McqQuestion = {
       id: rowId,
       question: questionText,
       options,
+      difficulty,
       ...(correctIndex !== undefined ? { correctIndex } : {}),
       ...(explanation ? { explanation } : {}),
     };
 
-    const existing = groups.get(mapKey);
     if (existing) {
       existing.questions.push(questionItem);
       if (!isActive) existing.isActive = false;
@@ -823,6 +944,7 @@ interface ChapterSeedMcqTest {
     question: string;
     options: [string, string, string, string];
     correctAnswer: 'A' | 'B' | 'C' | 'D';
+    difficulty?: McqDifficulty;
     explanation: string;
   }[];
 }
@@ -861,22 +983,41 @@ const CHAPTER_SYNC_TARGETS: readonly ChapterSyncTarget[] = [
 ];
 
 const chapterSyncInFlightBySubject = new Map<string, Promise<boolean>>();
+const DELETED_SEED_TESTS_STORAGE_KEY = 'fyjc_deleted_seed_mcq_ids_v1';
+
+function readDeletedSeedTestIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(DELETED_SEED_TESTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function recordDeletedSeedTestId(testGroupId: string): void {
+  if (typeof window === 'undefined' || !testGroupId.trim()) return;
+  try {
+    const current = readDeletedSeedTestIds();
+    current.add(testGroupId.trim());
+    window.localStorage.setItem(
+      DELETED_SEED_TESTS_STORAGE_KEY,
+      JSON.stringify(Array.from(current))
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 async function ensureSubjectChapterMcqTestsSynced(
   client: SupabaseClient,
   existingTests: McqTest[],
   target: ChapterSyncTarget
 ): Promise<boolean> {
-  if (typeof window !== 'undefined') {
-    try {
-      if (window.localStorage.getItem(target.storageKey) === '1') {
-        return false;
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }
-
   const inFlight = chapterSyncInFlightBySubject.get(target.subjectKey);
   if (inFlight) {
     return inFlight;
@@ -885,6 +1026,7 @@ async function ensureSubjectChapterMcqTestsSynced(
   const syncPromise = (async () => {
     try {
       const seedTests = await target.load();
+      const deletedSeedIds = readDeletedSeedTestIds();
       const existingIds = new Set(existingTests.map((t) => t.id.trim()));
       const existingTitles = new Set(
         existingTests
@@ -894,33 +1036,27 @@ async function ensureSubjectChapterMcqTestsSynced(
 
       const missingTests = seedTests.filter(
         (seed) =>
+          !deletedSeedIds.has(seed.testGroupId) &&
           !existingIds.has(seed.testGroupId) &&
           !existingTitles.has(seed.testTitle.trim().toLowerCase())
       );
 
       if (missingTests.length === 0) {
-        if (typeof window !== 'undefined') {
-          try {
-            window.localStorage.setItem(target.storageKey, '1');
-          } catch {
-            // Ignore
-          }
-        }
         return false;
       }
 
       let insertedAny = false;
-      let allSucceeded = true;
 
       // Save in reverse chapter order so created_at desc places chapters in ascending order naturally
       for (const seed of [...missingTests].reverse()) {
-        const rpcQuestions = seed.questions.map((q) => ({
+        const rpcQuestions = seed.questions.map((q, qIdx) => ({
           question: q.question,
           option_a: q.options[0],
           option_b: q.options[1],
           option_c: q.options[2],
           option_d: q.options[3],
           correct_answer: q.correctAnswer,
+          difficulty: normalizeMcqDifficulty(q.difficulty, qIdx + 1),
           explanation: q.explanation,
         }));
 
@@ -959,6 +1095,27 @@ async function ensureSubjectChapterMcqTestsSynced(
             explanation: q.explanation,
           }));
 
+          const qTableRows = seed.questions.map((q, qIdx) => ({
+            test_group_id: seed.testGroupId,
+            subject_id: seed.subjectId,
+            test_title: seed.testTitle,
+            time_limit_minutes: seed.timeLimitMinutes,
+            is_active: true,
+            question_order: qIdx + 1,
+            question_text: q.question,
+            option_a: q.options[0],
+            option_b: q.options[1],
+            option_c: q.options[2],
+            option_d: q.options[3],
+            correct_answer: q.correctAnswer,
+            explanation: q.explanation,
+          }));
+
+          const qInsRes = await client.from('mcq_questions').insert(qTableRows);
+          if (!qInsRes.error) {
+            insertedAny = true;
+          }
+
           const insRes = await client.from('mcq_tests').insert(fullRows);
           if (!insRes.error) {
             insertedAny = true;
@@ -979,16 +1136,6 @@ async function ensureSubjectChapterMcqTestsSynced(
               continue;
             }
           }
-        }
-
-        allSucceeded = false;
-      }
-
-      if (allSucceeded && typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(target.storageKey, '1');
-        } catch {
-          // Ignore
         }
       }
 
@@ -1026,6 +1173,19 @@ async function syncMissingChapterTestsIfAdmin(
     if (synced) insertedAny = true;
   }
   return insertedAny;
+}
+
+let backgroundAdminMcqSyncPromise: Promise<void> | null = null;
+export function syncAllChapterMcqTestsForAdmin(): Promise<void> {
+  if (!supabase) return Promise.resolve();
+  if (backgroundAdminMcqSyncPromise) return backgroundAdminMcqSyncPromise;
+  backgroundAdminMcqSyncPromise = fetchMcqTests('', { isAdmin: true })
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => {
+      backgroundAdminMcqSyncPromise = null;
+    });
+  return backgroundAdminMcqSyncPromise;
 }
 
 export async function fetchMcqTests(
@@ -1249,12 +1409,18 @@ export async function submitMcqTest(
       typeof rec.explanation === 'string' && rec.explanation.trim()
         ? rec.explanation.trim()
         : undefined;
-    const localExplanation = params.test.questions.find((q) => q.id === qId)?.explanation;
+    const localIdx = params.test.questions.findIndex((q) => q.id === qId);
+    const localQ = localIdx >= 0 ? params.test.questions[localIdx] : undefined;
+    const difficulty = normalizeMcqDifficulty(
+      rec.difficulty || localQ?.difficulty,
+      localIdx >= 0 ? localIdx + 1 : undefined
+    );
     questionResults[qId] = {
       chosenIndex,
       correctIndex,
       isCorrect: rec.is_correct === true,
-      explanation: serverExplanation || localExplanation,
+      difficulty,
+      explanation: serverExplanation || localQ?.explanation,
     };
   }
 
@@ -1288,6 +1454,12 @@ export async function submitMcqTest(
       ? payload.time_taken_seconds
       : timeTakenSeconds;
 
+  const difficultyBreakdown = computeMcqDifficultyBreakdown(
+    params.test.questions,
+    questionResults,
+    payload.difficulty_breakdown
+  );
+
   notifyMcqTestsChange();
 
   return {
@@ -1305,6 +1477,7 @@ export async function submitMcqTest(
       duplicateSuppressed: payload.duplicate_suppressed === true,
       alreadyAttempted:
         payload.already_attempted === true || payload.duplicate_suppressed === true,
+      difficultyBreakdown,
       questionResults,
     },
   };
@@ -1326,13 +1499,14 @@ export async function createMcqTest(params: {
   const normSubject = normalizeMcqSubjectKey(params.subjectId) || params.subjectId;
   const letters = ['A', 'B', 'C', 'D'] as const;
 
-  const rpcQuestions = params.questions.map((q) => ({
+  const rpcQuestions = params.questions.map((q, qIdx) => ({
     question: q.question.trim(),
     option_a: q.options[0].trim(),
     option_b: q.options[1].trim(),
     option_c: q.options[2].trim(),
     option_d: q.options[3].trim(),
     correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+    difficulty: normalizeMcqDifficulty(q.difficulty, qIdx + 1),
     explanation: (q.explanation || '').trim(),
   }));
 
@@ -1412,13 +1586,14 @@ export async function updateMcqTest(params: {
     ? `test-${Date.now()}`
     : params.existingTest.id;
 
-  const rpcQuestions = params.questions.map((q) => ({
+  const rpcQuestions = params.questions.map((q, qIdx) => ({
     question: q.question.trim(),
     option_a: q.options[0].trim(),
     option_b: q.options[1].trim(),
     option_c: q.options[2].trim(),
     option_d: q.options[3].trim(),
     correct_answer: letters[q.correctIndex ?? 0] ?? 'A',
+    difficulty: normalizeMcqDifficulty(q.difficulty, qIdx + 1),
     explanation: (q.explanation || '').trim(),
   }));
 
@@ -1526,6 +1701,7 @@ export async function deleteMcqTest(
   });
 
   if (!rpcRes.error) {
+    recordDeletedSeedTestId(test.id);
     notifyMcqTestsChange();
     return { ok: true };
   }
@@ -1543,6 +1719,7 @@ export async function deleteMcqTest(
     return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to delete MCQ test.') };
   }
 
+  recordDeletedSeedTestId(test.id);
   notifyMcqTestsChange();
   return { ok: true };
 }
@@ -1610,6 +1787,10 @@ function normalizeQuestionResultsMap(
       chosenIndex,
       correctIndex,
       isCorrect: rec.is_correct === true,
+      difficulty:
+        typeof rec.difficulty === 'string'
+          ? normalizeMcqDifficulty(rec.difficulty)
+          : undefined,
       explanation:
         typeof rec.explanation === 'string' && rec.explanation.trim()
           ? rec.explanation.trim()
@@ -1805,6 +1986,9 @@ export async function fetchMyMcqAttempts(
       scorePercent,
       passed: row.passed === true || scorePercent >= 40,
       timeTakenSeconds: Math.max(0, Number(row.time_taken_seconds ?? 0)),
+      difficultyBreakdown: row.difficulty_breakdown
+        ? parseDifficultyBreakdown(row.difficulty_breakdown)
+        : undefined,
       questionResults: normalizeQuestionResultsMap(row.question_results),
       attempted: row.attempted !== false,
       attemptedAt:
@@ -1924,6 +2108,9 @@ export async function checkStudentMcqAttempt(
         scorePercent,
         passed: payload.passed === true || scorePercent >= 40,
         timeTakenSeconds: Math.max(0, Number(payload.time_taken_seconds ?? 0)),
+        difficultyBreakdown: payload.difficulty_breakdown
+          ? parseDifficultyBreakdown(payload.difficulty_breakdown)
+          : undefined,
         questionResults: normalizeQuestionResultsMap(payload.question_results),
         attempted: true,
         attemptedAt:
@@ -1984,4 +2171,176 @@ export async function resetStudentMcqAttempt(
 
   notifyMcqTestsChange();
   return { ok: true };
+}
+
+const MCQ_PROGRESS_STORAGE_PREFIX = 'fyjc_mcq_progress_v1';
+
+function buildMcqProgressStorageKey(studentScope: string, testId: string): string {
+  return `${MCQ_PROGRESS_STORAGE_PREFIX}::${studentScope || 'anon'}::${testId.trim()}`;
+}
+
+export function readLocalMcqProgress(
+  studentScope: string,
+  testId: string
+): McqSavedProgress | null {
+  if (typeof window === 'undefined' || !testId.trim()) return null;
+  try {
+    const raw = window.localStorage.getItem(
+      buildMcqProgressStorageKey(studentScope, testId)
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const rawAnswers =
+      parsed.answers && typeof parsed.answers === 'object'
+        ? (parsed.answers as Record<string, unknown>)
+        : {};
+    const answers: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawAnswers)) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 3) {
+        answers[k] = v;
+      }
+    }
+    return {
+      answers,
+      currentQuestionIndex: Math.max(0, Number(parsed.currentQuestionIndex ?? 0) || 0),
+      remainingSeconds: Math.max(0, Number(parsed.remainingSeconds ?? 0) || 0),
+      savedAt:
+        typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalMcqProgress(
+  studentScope: string,
+  testId: string,
+  progress: McqSavedProgress
+): void {
+  if (typeof window === 'undefined' || !testId.trim()) return;
+  try {
+    window.localStorage.setItem(
+      buildMcqProgressStorageKey(studentScope, testId),
+      JSON.stringify(progress)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearLocalMcqProgress(studentScope: string, testId: string): void {
+  if (typeof window === 'undefined' || !testId.trim()) return;
+  try {
+    window.localStorage.removeItem(buildMcqProgressStorageKey(studentScope, testId));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function saveMcqProgress(params: {
+  studentScope?: string;
+  subjectId: string;
+  testId: string;
+  answers: Record<string, number>;
+  currentQuestionIndex: number;
+  remainingSeconds: number;
+}): Promise<void> {
+  const cleanTestId = params.testId.trim();
+  if (!cleanTestId) return;
+
+  const progressPayload: McqSavedProgress = {
+    answers: params.answers,
+    currentQuestionIndex: Math.max(0, Math.round(params.currentQuestionIndex)),
+    remainingSeconds: Math.max(0, Math.round(params.remainingSeconds)),
+    savedAt: new Date().toISOString(),
+  };
+
+  writeLocalMcqProgress(params.studentScope || 'student', cleanTestId, progressPayload);
+
+  if (!supabase) return;
+  try {
+    await supabase.rpc('save_mcq_progress', {
+      p_subject_id: params.subjectId,
+      p_test_id: cleanTestId,
+      p_answers: params.answers,
+      p_current_question_index: progressPayload.currentQuestionIndex,
+      p_remaining_seconds: progressPayload.remainingSeconds,
+    });
+  } catch {
+    // Graceful fallback to localStorage if Phase 28 RPC isn't migrated yet
+  }
+}
+
+export async function fetchMcqProgress(
+  testId: string,
+  studentScope = 'student'
+): Promise<McqSavedProgress | null> {
+  const cleanTestId = testId.trim();
+  if (!cleanTestId) return null;
+
+  const localCopy = readLocalMcqProgress(studentScope, cleanTestId);
+
+  if (!supabase) return localCopy;
+
+  try {
+    const rpcRes = await supabase.rpc('get_mcq_progress', {
+      p_test_id: cleanTestId,
+    });
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const rec = rpcRes.data as Record<string, unknown>;
+      if (rec.found === true) {
+        const rawAnswers =
+          rec.answers && typeof rec.answers === 'object'
+            ? (rec.answers as Record<string, unknown>)
+            : {};
+        const answers: Record<string, number> = {};
+        for (const [k, v] of Object.entries(rawAnswers)) {
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 3) {
+            answers[k] = v;
+          }
+        }
+        const remoteProgress: McqSavedProgress = {
+          answers,
+          currentQuestionIndex: Math.max(
+            0,
+            Number(rec.current_question_index ?? 0) || 0
+          ),
+          remainingSeconds: Math.max(0, Number(rec.remaining_seconds ?? 0) || 0),
+          savedAt:
+            typeof rec.updated_at === 'string'
+              ? rec.updated_at
+              : new Date().toISOString(),
+        };
+        if (localCopy) {
+          const localTime = Date.parse(localCopy.savedAt) || 0;
+          const remoteTime = Date.parse(remoteProgress.savedAt) || 0;
+          return localTime > remoteTime ? localCopy : remoteProgress;
+        }
+        return remoteProgress;
+      }
+    }
+  } catch {
+    // Fallback to localStorage copy
+  }
+
+  return localCopy;
+}
+
+export async function clearMcqProgress(
+  testId: string,
+  studentScope = 'student'
+): Promise<void> {
+  const cleanTestId = testId.trim();
+  if (!cleanTestId) return;
+
+  clearLocalMcqProgress(studentScope, cleanTestId);
+
+  if (!supabase) return;
+  try {
+    await supabase.rpc('clear_mcq_progress', {
+      p_test_id: cleanTestId,
+    });
+  } catch {
+    // Graceful fallback if Phase 28 RPC isn't migrated yet
+  }
 }

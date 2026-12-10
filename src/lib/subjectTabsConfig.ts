@@ -272,6 +272,57 @@ export function getVisibleSubjectTabs(
   return result;
 }
 
+export function normalizeSubjectTabLabelForMatch(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isMcqSubjectTabLabel(label: string): boolean {
+  const norm = normalizeSubjectTabLabelForMatch(label);
+  if (!norm) return false;
+  if (
+    norm === 'mcq' ||
+    norm === 'mcqs' ||
+    norm === 'mcq test' ||
+    norm === 'mcq tests' ||
+    norm === 'online mcq' ||
+    norm === 'online mcqs' ||
+    norm === 'online mcq test' ||
+    norm === 'online mcq tests' ||
+    norm === 'chapter mcq' ||
+    norm === 'chapter mcqs' ||
+    norm === 'chapter wise mcq' ||
+    norm === 'chapterwise mcq' ||
+    norm === 'mcq practice' ||
+    norm === 'mcq quiz'
+  ) {
+    return true;
+  }
+  return /\bmcqs?\b/.test(norm);
+}
+
+export function isMcqSubjectTab(
+  config: SubjectTabsConfig,
+  tabId: SubjectDetailTabId
+): boolean {
+  if (tabId === 'mcq') return true;
+  if (!isCustomSubjectTabId(tabId)) return false;
+  return isMcqSubjectTabLabel(resolveSubjectTabLabel(config, tabId));
+}
+
+export function findMcqTabIdForSubject(
+  subjectId: string,
+  config: SubjectTabsConfig
+): SubjectDetailTabId | null {
+  const visible = getVisibleSubjectTabs(subjectId, config);
+  const exact = visible.find((t) => isMcqSubjectTab(config, t.id));
+  return exact ? exact.id : null;
+}
+
 export function validateSubjectTabsDraft(
   subjectId: string,
   config: SubjectTabsConfig
@@ -295,21 +346,36 @@ export function validateSubjectTabsDraft(
   return null;
 }
 
+function parseUpdatedAtMs(value?: string): number {
+  if (!value) return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export function getSubjectTabsConfigForContext(
   store: SubjectTabsConfigStore,
   subjectId: string,
   adminIdentifier?: string
 ): SubjectTabsConfig {
+  const sharedRaw = store.bySubject[subjectId];
+  const sharedCfg = sharedRaw
+    ? normalizeSubjectTabsConfig(subjectId, sharedRaw)
+    : null;
   const cleanAdmin = (adminIdentifier || '').trim().toLowerCase();
-  if (cleanAdmin && store.byAdminAndSubject?.[cleanAdmin]?.[subjectId]) {
-    return normalizeSubjectTabsConfig(
-      subjectId,
-      store.byAdminAndSubject[cleanAdmin][subjectId]
-    );
+  const adminRaw = cleanAdmin
+    ? store.byAdminAndSubject?.[cleanAdmin]?.[subjectId]
+    : undefined;
+  const adminCfg = adminRaw
+    ? normalizeSubjectTabsConfig(subjectId, adminRaw)
+    : null;
+
+  if (adminCfg && sharedCfg) {
+    return parseUpdatedAtMs(sharedCfg.updatedAt) >= parseUpdatedAtMs(adminCfg.updatedAt)
+      ? sharedCfg
+      : adminCfg;
   }
-  if (store.bySubject[subjectId]) {
-    return normalizeSubjectTabsConfig(subjectId, store.bySubject[subjectId]);
-  }
+  if (adminCfg) return adminCfg;
+  if (sharedCfg) return sharedCfg;
   return getDefaultSubjectTabsConfig(subjectId);
 }
 
@@ -431,39 +497,76 @@ export async function fetchSubjectTabsConfigStore(): Promise<{
 
       if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
         hasDbRows = true;
+        const dbSubjectTs = new Map<string, number>();
         for (const row of dbRows as Array<Record<string, unknown>>) {
           const subjKey = typeof row.title === 'string' ? row.title.trim() : '';
           const rawJson = typeof row.instructions === 'string' ? row.instructions.trim() : '';
+          const rowUpdatedAt =
+            typeof row.updated_at === 'string' ? row.updated_at.trim() : undefined;
           if (!subjKey || !rawJson) continue;
           try {
             const parsed = JSON.parse(rawJson) as {
               subjectConfig?: unknown;
               adminKey?: unknown;
               byAdmin?: Record<string, unknown>;
+              updatedAt?: string;
             };
+            const effectiveUpdatedAt =
+              (typeof parsed?.updatedAt === 'string' && parsed.updatedAt.trim()) ||
+              rowUpdatedAt;
+            const effectiveMs = parseUpdatedAtMs(effectiveUpdatedAt);
+
             if (subjKey === '__all_store__') {
               const allNormalized = normalizeStore(parsed);
-              Object.assign(dbStore.bySubject, allNormalized.bySubject);
+              for (const [k, v] of Object.entries(allNormalized.bySubject)) {
+                const candidateMs = parseUpdatedAtMs(v.updatedAt || effectiveUpdatedAt);
+                if (!dbStore.bySubject[k] || candidateMs > (dbSubjectTs.get(k) ?? -1)) {
+                  dbStore.bySubject[k] = v;
+                  dbSubjectTs.set(k, candidateMs);
+                }
+              }
               dbStore.byAdminAndSubject = {
-                ...dbStore.byAdminAndSubject,
                 ...(allNormalized.byAdminAndSubject || {}),
+                ...dbStore.byAdminAndSubject,
               };
             } else if (parsed && typeof parsed === 'object') {
               if (parsed.subjectConfig) {
-                dbStore.bySubject[subjKey] = normalizeSubjectTabsConfig(
+                const normalizedSubj = normalizeSubjectTabsConfig(
                   subjKey,
                   parsed.subjectConfig
                 );
+                const candidateMs = Math.max(
+                  effectiveMs,
+                  parseUpdatedAtMs(normalizedSubj.updatedAt)
+                );
+                if (!normalizedSubj.updatedAt && effectiveUpdatedAt) {
+                  normalizedSubj.updatedAt = effectiveUpdatedAt;
+                }
+                if (
+                  !dbStore.bySubject[subjKey] ||
+                  candidateMs > (dbSubjectTs.get(subjKey) ?? -1)
+                ) {
+                  dbStore.bySubject[subjKey] = normalizedSubj;
+                  dbSubjectTs.set(subjKey, candidateMs);
+                }
               }
               if (parsed.byAdmin && typeof parsed.byAdmin === 'object') {
                 for (const [ak, av] of Object.entries(parsed.byAdmin)) {
                   const cleanAdmin = ak.trim().toLowerCase();
                   if (!cleanAdmin) continue;
                   if (!dbStore.byAdminAndSubject) dbStore.byAdminAndSubject = {};
-                  dbStore.byAdminAndSubject[cleanAdmin] = {
-                    ...(dbStore.byAdminAndSubject[cleanAdmin] || {}),
-                    [subjKey]: normalizeSubjectTabsConfig(subjKey, av),
-                  };
+                  const candidateAdminCfg = normalizeSubjectTabsConfig(subjKey, av);
+                  const existingAdminCfg = dbStore.byAdminAndSubject[cleanAdmin]?.[subjKey];
+                  if (
+                    !existingAdminCfg ||
+                    parseUpdatedAtMs(candidateAdminCfg.updatedAt) >
+                      parseUpdatedAtMs(existingAdminCfg.updatedAt)
+                  ) {
+                    dbStore.byAdminAndSubject[cleanAdmin] = {
+                      ...(dbStore.byAdminAndSubject[cleanAdmin] || {}),
+                      [subjKey]: candidateAdminCfg,
+                    };
+                  }
                 }
               }
             }
@@ -518,19 +621,35 @@ export async function fetchSubjectTabsConfigStore(): Promise<{
       ...(storageStore?.byAdminAndSubject || {}),
     };
     for (const [ak, subjMap] of Object.entries(dbStore.byAdminAndSubject || {})) {
-      mergedAdminMap[ak] = {
+      const mergedForAdmin: Record<string, SubjectTabsConfig> = {
         ...(mergedAdminMap[ak] || {}),
-        ...subjMap,
       };
+      for (const [subjId, cfg] of Object.entries(subjMap)) {
+        const prev = mergedForAdmin[subjId];
+        if (!prev || parseUpdatedAtMs(cfg.updatedAt) >= parseUpdatedAtMs(prev.updatedAt)) {
+          mergedForAdmin[subjId] = cfg;
+        }
+      }
+      mergedAdminMap[ak] = mergedForAdmin;
+    }
+
+    const mergedBySubject: Record<string, SubjectTabsConfig> = {
+      ...(storageStore?.bySubject || {}),
+    };
+    for (const [subjId, cfg] of Object.entries(dbStore.bySubject)) {
+      const prev = mergedBySubject[subjId];
+      if (!prev || parseUpdatedAtMs(cfg.updatedAt) >= parseUpdatedAtMs(prev.updatedAt)) {
+        mergedBySubject[subjId] = cfg;
+      }
     }
 
     const finalStore = normalizeStore({
-      bySubject: {
-        ...(storageStore?.bySubject || {}),
-        ...dbStore.bySubject,
-      },
+      bySubject: mergedBySubject,
       byAdminAndSubject: mergedAdminMap,
-      updatedAt: dbStore.updatedAt || storageStore?.updatedAt,
+      updatedAt:
+        parseUpdatedAtMs(dbStore.updatedAt) >= parseUpdatedAtMs(storageStore?.updatedAt)
+          ? dbStore.updatedAt || storageStore?.updatedAt
+          : storageStore?.updatedAt || dbStore.updatedAt,
     });
     writeLocalSubjectTabsStore(finalStore);
     return { ok: true, store: finalStore };
@@ -611,7 +730,7 @@ export async function saveSubjectTabsForSubject(
         .select('id')
         .eq('subject_id', SUBJECT_TABS_DB_SENTINEL)
         .eq('title', subjectId)
-        .limit(1);
+        .order('updated_at', { ascending: false });
 
       const perAdminForSubject: Record<string, SubjectTabsConfig> = {};
       for (const [ak, subjMap] of Object.entries(normalized.byAdminAndSubject || {})) {
@@ -626,10 +745,10 @@ export async function saveSubjectTabsForSubject(
         updatedAt: nowIso,
       });
 
-      const existingId =
-        Array.isArray(existingRows) && existingRows[0]?.id
-          ? String(existingRows[0].id)
-          : null;
+      const existingIds = Array.isArray(existingRows)
+        ? existingRows.map((r) => String(r.id)).filter(Boolean)
+        : [];
+      const existingId = existingIds[0] ?? null;
 
       if (existingId) {
         const { error: upErr } = await supabase
@@ -639,8 +758,14 @@ export async function saveSubjectTabsForSubject(
             updated_at: nowIso,
           })
           .eq('id', existingId);
-        if (!upErr) dbSaved = true;
-        else dbErrorMsg = upErr.message;
+        if (!upErr) {
+          dbSaved = true;
+          if (existingIds.length > 1) {
+            await supabase.from('exam_portions').delete().in('id', existingIds.slice(1));
+          }
+        } else {
+          dbErrorMsg = upErr.message;
+        }
       } else {
         const { error: insErr } = await supabase.from('exam_portions').insert([
           {
@@ -721,17 +846,29 @@ export async function saveSubjectTabsForSubject(
 export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
 
+  let active = true;
   let debounceTimer: number | null = null;
+  let lastFocusSyncAt = 0;
+
   const trigger = () => {
+    invalidateCache('subject_tabs_config');
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      onUpdate();
+      if (active) onUpdate();
     }, 120);
   };
 
   const handleStorage = (e: StorageEvent) => {
     if (e.key === LOCAL_SUBJECT_TABS_KEY) trigger();
+  };
+
+  const handleVisibilityOrFocus = () => {
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastFocusSyncAt < 4000) return;
+    lastFocusSyncAt = now;
+    trigger();
   };
 
   let channel: BroadcastChannel | null = null;
@@ -745,7 +882,10 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
   }
 
   let rtChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  if (supabase) {
+  let authSub: { unsubscribe: () => void } | null = null;
+
+  const attachRealtime = () => {
+    if (!supabase || !active || rtChannel) return;
     const client = supabase;
     rtChannel = client
       .channel(`subject-tabs-live-${Math.random().toString(36).slice(2)}`)
@@ -760,21 +900,45 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
         trigger
       )
       .subscribe();
+  };
+
+  if (supabase) {
+    void supabase.auth.getSession().then(({ data }) => {
+      if (active && data?.session?.user) {
+        attachRealtime();
+      }
+    });
+    const { data: authListener } = supabase.auth.onAuthStateChange((_evt, session) => {
+      if (!active) return;
+      if (session?.user) {
+        attachRealtime();
+        trigger();
+      }
+    });
+    authSub = authListener.subscription;
   }
 
   window.addEventListener(SUBJECT_TABS_EVENT, trigger);
   window.addEventListener('storage', handleStorage);
+  window.addEventListener('focus', handleVisibilityOrFocus);
+  document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
   return () => {
+    active = false;
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     window.removeEventListener(SUBJECT_TABS_EVENT, trigger);
     window.removeEventListener('storage', handleStorage);
+    window.removeEventListener('focus', handleVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     if (channel) {
       try {
         channel.close();
       } catch {
         // Ignore close errors
       }
+    }
+    if (authSub) {
+      authSub.unsubscribe();
     }
     if (rtChannel && supabase) {
       void supabase.removeChannel(rtChannel);

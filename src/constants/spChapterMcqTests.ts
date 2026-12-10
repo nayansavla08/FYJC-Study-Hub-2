@@ -4,6 +4,7 @@ export interface SpSeedMcqQuestion {
   options: [string, string, string, string];
   correctAnswer: 'A' | 'B' | 'C' | 'D';
   correctIndex: 0 | 1 | 2 | 3;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
   explanation: string;
 }
 
@@ -43,6 +44,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 7 (Textbook p. 106, Importance & Guidelines for Preparing Agenda) explains that routine and non-controversial items should always be placed first, with debatable matters kept last. This ensures essential routine business gets transacted efficiently before lengthy arguments consume the meeting time. The agenda is prepared by the Secretary in consultation with the Chairman."
       },
       {
@@ -56,6 +58,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 7 (Textbook p. 106, Types of Agenda) classifies agendas into two forms: Bare Statement Agenda and Draft Minutes Agenda. A Bare Statement Agenda briefly outlines items so members know what will be discussed, while a Draft Minutes Agenda provides detailed wording with space so the Secretary can easily convert it into official minutes after the meeting."
       },
       {
@@ -69,6 +72,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "As stated in Chapter 7 (Textbook p. 104, Contents of Notice), whenever Special Business is transacted at a General Meeting, an Explanatory Statement under Section 102 must accompany the notice. It sets out all material facts and any financial or other interest of directors, managers, or Key Managerial Personnel so shareholders can take an informed voting decision."
       },
       {
@@ -82,6 +86,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Under Section 103 of the Companies Act, 2013 (Chapter 7, Textbook p. 107), a public company having more than 1,000 but up to 5,000 members requires 15 members personally present as quorum. Proxies are NOT counted when determining quorum. Since only 12 members are personally present (short of 15), the meeting lacks quorum and cannot validly commence."
       },
       {
@@ -95,6 +100,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Chapter 7 (Textbook p. 110, Point of Order) states that any member can raise a Point of Order when an irregularity occurs-such as breach of rules, absence of quorum, misbehaviour, or improper scope of debate. Discussion on the main motion halts immediately while the Chairman decides the Point of Order, and the Chairman's ruling is final and binding."
       },
       {
@@ -108,6 +114,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 7 (Textbook p. 108, Legal Provisions regarding Proxy) specifies that any member entitled to attend and vote can inspect proxy forms lodged with the company during business hours, starting 24 hours before the meeting until its conclusion, provided the member gives not less than 3 days' notice in writing to the company."
       },
       {
@@ -121,6 +128,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 7 (Textbook p. 114, Distinction between Resolution and Minutes, and p. 115) explicitly contrasts their grammatical style: Resolutions express formal decisions taken at the meeting and are always written in the present tense, whereas Minutes record the actual proceedings that took place and are written in the past tense (while Agenda is in future tense)."
       },
       {
@@ -134,6 +142,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Chapter 7 (Textbook p. 113, Special Notice u/s 115) lays down both rules accurately. A member intending to move such a resolution must give notice to the company at least 14 days prior to the meeting (and the company then notifies members at least 7 days before). It applies specifically to removing a director or replacing a retiring auditor."
       },
       {
@@ -147,6 +156,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "In Chapter 7 (Textbook p. 110, Formal Motions), the \"Previous Question\" motion is framed as \"That the question be not now put\" to stop discussion on an undesirable main motion. If this motion is carried, the main motion is dropped immediately; if it is lost (defeated), the main motion must be put to vote at once without further debate."
       },
       {
@@ -160,6 +170,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "D",
         "correctIndex": 3,
+        "difficulty": "Hard",
         "explanation": "Chapter 7 (Textbook p. 107) links Section 104 to the appointment/election of the Chairman of a meeting, whereas electronic voting is governed by Section 108 (Textbook p. 111) and applies to prescribed listed/large companies, not all private companies with more than 2 directors. Sections 172(2), 117, and 119 are correctly paired with Notice recipients, Registration of Resolutions, and Inspection of Minutes."
       }
     ]
@@ -186,6 +197,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 8 (Textbook p. 124, Class Meeting) explains that a Class Meeting is a meeting of a particular class of shareholders (for example, Preference Shareholders) called under Section 48 whenever the company wants to alter or modify the special rights attached to that class. Approval requires passing a Special Resolution at that Class Meeting."
       },
       {
@@ -199,6 +211,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 8 (Textbook p. 127, Quorum for Board Meeting) states that quorum is 1/3rd of the total strength of the Board or 2 directors, whichever is higher, with any fraction rounded off as one. Crucially, directors who are personally interested in a contract or arrangement to be discussed are excluded when calculating quorum for that matter."
       },
       {
@@ -212,6 +225,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "As stated in Chapter 8 (Textbook p. 122, Legal Provisions regarding AGM), every company-whether public or private-must hold an Annual General Meeting every year EXCEPT a One Person Company (OPC). Since an OPC has only one member, resolutions are entered in the minute book and signed rather than holding a physical AGM."
       },
       {
@@ -225,6 +239,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Under Section 100 (Chapter 8, Textbook p. 124, EOGM on Requisition of Members), members holding at least 1/10th (10%) of paid-up voting capital can requisition an EOGM, which the Board must call within 21 days and hold within 45 days. If the Board fails to do so, the requisitionists can hold the EOGM themselves within 3 months of depositing the requisition at the company's expense."
       },
       {
@@ -238,6 +253,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 8 (Textbook p. 126, Frequency of Board Meetings) specifies a relaxed rule for One Person Companies (OPC), Small Companies, and Dormant Companies: after the first Board Meeting (within 30 days of incorporation), they need to hold at least one Board Meeting in each half of a calendar year, and the gap between two meetings must not be less than 90 days."
       },
       {
@@ -251,6 +267,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 8 (Textbook p. 126, First Board Meeting) clearly mandates that every company must hold its first Board Meeting within 30 days of the date of its incorporation. Subsequent regular companies must hold at least 4 Board Meetings every year with not more than 120 days between two consecutive meetings."
       },
       {
@@ -264,6 +281,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Chapter 8 (Textbook p. 127, Notice of Board Meeting u/s 173(3)) states that at least 7 days' written notice must be given to every director at their registered address, and every officer whose duty it is to give notice and fails to do so is liable to a penalty of Rs. 25,000. (Rs. 1,00,000 plus Rs. 5,000/day applies to AGM default under Section 99, p. 123)."
       },
       {
@@ -277,6 +295,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Both statements match Section 96 rules in Chapter 8 (Textbook pp. 122-123). The First AGM must occur within 9 months of the first financial year closing with zero ROC extension power (though subsequent AGMs within 6 months may be extended up to 3 months by ROC). AGMs must also take place between 9:00 a.m. and 6:00 p.m. on any day except a National Holiday."
       },
       {
@@ -290,6 +309,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 8 (Textbook p. 123, Adjournment for want of quorum / Section 103) states that if quorum is absent within half an hour, the meeting stands adjourned to the same day in the next week at the same time and place (or as determined by the Board). If the adjourned date falls on a National Holiday, it shifts to the next succeeding day that is not a National Holiday."
       },
       {
@@ -303,6 +323,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 8 (Textbook pp. 128-129, Functions of Secretary regarding AGM) organizes secretarial duties strictly into three stages: Before (fixing BM, printing Annual Report, issuing 21-day notice, preparing Chairman's speech), During (checking attendance/quorum, reading notice, noting proceedings), and After (drafting minutes, implementing resolutions, dispatching dividend warrants, filing statutory returns/resolutions with ROC)."
       }
     ]
@@ -329,6 +350,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook p. 142, Essentials of a Good Business Letter) emphasizes that Clarity is the soul of a business letter. The writer must avoid technical jargon, vague phrases, double meanings, and confusing short forms so the message is conveyed plainly, accurately, and without any room for misunderstanding."
       },
       {
@@ -342,6 +364,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook p. 143, Consideration) explains that Consideration means showing respect for the reader's viewpoint-often termed the \"You attitude\". Instead of focusing selfishly on the writer's company (\"I\" or \"We\"), the Secretary frames the message keeping the recipient's needs, benefits, and problems at the centre."
       },
       {
@@ -355,6 +378,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook p. 135, Non-verbal Communication) explicitly lists silence alongside body language, facial expressions, eye contact, gestures, and signs as forms of non-verbal communication. Even without spoken or written words, strategic silence communicates clear attitudes such as consent, caution, or displeasure during meetings."
       },
       {
@@ -368,6 +392,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook p. 142, Additional Parts of a Business Letter) advises avoiding Postscript (P.S.) because it reflects poor planning and carelessness. If an important late point must be added via P.S., the person signing the letter must place their initials next to it; and attachments should be serially listed under \"Encl.\"."
       },
       {
@@ -381,6 +406,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook p. 143, Physical Appearance of Business Letter) outlines standard professional norms: use clean A-4 white paper, leave roughly 1.5-inch margins on all four sides (top, bottom, left, right) for balanced framing, fold the letter carefully into 2 or 3 neat folds, and prefer window envelopes so the inside address shows cleanly."
       },
       {
@@ -394,6 +420,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook p. 140, Reference Number) illustrates a typical reference number such as \"91/p/2019\" positioned on the left margin below the heading. Here \"91\" denotes the outgoing letter serial number, \"p\" denotes the originating department (e.g., personnel/secretarial), and \"2019\" denotes the year-making future filing and tracing effortless."
       },
       {
@@ -407,6 +434,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook p. 144, Minutes) states that minutes are written by the Secretary after the meeting, kept in a separate Minute Book, and serve as authentic legal evidence of decisions taken. They must be signed by the Chairman of the meeting and counter-signed by the Secretary."
       },
       {
@@ -420,6 +448,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Both statements are factual highlights from Chapter 9 (Textbook pp. 139-140). Under Layout of a Business Letter, the Heading (letterhead) carries the company's name, registered office, email/website, and statutory Corporate Identification Number (CIN). For Inside Address courtesy titles, \"Shri/Smt.\" applies to individuals while \"Messer\" (\"M/s\") is used for partnership firms."
       },
       {
@@ -433,6 +462,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 9 (Textbook pp. 141-142) explains both sections distinctly: the Signature (placed below the complimentary close on the right) authenticates the letter and makes the signing officer responsible for its contents. Identification Initials (placed at the bottom left below Encl./C.C.) record the initials of the person who dictated the letter and the typist who typed it."
       },
       {
@@ -446,6 +476,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 9 (Textbook p. 144, Reports) distinguishes between Statutory Reports (mandated under the Companies Act, e.g., Annual Report, Auditors' Report) and Non-Statutory Reports (prepared voluntarily or on Board instructions for internal planning-specifically citing a report on suitability of a site for opening a new branch/plant)."
       }
     ]
@@ -472,6 +503,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 10 (Textbook p. 150, Precautions to be taken by the Secretary while corresponding with Directors) identifies five core precautions: Prompt Reply, Politeness, Initiative, Accuracy, and Brevity. \"Initiative\" requires the Secretary to proactively alert and remind directors ahead of scheduled Board/General Meetings and statutory obligations."
       },
       {
@@ -485,6 +517,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 10 (Textbook pp. 150, 152, Disclosure of Personal Interest by a Director u/s 184) explains that directors stand in a fiduciary position toward the company. Disclosing direct or indirect personal interest (or that of relatives) prevents conflict of interest, and the interested director must NOT participate in the Board Meeting item concerning that contract."
       },
       {
@@ -498,6 +531,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook pp. 150, 153, Report to a Director who was absent for a Board Meeting u/s 118(1)) notes that every director-including one who could not attend-has a right to be informed of Board proceedings. Sending the draft minutes within 15 days enables the absent director to stay updated on key resolutions and offer observations before confirmation."
       },
       {
@@ -511,6 +545,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "In the Specimen Letter in Chapter 10 (Textbook p. 152, Diamond Co. Ltd. - Disclosure of Personal Interest), the Secretary reminds Director Mr. Atul N. Shah about the proposed appointment of his relative as sole selling agent, requests formal written disclosure of his interest under Section 184, and confirms he cannot participate in the Board's deliberation on that contract."
       },
       {
@@ -524,6 +559,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook pp. 150, 154, Absenteeism of a Director at Board Meetings u/s 167(1)(b)) emphasizes a crucial strict rule: if a director absents themselves from ALL Board Meetings held during a period of 12 months, WITH OR WITHOUT seeking leave of absence from the Board, their office of director shall vacate."
       },
       {
@@ -537,6 +573,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Easy",
         "explanation": "Chapter 10 (Textbook pp. 150, 153, Specimen Letter: Report to a Director who was absent for the Board Meeting) highlights that draft minutes of the Board Meeting are sent to all directors-including an absent director requesting a report-within 15 days from the date of the meeting so they can review the resolutions passed."
       },
       {
@@ -550,6 +587,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook p. 154, Specimen Letter: Reminding Director about Absenteeism) shows that the Secretary acts under the explicit instruction of the Chairperson (\"As instructed by the Chairperson of our company...\") when alerting a director that missing further Board Meetings within the 12-month window will vacate their office under Section 167(1)(b)."
       },
       {
@@ -563,6 +601,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Both statements match Chapter 10 accurately. On Textbook p. 151 (Specimen Notice & Agenda of Routine Board Meeting), agenda items specifically include confirmation of previous minutes, share transfer applications, reviewing financial position, and opening a Dividend Account with the bank. On p. 150, Accuracy and Brevity are emphasized because directors have limited time."
       },
       {
@@ -576,6 +615,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 10 (Textbook pp. 149-150) underscores that while Directors are the elected representatives managing policy, the Secretary coordinates all Board business. Even when issuing delicate reminders like Section 184 conflict disclosures or Section 167(1)(b) absenteeism notices, the Secretary must combine promptness with respectful, tactful language and exact legal references."
       },
       {
@@ -589,6 +629,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Chapter 10 (Textbook pp. 150-154) covers precisely four circumstances of correspondence with directors: (1) Notice & Agenda of Routine Board Meeting, (2) Disclosure of personal interest (Sec 184), (3) Report to an absent director (Sec 118(1)), and (4) Reminder on absenteeism (Sec 167(1)(b)). Letter of Credit requests belong to Correspondence with Banks in Chapter 11."
       }
     ]
@@ -615,6 +656,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 11 (Textbook p. 159, Primary Functions of a Bank) explains that a bank accepts deposits from savers at a lower rate of interest and lends those funds to borrowers at a higher rate of interest. The difference (spread) between the lending interest earned and deposit interest paid constitutes the bank's primary profit."
       },
       {
@@ -628,6 +670,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 11 (Textbook p. 160, Granting Loans and Advances) clearly distinguishes Loans from Advances: a Term Loan (short, medium, or long term) is credited to the borrower's loan account and interest runs on the full amount, whereas in Advances (Overdraft, Cash Credit), interest is charged strictly on the actual amount withdrawn-not on the total sanctioned limit."
       },
       {
@@ -641,6 +684,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 11 (Textbook pp. 162, 168, Letter of Credit) explains that in foreign trade, an unknown buyer faces trust barriers. A Letter of Credit is a guarantee given by the importer's bank to the overseas supplier assuring that payment will be honoured on compliance with contract conditions (such as Platinum Co. Ltd.'s 80,00,000 Yen LC against FDR)."
       },
       {
@@ -654,6 +698,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "In the Specimen Letter for \"Stop Payment of Cheque\" in Chapter 11 (Textbook p. 166, Platinum Co. Ltd.), the Secretary clearly mentions five critical identifiers: the Current Account number, the exact Cheque Number, Date of the cheque, Amount (Rs. 70,000 in the specimen), and Payee's name-and asks the bank to confirm action taken."
       },
       {
@@ -667,6 +712,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 11 (Textbook p. 161, Cash Credit) describes Cash Credit as an important working-capital advance extended through a separate Cash Credit account against tangible current-asset securities such as stock of raw materials and finished goods. Interest is charged only on the sum actually drawn from the Cash Credit account."
       },
       {
@@ -680,6 +726,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 11 (Textbook p. 158, Definition of Bank) cites Section 5(1)(b) of the Banking Regulation Act, 1949 for the legal definition of \"Banking\", and Section 5(c) of the same Act for defining a \"Banking Company\" as any company which transacts the business of banking in India."
       },
       {
@@ -693,6 +740,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 11 (Textbook p. 160, Recurring Deposit) states that a Recurring Deposit encourages regular monthly savings of a fixed amount over a chosen period (such as 1 to 10 years), and its rate of interest is higher than that offered on a Savings Account while remaining lower than a Fixed Deposit (FDR)."
       },
       {
@@ -706,6 +754,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Chapter 11 (Textbook pp. 164-165, Specimen Letter: Requesting a Bank to open a Current Account) lists all 8 enclosures-Application Form, Board Resolution, MOA, AOA, Certificate of Incorporation, List of Directors, Specimen Signature Card, and PAN/TAN copies-and specifically notes operation by two Directors and the Company Secretary along with an initial deposit of Rs. 3,000."
       },
       {
@@ -719,6 +768,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Chapter 11 (Textbook pp. 161-162, Secondary Functions of Commercial Banks) groups Secondary Functions into Agency Functions (periodic payments, cheque collection, acting as Depository Participant/D.P., Banker to the Issue / Lead Manager, Trustee/Executor) and Utility Functions (Safe deposit vaults/lockers, Letter of Credit, Forex, Status Report, Travellers Cheques, RTGS/NEFT/ECS/NACH)."
       },
       {
@@ -732,6 +782,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 11 (Textbook p. 163, Precautions in Correspondence with Banks) highlights Secrecy alongside Prompt Reply, Courtesy, Clarity, Accuracy, Brevity, and Legal Procedure. While providing accurate facts required by the bank, the Secretary must ensure sensitive confidential information of the company is safeguarded and never loosely divulged."
       }
     ]
@@ -758,6 +809,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 12 (Textbook p. 176, National Company Law Tribunal - NCLT) explains that NCLT was constituted in June 2016 as a quasi-judicial body to handle corporate disputes expeditiously. No Civil Court has jurisdiction to entertain matters over which the NCLT or NCLAT is empowered under the Companies Act, 2013."
       },
       {
@@ -771,6 +823,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 12 (Textbook p. 174, Official Liquidators under MCA) states that Official Liquidators are officers appointed by the Central Government and attached to High Courts. Their function is to aid the Court in conducting the orderly winding-up (liquidation) of companies under statutory supervision."
       },
       {
@@ -784,6 +837,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 12 (Textbook p. 175, Functions of ROC) specifies that where the Registrar has reasonable grounds to believe that books or papers of a company or KMP are likely to be destroyed, altered, falsified, or secreted, the ROC can apply to a Special Court for an order to enter premises and seize those records."
       },
       {
@@ -797,6 +851,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "In Chapter 12 (Textbook p. 179, Specimen Letter: Making an application to MCA regarding technical problem in filing Form SH-7), Sunrise Limited addresses the complaint to the Web Information Manager, Ministry of Corporate Affairs, Shastri Bhawan, New Delhi, clearly quoting the Service Request Number (SRN) and challan date."
       },
       {
@@ -810,6 +865,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 12 (Textbook p. 180, Specimen Letter: Reply to a letter of complaint by an investor - Sunrise Limited) shows the letter is sent via Registered Post A.D. directly to the investor and carries a \"C.C. to Securities and Exchange Board of India (SEBI)\" so the regulator receives documented proof of timely redressal."
       },
       {
@@ -823,6 +879,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 12 (Textbook p. 173, Ministry of Corporate Affairs - MCA) explicitly lists five Acts administered by the MCA: (1) Companies Act, 2013, (2) Partnership Act, 1932, (3) Limited Liability Partnership (LLP) Act, 2008, (4) Competition Act, 2002, and (5) Societies Registration Act, 1860-alongside supervising ICAI, ICSI, and the Institute of Cost Accountants of India."
       },
       {
@@ -836,6 +893,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Chapter 12 (Textbook p. 175, Functions of ROC) specifically states that the Registrar of Companies must decide on an application filed by a company within 30 days. Additionally, NCLT is required to dispose of every application/petition presented before it within 3 months (Textbook p. 176)."
       },
       {
@@ -849,6 +907,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Hard",
         "explanation": "Both statements match Chapter 12 accurately. Textbook p. 176 notes that NCLT has 15 Benches (Principal Bench at New Delhi) with each Bench consisting of 1 Judicial Member and 1 Technical Member. Textbook p. 181 (Specimen Petition to NCLT) specifies submitting the petition in two sets enclosed with the Board Resolution and prescribed Fee Challan."
       },
       {
@@ -862,6 +921,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 12 (Textbook p. 176, National Company Law Appellate Tribunal - NCLAT) explicitly lists four bodies whose orders can be appealed before NCLAT: (1) NCLT, (2) National Financial Reporting Authority (NFRA), (3) Insolvency and Bankruptcy Board of India (IBBI), and (4) Competition Commission of India (CCI)."
       },
       {
@@ -875,6 +935,7 @@ export const SP_CHAPTER_MCQ_TESTS: readonly SpSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "In Chapter 12 (Textbook p. 181, Specimen Petition to NCLT by Sunrise Limited), the company clarifies that it had accepted public deposits worth Rs. 60,00,000 for the maximum permissible period of 36 months. Owing to temporary financial difficulties, it petitions the NCLT to extend the repayment period by 12 months in the depositors' and company's interest."
       }
     ]

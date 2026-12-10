@@ -4,6 +4,7 @@ export interface EconomicsSeedMcqQuestion {
   options: [string, string, string, string];
   correctAnswer: 'A' | 'B' | 'C' | 'D';
   correctIndex: 0 | 1 | 2 | 3;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
   explanation: string;
 }
 
@@ -43,6 +44,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "According to Chapter 6 (Textbook p. 39, \"You should know\"), overpopulation occurs when population growth exceeds the availability of natural resources in a country. In contrast, underpopulation means natural resources exceed population growth, while optimum population reflects a balance between the two. India's 17.5% global population share on 2.4% land area creates intense pressure on land, agriculture, and basic amenities."
       },
       {
@@ -56,6 +58,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "In his 1798 work \"An Essay on the Principle of Population\" (modified in 1803, Textbook p. 37), Malthus explained that population increases in geometric progression (2, 4, 8, 16, 32...) while food supply increases slowly in arithmetic progression (1, 2, 3, 4, 5...). Because population multiplies far faster than food production, an imbalance emerges. Malthus held that preventive checks like late marriage and moral restraint are more dependable than positive checks."
       },
       {
@@ -69,6 +72,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 6 (Textbook p. 39) identifies the joint family system as one of the eight major causes of India's high birth rate. In a joint family, expenses and childcare are pooled across the household rather than borne by individual parents alone. Because there is no direct individual financial responsibility, parents feel less economic pressure to limit family size."
       },
       {
@@ -82,6 +86,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "As explained in Chapter 6 (\"You should know\", Textbook p. 41), demographic dividend occurs when the proportion of working people in the total population is high. This represents a high potential of human resources capable of boosting productivity, savings, and economic growth when supported by health and education. India enjoys demographic dividend as one of its major competitive advantages."
       },
       {
@@ -95,6 +100,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 6 (Textbook p. 39 & Glossary p. 74) defines Maternal Mortality Rate (MMR) as the ratio of maternal deaths per 1,00,000 live births during a given period. Expansion of medical and health facilities directly reduces deaths of women during maternity, bringing down the death rate. National Population Policy (NPP) 2000 aims to bring MMR below 100 per 1,00,000 live births."
       },
       {
@@ -108,6 +114,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "According to Chapter 6 (Textbook p. 36), India's population is measured once every ten years through a nationwide census survey. All population statistics regarding size, growth rate, and demographic composition are compiled and published by the Office of the Registrar General and Census Commissioner of India. In 2011, India's recorded population stood at 121.02 crores."
       },
       {
@@ -121,6 +128,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Table 6.1 and Trend 5 in Chapter 6 (Textbook pp. 36-37) show that between 1971 and 2001, India experienced \"population explosion\" because the average annual growth rate stayed above 2% across those three decades (2.2% in 1971 and 1981, and 2.1% in 1991). Thereafter, growth slowed down from 1.9% in 2001 to 1.4% in 2011."
       },
       {
@@ -134,6 +142,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Statement 1 is correct: Chapter 6 (Textbook p. 37) explicitly notes that out of preventive and positive checks, Malthus considered preventive checks more dependable. Statement 2 is incorrect because the Family Planning Programme (1952) was renamed as the Family Welfare Programme in 1979 (Textbook p. 40), whereas the National Population Policy (NPP) was introduced later in 2000."
       },
       {
@@ -147,6 +156,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Chapter 6 (Textbook p. 37) defines Survival Rate as the difference between Birth Rate and Death Rate (Survival Rate = Birth rate - Death rate), which reveals the actual rate of population growth. From Table 6.2 (p. 38), India's Birth Rate in 2011 was 20.97 and Death Rate was 7.48. Subtracting 7.48 from 20.97 yields 13.49 per thousand."
       },
       {
@@ -160,6 +170,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 6 (Textbook p. 41) lists the seven core features of the National Population Policy (NPP) 2000. It targets reducing IMR below 30 per 1,000 live births, bringing MMR below 100 per 1,00,000 live births, achieving universal child immunization, providing free compulsory schooling up to age 14, delaying girls' marriage (not earlier than 18 and preferably after 20), and stabilizing population by 2045."
       }
     ]
@@ -186,6 +197,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Under \"Meaning of Unemployment\" in Chapter 7 (Textbook p. 43), Economics studies unemployment specifically with respect to (a) nature of work, (b) working age group (15 to 59 years), (c) demand for and supply of labour, and (d) prevailing wage rate. Only people in the working age group who are able and willing to work at the prevailing wage yet find no job are counted as unemployed."
       },
       {
@@ -199,6 +211,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "As stated in Chapter 7 (\"You should know\", Textbook p. 44), involuntary unemployment refers to a situation in which people are willing to work at the prevailing wage, but no work exists because labour supply exceeds labour demand. Voluntary unemployment is a form of self-unemployment where a person is physically fit to work yet unwilling to work."
       },
       {
@@ -212,6 +225,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Chapter 7 (Textbook p. 45) explains that structural unemployment arises from drastic changes in a country's economic structure caused by policy shifts, capital shortages, or regional relocation of industries. Because workers' existing skills no longer match newly available jobs (such as horse-cart operators vs auto-rickshaws or manual typists vs computer operators), it persists over the long term."
       },
       {
@@ -225,6 +239,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "According to Chapter 7 (Textbook p. 45), frictional unemployment is caused by temporary disruptions such as breakdown of machinery, power failure, shortage of raw materials, or strikes by workers. Unlike structural or cyclical unemployment, frictional unemployment is temporary in nature and resolves once production inputs and machinery are restored."
       },
       {
@@ -238,6 +253,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 7 (Textbook p. 48) identifies Deen Dayal Upadhyaya Grameen Kaushalya Yojana (announced 23 September 2014) as a placement-linked skill training programme under the Ministry of Rural Development. It specifically targets rural youth from poor families aged 15-35 years to reduce poverty and provide sustainable regular-wage employment."
       },
       {
@@ -251,6 +267,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 7 (Textbook p. 43) defines unemployment as a situation in which people in the age group of 15 to 59 years are able and willing to work at the prevailing wage rate but are unable to get a job. This 15-59 bracket represents India's economically active working-age population."
       },
       {
@@ -264,6 +281,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "C",
         "correctIndex": 2,
+        "difficulty": "Medium",
         "explanation": "Under NSSO measurement norms in Chapter 7 (Textbook pp. 43-44), a person working less than 14 hours per week is treated as unemployed, a person working 15-28 hours a week is classified as underemployed, and a person working 8 hours per day for 273 days a year is considered employed on a standard basis."
       },
       {
@@ -277,6 +295,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Statement 1 is accurate: Maharashtra pioneered the Employment Guarantee Scheme (EGS) on 28th March 1972, and its success inspired replication across other states (Textbook p. 47). Statement 2 is incorrect because under SJSRY (launched December 1997 for urban unemployed and underemployed), the Central Government shares 75% of the cost and the State Government shares 25% (Textbook p. 48)."
       },
       {
@@ -290,6 +309,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 7 (Textbook pp. 47-48) notes that Swarnajayanti Gram Swarozgar Yojana (SGSY) was launched in April 1999 after restructuring the Integrated Rural Development Programme (IRDP) and allied schemes, and TRYSEM (initiated in 1979 to train 2 lakh rural youth annually) was also merged into SGSY in April 1999. Meanwhile, JRY (1989) was renamed Jawahar Gram Samrudhi Yojana (JGSY) in April 1999."
       },
       {
@@ -303,6 +323,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "In Table 7.1 (Textbook p. 45), India's unemployment rate was 2.0% (1993-94), 2.2% (1999-2000), peaked at 2.4% with 11.17 million unemployed in 2004-05, moved to 2.1% (2009-10), and stood at 2.2% (2011-12). Furthermore, Chapter 7 (p. 44) states that nearly 20% of India's rural labour force is estimated to be disguisedly unemployed due to overcrowding in agriculture."
       }
     ]
@@ -329,6 +350,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 8 (Textbook p. 51) clarifies that relative poverty is measured by comparing relative standards of living-differences in income, wealth, consumption, and economic inactivity-between richer and poorer sections. Since some disparity in living standards exists in every country, relative poverty is a universal phenomenon that can be narrowed, unlike absolute poverty which can be completely eradicated."
       },
       {
@@ -342,6 +364,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Prof. Ragnar Nurkse's Vicious Circle of Poverty (Textbook pp. 53-54, Fig. 8.2) shows how poverty reproduces itself: Low National Income leads to Low Per Capita Income, which causes Low Savings, leading to Low Capital Formation, Low Investment, Low Production, and finally Less Employment-feeding back into Low National Income."
       },
       {
@@ -355,6 +378,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 8 (Textbook p. 50) contrasts conventional poverty-limited to basic food, clothing, and shelter-with multi-dimensional poverty. Multi-dimensional poverty encompasses deprivation in both material dimensions (food, shelter, health, education, roads, electricity, safe water, sanitation) and non-material dimensions associated with social discrimination."
       },
       {
@@ -368,6 +392,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 8 (Textbook p. 52) states that urban poverty is largely attributed to the spillover effects of migration among the rural poor alongside lack of affordable housing, illiteracy, and slow industrial growth. This forced rural-to-urban migration expands urban slums and the unregulated informal sector."
       },
       {
@@ -381,6 +406,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Under General Measures to Eradicate Poverty (Textbook p. 55), the Minimum Wages Act (passed in 1948 and revised periodically) ensures fair wages to agricultural and industrial workers, while the Public Distribution System (PDS) provides food-grains at highly subsidized rates through fair-price ration shops to guarantee food security."
       },
       {
@@ -394,6 +420,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 8 (Textbook p. 52 & Glossary p. 73) notes that the World Bank defined the International Poverty Line at $1.90 per capita per day at 2011 prices on a Purchasing Power Parity (PPP) basis. Measured against this benchmark, 21.2% of India's population lived below the poverty line."
       },
       {
@@ -407,6 +434,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Table 8.1 in Chapter 8 (Textbook p. 53) presents the Rangarajan Committee's 2011-12 poverty estimates: a rural consumption expenditure poverty line of Rs. 972 per month (Rs. 32 per day per person, giving 30.9% rural poverty) and an urban line of Rs. 1,407 per month (Rs. 47 per day per person, giving 26.4% urban poverty), with a 29.5% overall poverty ratio."
       },
       {
@@ -420,6 +448,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Statement 1 is correct (\"You should know\", Textbook p. 54): adopted in September 2015, the 17 UN SDGs have 169 targets for 2030, and India is a signatory committed to SDG1 (poverty eradication). Statement 2 is incorrect because nationalization of banks in India took place in 1969 and 1980 (Textbook p. 55), not 1952 and 1979."
       },
       {
@@ -433,6 +462,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Table 8.2 in Chapter 8 (Textbook p. 53) lists 2011-12 state-wise poverty ratios from the Economic Survey 2017-18. Among all listed states, Chhattisgarh recorded the highest ratio at 39.9% (followed by Jharkhand at 36.9% and Bihar at 33.7%), Kerala recorded the lowest at 7.1% (followed by Himachal Pradesh at 8.1%), and Maharashtra stood at 17.4%."
       },
       {
@@ -446,6 +476,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 8 (Textbook p. 51) lists four exact objectives of the poverty line: (1) determining the population living Above Poverty Line (APL) and Below Poverty Line (BPL), (2) identifying the poor using household consumption expenditure, (3) tracking poverty over time and comparing across regions, and (4) estimating expenditure required for poverty alleviation programmes."
       }
     ]
@@ -472,6 +503,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook p. 57) explains that the 1991 new industrial policy introduced radical reforms to unshackle India's industry from rigid bureaucratic controls. Instead of acting as a controller and regulator, the State shifted to playing the role of a facilitator, co-ordinator, inspirer, and supervisor."
       },
       {
@@ -485,6 +517,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook pp. 58-59) defines liberalisation as economic freedom-reducing or removing barriers in market mechanisms so producers and consumers act freely. Privatisation, by contrast, reduces public-sector involvement by transferring ownership, management, or control of public enterprises to the private sector."
       },
       {
@@ -498,6 +531,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Point 5 under \"Major Failures\" in Chapter 9 (Textbook p. 62) explains that privatisation of essential services such as healthcare, communication, and education resulted in exorbitant charges and fees driven by profit maximisation. Consequently, social welfare and affordable public access took a backseat."
       },
       {
@@ -511,6 +545,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook pp. 57, 59) explains that under the MRTP Act of 1969, companies possessing assets of Rs. 100 crores or more were classified as MRTP firms and faced strict restrictions requiring Central Government approval for establishment, expansion, or mergers. Abolishing the MRTP Act under NEP 1991 freed large firms to take investment decisions based on market demand."
       },
       {
@@ -524,6 +559,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "According to Chapter 9 (Textbook p. 59), while the Board of Industrial and Financial Reconstruction (BIFR) took decisions regarding sick PSUs (188 cases referred by end of 1996), closure threatened workers with joblessness. To address this, the government created the National Renewal Board (NRB) to provide compensation to retrenched workers and those seeking voluntary retirement."
       },
       {
@@ -537,6 +573,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Easy",
         "explanation": "Chapter 9 (Textbook p. 57) opens by detailing the severity of India's 1991 macroeconomic crisis: at the end of June 1991, foreign currency assets had shrunk to barely finance two weeks of imports, while the annual rate of inflation surged to 16.7% in August 1991 alongside persistent fiscal deficits."
       },
       {
@@ -550,6 +587,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Chapter 9 (Textbook p. 59 & Glossary p. 72) records that the Securities and Exchange Board of India (SEBI) was established on 12th April 1992 to protect securities investors and regulate the capital market. To bring flexibility to foreign exchange laws, the strict Foreign Exchange Regulation Act (FERA, 1973) was replaced by the Foreign Exchange Management Act (FEMA, 1999)."
       },
       {
@@ -563,6 +601,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Statement 1 is correct: Chapter 9 (Textbook p. 57) states that the investment limit for small-sector units was raised from Rs. 1 crore to Rs. 5 crores to boost output, employment, and exports. Statement 2 is incorrect because India made the Rupee's flexible exchange rate fully convertible only on current account transactions (Textbook p. 61), not capital account transactions."
       },
       {
@@ -576,6 +615,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 9 (Textbook p. 60) explains that Miniratna status was introduced in 2002 with two tiers: Miniratna Category-I PSUs must have earned profits continuously for the last three years with pre-tax profit of Rs. 30 crores or more in at least one of those three years; Miniratna Category-II PSUs must have made continuous profits for three years and maintain a positive net worth. Maharatna status came later in 2009."
       },
       {
@@ -589,6 +629,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "Chapter 9 (Textbook p. 57) details both shifts: Industrial Policy 1991 initially allowed FDI up to 51% in high-priority industries, later raising the ceiling to 74% and then 100% for specific sectors. Meanwhile, delicensing abolished licences for most businesses-leaving only 18 strategic industries initially, and currently only 4 (electronic aerospace & defence equipment, industrial explosives, hazardous chemicals/drugs/pharma, and cigarettes)."
       }
     ]
@@ -615,6 +656,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Features 3 and 4 of Economic Planning (Textbook p. 64) state that planning rests on realistic, flexible pre-determined objectives, while priorities are fixed by sectoral importance and a \"target\" serves as the concrete measurable step toward attaining those objectives."
       },
       {
@@ -628,6 +670,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Function 3 of NITI Aayog (Textbook p. 67) highlights Decentralized Planning: restructuring the planning process into a bottom-up model starting from village-level local governments up to the central government. By contrast, the Planning Commission limited state roles mainly to the NDC and annual Plan meetings (Comparison Table, p. 68)."
       },
       {
@@ -641,6 +684,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook p. 67 & Glossary pp. 70-71) explains that NITI Aayog operationalises Co-operative Federalism (Centre, States, and local bodies sharing governance) alongside Competitive Federalism (States competing with one another and the Centre to accelerate national development)."
       },
       {
@@ -654,6 +698,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Medium",
         "explanation": "Under Service Delivery targets of the 12th FYP (Textbook p. 66 & Glossary p. 71), providing banking access to 90% of households and shifting major subsidies to Aadhaar-linked Direct Benefit Transfer (DBT) aims directly to remove leakages in the delivery system and enhance financial inclusion."
       },
       {
@@ -667,6 +712,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook p. 66 & Glossary p. 70) lists \"Launching of Programme to transform identified aspirational districts\" as the 7th Pillar of NITI Aayog, targeting districts that have shown relatively lesser progress in key social indicators through data-driven monitoring and Outcome-Output Frameworks."
       },
       {
@@ -680,6 +726,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Easy",
         "explanation": "Chapter 10 (Textbook p. 64) quotes two classic definitions: Dr. H. D. Dickinson defined economic planning as making major production and allocation decisions by a determinate authority based on a comprehensive survey of the economy, whereas Mrs. Barbara Wooten defined it concisely as \"a conscious and deliberate choice of economic priorities by some public authority.\""
       },
       {
@@ -693,6 +740,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Medium",
         "explanation": "Chapter 10 (Textbook p. 66) notes that the Resolution of NITI Aayog was sanctioned on 1st January 2015 (with an amendment on 16th February 2015), but its actual execution commenced after the completion of the 12th Five Year Plan (which ended 31st March 2017 and was extended by 6 months to 4th October 2017 for ministerial appraisals)."
       },
       {
@@ -706,6 +754,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Statement 1 is accurate (Textbook p. 67): the Prime Minister serves as Chairperson and appoints the Vice-Chairperson as well as the CEO (Secretary rank) for a fixed tenure. Statement 2 is incorrect because the Comparison Table on p. 68 explicitly clarifies that unlike the Planning Commission, NITI Aayog is an advisory think-tank and does not have powers to frame policies."
       },
       {
@@ -719,6 +768,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "B",
         "correctIndex": 1,
+        "difficulty": "Hard",
         "explanation": "From Table 10.1 (Textbook p. 65), the 3rd Plan (1961-66) targeted 5.6% growth but achieved only 2.7%-a shortfall of 2.9 percentage points (larger than the 4th Plan's 2.4-point gap). Following the 1990-92 Plan Holiday, the 8th Plan (1992-97, \"To give dynamism to economy\") targeted 5.6% and achieved 6.8%."
       },
       {
@@ -732,6 +782,7 @@ export const ECONOMICS_CHAPTER_MCQ_TESTS: readonly EconomicsSeedMcqTest[] = [
         ],
         "correctAnswer": "A",
         "correctIndex": 0,
+        "difficulty": "Hard",
         "explanation": "Chapter 10 (Textbook pp. 65-66) specifies these exact 12th FYP targets: 8% real GDP growth, 4.0% agricultural growth, 10% manufacturing/industrial growth, creating 50 million new non-farm work opportunities, reducing poverty head-count ratio by 10%, and raising infrastructure investment to 9% of GDP alongside 2.1% total fertility rate."
       }
     ]

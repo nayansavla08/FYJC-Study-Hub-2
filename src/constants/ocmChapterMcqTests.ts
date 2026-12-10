@@ -4,6 +4,7 @@ export interface OcmSeedMcqQuestion {
   options: [string, string, string, string];
   correctAnswer: 'A' | 'B' | 'C' | 'D';
   correctIndex: 0 | 1 | 2 | 3;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
   explanation: string;
 }
 
@@ -44,6 +45,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'As explained in Section 5.2.1 (Features of Departmental Organisation) and the comparative chart on page 107, a Departmental Organisation has no separate legal existence distinct from the government and works as an integral part of a ministry. Because its funds come entirely from annual budget appropriations and its revenues go directly to the government treasury, it cannot borrow money from the public. (Ch. 5, Sec. 5.2.1 & Distinguish Table (pp. 97, 107))',
       },
@@ -59,6 +61,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'According to the comparative study between Private Sector and Public Sector Organisations (Section 5.5 / Distinguish Table, p. 106), private enterprises achieve higher efficiency through a professional approach and quick decisions. In contrast, public sector efficiency tends to be low due to the lack of competitive spirit and decision-making delays caused by bureaucratic hurdles. (Ch. 5, Distinguish Table 1, Points 8-9 (p. 106))',
       },
@@ -74,6 +77,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Under Section 5.5.2 (Merits of Multinational Corporations - End of Local Monopolies, p. 104), the entry of MNCs creates healthy market competition in host countries. As a result, local monopolists can no longer continue exploitative practices and are forced to enhance product quality, improve operational efficiency, or reduce prices. (Ch. 5, Sec. 5.5.2 Merit 6 (p. 104))',
       },
@@ -89,6 +93,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Under Section 5.4 (Government Company, pp. 100-102), a partially owned Government Company requires at least 51% government shareholding while private concerns may hold up to 49%. Furthermore, Merit 3 (Easy to Alter, p. 102) explicitly notes that its objectives and powers can be changed simply by altering its Memorandum of Association without needing Parliament or Legislature approval. (Ch. 5, Sec. 5.4 & 5.4.2 Merit 3 (pp. 100-102))',
       },
@@ -104,6 +109,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'As outlined in Section 5.5.2 (Merit 4: Technical Development, p. 104), MNCs serve as vehicles for transferring advanced technology to host countries. Simultaneously, Section 5.5.3 (Demerit 2: Repatriation of Profits, p. 105) highlights that sending large profits back to the home country drains foreign exchange reserves of the host nation. (Ch. 5, Sec. 5.5.2 Merit 4 & 5.5.3 Demerit 2 (pp. 104-105))',
       },
@@ -114,6 +120,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         options: ['49%', '51%', '35%', '25%'],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Under "Important Concepts - 3. Shareholding" in Section 5.4 (p. 101), a Government Company may be wholly owned (100% by government) or partially owned. In partially owned Government Companies, a minimum of 51% share capital must be held by the central or state government(s), leaving a maximum of 49% for private concerns. (Ch. 5, Sec. 5.4 Important Concepts 3 (p. 101))',
       },
@@ -129,6 +136,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           "Section 5.3.1 (Feature 4: Financial Autonomy, p. 99) states that while a Statutory Corporation is free from routine government budget, accounting, and audit controls, its borrowing power has a specific safeguard: it can borrow money within and outside the country only after getting prior permission from the government. (Ch. 5, Sec. 5.3.1 Feature 4 (p. 99))",
       },
@@ -144,6 +152,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'B',
         correctIndex: 1,
+        difficulty: 'Hard',
         explanation:
           "Statement 1 is incorrect because Section 5.3.3 (Demerit 3: Rigid Structure, p. 100) clarifies that the objects and powers of a Statutory Corporation are defined by a Special Act and can only be changed by amending that Statute in Parliament or the State Legislature. Statement 2 is correct as per Section 5.3.1 (Feature 3, p. 99) and Table 2 (p. 107), which confirm staff are recruited and governed by the corporation's own rules. (Ch. 5, Sec. 5.3.1 Feature 3 & 5.3.3 Demerit 3 (pp. 99-100, 107))",
       },
@@ -159,6 +168,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'As shown in Distinguish Table 3 (Statutory Corporation and Government Companies, Point 6: Borrowing Power, p. 108), a Statutory Corporation can borrow funds from the public by floating bonds, whereas a Government Company can raise funds through debt or by issuing shares to the public. All other options reverse the legal status, formation law, or staffing rules of the two forms. (Ch. 5, Distinguish Table 3, Points 1-6 (p. 108))',
       },
@@ -174,6 +184,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'Although soft drinks are mentioned under "Selfish Promotion of Alien Culture," the deliberate strategy of bearing prolonged losses using vast financial strength to wipe out local competitors and achieve a monopoly is specifically defined in Section 5.5.3 (Demerit 5, p. 105) as "Misuse of Mighty Status." Understanding this exact distinction avoids falling for surface keyword traps. (Ch. 5, Sec. 5.5.3 Demerit 5 (p. 105))',
       },
@@ -202,6 +213,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           "In Section 6.2 (Feature 6: Different Forms of Finance, p. 120), SIDBI's Indirect Finance refers to offering indirect assistance by providing refinance to Banks and State Level Financial Institutions through its extensive branch network across India. This expands the overall supply of credit available to MSMEs. (Ch. 6, Sec. 6.2 Feature 6 (p. 120))",
       },
@@ -217,6 +229,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Section 6.3 (Features of NABARD - 2. Refinancing Facilities, p. 122) explains that NABARD extends short-term, medium-term, and long-term credit to SCBs, LDBs, and RRBs. Specifically during natural calamities such as droughts, crop failure, and floods, NABARD helps farmers tide over their crisis by refinancing commercial and cooperative banks. (Ch. 6, Sec. 6.3 Feature 2 (p. 122))',
       },
@@ -232,6 +245,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Under Section 6.5 (Feature 8: Collateral Free Loan, p. 128), formal financial institutions often fail to reach the rural poor due to the lack of recognized employment and collateral. SHGs bridge this gap by extending small loans on mutual trust with minimal or no documentation, saving poor families from exploitative local moneylenders despite charging slightly higher interest than banks. (Ch. 6, Sec. 6.5 Feature 8 (p. 128))',
       },
@@ -247,6 +261,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'As listed under Section 6.2 (Feature 4: Services to MSMEs - ii, p. 119), CGTMSE was created to implement the Credit Guarantee Scheme (CGS). Under this scheme, eligible lending banks and financial institutions extend credit facilities to micro and small enterprises without requiring third-party guarantees on collateral security. (Ch. 6, Sec. 6.2 Feature 4(ii) (p. 119))',
       },
@@ -262,6 +277,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Section 6.6 (World Bank Introduction, p. 129) distinguishes the roles of the five World Bank Group organisations: the International Development Association (IDA) provides interest-free loans to governments of poor countries, while the International Finance Corporation (IFC) focuses on the private sector by providing investment financing and financial advisory services. (Ch. 6, Sec. 6.6 Introduction (p. 129))',
       },
@@ -277,6 +293,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'According to Section 6.4 (Features of KVIC - 5. Research and Development, p. 125), KVIC signed a Memorandum of Understanding (MoU) with the National Institute of Design (NID). This partnership provides professional design support services in packaging, marketing, communication, publicity, and disseminating materials to make Khadi products competitive. (Ch. 6, Sec. 6.4 Feature 5 (p. 125))',
       },
@@ -292,6 +309,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           "Section 6.6 (Feature 1: Organization and Structure, p. 130) specifies that the World Bank's Board of Executive Directors has 21 members. Six of them are appointed by the six largest shareholders - namely the USA, UK, Germany, France, Japan, and India - while the remaining 15 members are elected by the other member countries. (Ch. 6, Sec. 6.6 Feature 1 (p. 130))",
       },
@@ -307,6 +325,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'C',
         correctIndex: 2,
+        difficulty: 'Hard',
         explanation:
           'Both statements are directly supported by the textbook. Section 6.5 (Feature 2: Membership, p. 127) states that NULM requires at least 5 members in an SHG and limits membership to one person per family. Section 6.3 (Features 5 & 6 of NABARD, p. 122) confirms that NABARD inspects RRBs and Cooperative Banks under the Banking Regulation Act, 1949, and recommends license issuance to the RBI. (Ch. 6, Sec. 6.3 Features 5-6 & Sec. 6.5 Feature 2 (pp. 122, 127))',
       },
@@ -322,6 +341,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'Section 6.2 (Feature 4: Services to MSMEs, p. 119) outlines six distinct SIDBI associates/subsidiaries. India SME Technology Services Limited (ISTSL) serves as a global platform for acquiring new, emerging, and green technologies, whereas India SME Asset Reconstruction Company Ltd. (ISARC) is an Asset Reconstruction Company focused specifically on resolving NPAs in the MSME sector. (Ch. 6, Sec. 6.2 Feature 4(iv-v) (p. 119))',
       },
@@ -337,6 +357,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'Section 6.6 (p. 129) clarifies that while the World Bank Group includes five organisations, "The World Bank" itself comprises only two institutions: IBRD and IDA. Feature 2 (Goals, p. 130) defines its two 2030 targets as reducing extreme poverty (living on less than $1.90 a day) to no more than 3% and fostering income growth of the bottom 40% in every country. (Ch. 6, Sec. 6.6 Introduction & Feature 2 (pp. 129-130))',
       },
@@ -365,6 +386,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'As explained in Section 7.3 (Dimensions of Business Environment - Internal Controllable Factors, pp. 140-141), internal factors such as value system, vision, mission, management structure, and human resources are shaped by policies decided by shareholders, managers, labour unions, and employees, making them generally controllable by the enterprise. (Ch. 7, Sec. 7.3 Internal Factors (pp. 140-141))',
       },
@@ -380,6 +402,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           "Section 7.2 (Importance of Business Environment - 4. Image Building, p. 140) states that environmental understanding improves a business organisation's public image by demonstrating sensitivity to the surroundings in which it operates and actively fulfilling the expectations of consumers, government, and employees. (Ch. 7, Sec. 7.2 Point 4 (p. 140))",
       },
@@ -395,6 +418,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Under Section 7.3.4 (Economic Environment - Economic Condition, p. 143), the economic condition refers to the present state of the economy in a country or region and is specifically measured by its GDP, per capita income, availability of capital, growth of foreign trade, and strength of the capital market. (Ch. 7, Sec. 7.3.4 Economic Condition (p. 143))',
       },
@@ -410,6 +434,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Section 7.3.2 (Social Environment, pp. 142-143) illustrates both concepts directly: growing health consciousness leading to gyms and fast food outlets in urban and semi-urban areas is a "Social trend," whereas the rejection of a Home Budget System in rural areas due to customs, ethics, and beliefs reflects "Social values." (Ch. 7, Sec. 7.3.2 Points 2 & 3 (pp. 142-143))',
       },
@@ -425,6 +450,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'As detailed in Section 7.4 (Privatization, pp. 145-146), the need for privatization includes less political interference, accountability, and capital market discipline. Two of its core mechanisms are disinvestment of selected public sector shares to the public and workers, and improving enterprise performance through the MOU (Memorandum of Understanding) system. (Ch. 7, Sec. 7.4 Privatization (pp. 145-146))',
       },
@@ -440,6 +466,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Section 7.4 (New Economic Policy and Business, p. 145) notes that following the failure of post-independence industrial development policies, the Government of India formally introduced the New Economic Policy - comprising Liberalization, Privatization, and Globalization (LPG) - on 24th July, 1991. (Ch. 7, Sec. 7.4 Introduction (p. 145))',
       },
@@ -455,6 +482,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           "Section 7.3.6 (Legal Environment, p. 144) lists six major laws influencing business in India: Indian Contract Act (1872), Workmen's Compensation Act (1923), Industrial Dispute Act (1947), Standards of Weight and Measures Act (1969), Consumer Protection Act (1986), and Competition Act (2002). Only Option A pairs the Acts with their exact original enactment years. (Ch. 7, Sec. 7.3.6 Legal Environment (p. 144))",
       },
@@ -470,6 +498,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'B',
         correctIndex: 1,
+        difficulty: 'Hard',
         explanation:
           'Statement 1 is incorrect because Section 7.3.3 (Political Environment, p. 143) vests policy making, law making, and budget approval in the Legislature, whereas the Judiciary determines how the government works and defines the relationship between government and citizens. Statement 2 is correct as explicitly stated under Internal Factor 4 (Internal Power Relationship, p. 141). (Ch. 7, Sec. 7.3 Internal Factor 4 & Sec. 7.3.3 (pp. 141, 143))',
       },
@@ -485,6 +514,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'Section 7.5 (Impact of New Economic Policy on Business, pp. 146-147) lists nine specific impacts on business firms, Point 7 being "Discontinuation budget support by the government." The other three options are specific policy measures under Liberalization and Globalization in Section 7.4 (pp. 145-146) rather than Section 7.5 impacts. (Ch. 7, Sec. 7.5 Point 7 vs Sec. 7.4 (pp. 145-147))',
       },
@@ -500,6 +530,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           "Section 7.3 (Other Internal Factors, p. 141) classifies Physical Assets and Facilities (production capacity, distribution logistics) and Marketing Resources (brand equity, distribution network) as Internal Controllable Factors. Conversely, currency fluctuations (Economic Environment) and statutory regulations (Legal Environment) are External Uncontrollable Factors beyond the firm's control (pp. 143-144). (Ch. 7, Sec. 7.3 Other Internal Factors & Sec. 7.3.4-7.3.6 (pp. 141, 143-144))",
       },
@@ -528,6 +559,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Under Section 8.2 (Characteristics of Management - 3. Management is Intangible, p. 155), management represents the collective efforts of managers synchronizing planning, organizing, decision making, directing, and controlling. While it cannot be seen physically, the results of sound management are experienced through increased profits, smooth operations, and goal achievement. (Ch. 8, Sec. 8.2 Point 3 (p. 155))',
       },
@@ -543,6 +575,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Section 8.2 (Point 5: Management is Situational, p. 156) highlights that while management uses forecasting and established theories to make timely decisions, situational priorities and conditions must always be weighed. Consequently, a technique that succeeds in one circumstance may not be appropriate in another. (Ch. 8, Sec. 8.2 Point 5 (p. 156))',
       },
@@ -558,6 +591,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Under Section 8.4 (Management as a Science, p. 159), management exhibits scientific traits such as a systematic body of knowledge, scientific observation, cause-and-effect links, and universal principles. However, because it studies human behaviour rather than inert matter, its outcomes are qualitative and directional rather than exact and quantitative - making it a social science. (Ch. 8, Sec. 8.4 Management as a Science (p. 159))',
       },
@@ -573,6 +607,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Section 8.3 (p. 157) and the comparison table (p. 161) define preparing departmental action plans (1-5 years), training staff, and reporting to top management as Middle Level functions. Conversely, looking after machinery repairs and maintenance, settling subordinate disputes, and conducting quality checks belong to Lower Level (supervisory) management. (Ch. 8, Sec. 8.3 & Distinguish Table (pp. 157, 161))',
       },
@@ -588,6 +623,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'Section 8.4 (Management as an Art, pp. 158-159) explains that just as two singers or athletes with similar training achieve different results, managers differ in effectiveness due to Personal Skills, Creativity, Regular Practice, and Personal Abilities. Hence, applying knowledge through unique individual style demonstrates management as an Art. (Ch. 8, Sec. 8.4 Management as an Art (pp. 158-159))',
       },
@@ -603,6 +639,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Easy',
         explanation:
           'Section 8.1.1 (Meaning of Management, p. 154) traces the etymology of the English verb "manage" to the Italian word "maneggiare" (to handle, especially tools or a horse), which itself derives from two Latin words: "manus" meaning hand and "agere" meaning to act. (Ch. 8, Sec. 8.1.1 Meaning (p. 154))',
       },
@@ -618,6 +655,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Medium',
         explanation:
           'In the Distinguish Table between Top Level, Middle Level, and Lower Level Management (Point 4: Promotion Policy, p. 161), promotion at Top Level is granted on merit, at Middle Level it is based on merit as well as seniority, and at Lower Level seniority is preferred. (Ch. 8, Distinguish Table, Point 4 (p. 161))',
       },
@@ -633,6 +671,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'B',
         correctIndex: 1,
+        difficulty: 'Hard',
         explanation:
           'Statement 1 is incorrect because Section 8.4 (Point 4: Registration, p. 160) explicitly states that managers have no statutory registering body and may optionally join Chambers of Commerce. Statement 2 is correct: page 160 concludes that because anyone can work as a manager without compulsory formal education, restricted entry, or a separate governing council, management is not yet recognized as a full profession like Doctor or Lawyer. (Ch. 8, Sec. 8.4 Management as a Profession (p. 160))',
       },
@@ -648,6 +687,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'Section 8.1.2 (Definition 3, p. 155) quotes Fredrick Winslow Taylor\'s exact words and notes that per this definition, management is considered a science requiring exact knowledge of organisational goals and optimum resource use. Henry Fayol emphasized forecasting, organizing, commanding, coordinating, and controlling, while George Terry focused on planning, organizing, actuating, and controlling. (Ch. 8, Sec. 8.1.2 Definition 3 (p. 155))',
       },
@@ -663,6 +703,7 @@ export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
         ],
         correctAnswer: 'A',
         correctIndex: 0,
+        difficulty: 'Hard',
         explanation:
           'The comparative chart on pages 161-162 confirms that Lower Level Management requires more technical skills than other skills, considers a very short time frame (up to 1 year), and is responsible to both Middle and Top Level Management (Point 6, p. 162). Top Level plans for 5-20 years using conceptual skills and answers to shareholders, government, and society, while Middle Level plans for 1-5 years. (Ch. 8, Distinguish Table, Points 3, 5 & 6 (pp. 161-162))',
       },

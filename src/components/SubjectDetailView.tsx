@@ -52,6 +52,8 @@ import {
   createCustomSubjectTabId,
   isBuiltInSubjectTabId,
   isCustomSubjectTabId,
+  isMcqSubjectTab,
+  findMcqTabIdForSubject,
   resolveSubjectTabLabel,
   validateSubjectTabsDraft,
 } from '../lib/subjectTabsConfig';
@@ -317,6 +319,9 @@ interface SubjectDetailViewProps {
   isAdmin: boolean;
   isSuperAdmin?: boolean;
   adminIdentifier?: string;
+  studentId?: string;
+  studentName?: string;
+  initialTabRequest?: { kind: 'mcq'; nonce: number } | null;
   onBack: () => void;
   onGoToDashboard?: () => void;
   onActivity?: () => void;
@@ -329,6 +334,9 @@ export default function SubjectDetailView({
   isAdmin,
   isSuperAdmin: _isSuperAdmin,
   adminIdentifier,
+  studentId,
+  studentName,
+  initialTabRequest,
   onBack,
   onGoToDashboard,
   onActivity,
@@ -651,6 +659,18 @@ export default function SubjectDetailView({
       setActiveTab(visibleTabs[0].id);
     }
   }, [tabsLoading, visibleTabs, activeTab]);
+
+  // Honor announcement/deep-link navigation to MCQ Test tab (built-in or custom "MCQ Test")
+  const handledTabNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (tabsLoading || !initialTabRequest || initialTabRequest.kind !== 'mcq') return;
+    if (handledTabNonceRef.current === initialTabRequest.nonce) return;
+    const mcqTabId = findMcqTabIdForSubject(subject.id, subjectTabsConfig);
+    if (mcqTabId) {
+      handledTabNonceRef.current = initialTabRequest.nonce;
+      setActiveTab(mcqTabId);
+    }
+  }, [tabsLoading, initialTabRequest, subject.id, subjectTabsConfig]);
 
   useEffect(() => {
     setShowAddPdfForm(false);
@@ -3059,6 +3079,29 @@ export default function SubjectDetailView({
             )}
           </div>
         </div>
+      ) : isMcqSubjectTab(subjectTabsConfig, activeTab) ? (
+        /* MCQ Test Tab (Built-in 'mcq' OR custom/renamed 'MCQ Test' tab) */
+        <Suspense
+          fallback={
+            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61]">
+              <div className="w-6 h-6 rounded-full border-3 border-[#2979FF] border-t-transparent animate-spin" />
+            </div>
+          }
+        >
+          <McqTestSection
+            mode="subject"
+            subjectId={subject.id}
+            subjectName={subject.name}
+            isAdmin={canManage}
+            isSuperAdmin={_isSuperAdmin}
+            studentId={studentId}
+            studentName={studentName}
+            onBackToDashboard={onGoToDashboard || onBack}
+            onActivity={onActivity}
+            onStartBoardExam={onStartBoardExam}
+            onOpenExamAdmin={onOpenExamAdmin}
+          />
+        </Suspense>
       ) : isCustomSubjectTabId(activeTab) ? (
         <Suspense
           fallback={
@@ -3093,7 +3136,6 @@ export default function SubjectDetailView({
           />
         </Suspense>
       ) : (
-        /* TAB 3: Online MCQ Test */
         <Suspense
           fallback={
             <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61]">
@@ -3107,6 +3149,8 @@ export default function SubjectDetailView({
             subjectName={subject.name}
             isAdmin={canManage}
             isSuperAdmin={_isSuperAdmin}
+            studentId={studentId}
+            studentName={studentName}
             onBackToDashboard={onGoToDashboard || onBack}
             onActivity={onActivity}
             onStartBoardExam={onStartBoardExam}

@@ -268,6 +268,7 @@ import {
 } from '../lib/themeConfig';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
 import { clearStaleSubjectTabsCache } from '../lib/subjectTabsConfig';
+import { syncAllChapterMcqTestsForAdmin } from '../lib/subjectResources';
 import { clearStalePyqTabsCache } from '../lib/pyqSubTabs';
 import { clearStaleGcTabsCache } from '../lib/googleClassroom';
 import { clearStaleCustomTabCache } from '../lib/customTabContent';
@@ -499,6 +500,10 @@ export default function Dashboard(props: DashboardProps) {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [subjectTabRequest, setSubjectTabRequest] = useState<{
+    kind: 'mcq';
+    nonce: number;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -1437,6 +1442,12 @@ export default function Dashboard(props: DashboardProps) {
       unsubscribe();
     };
   }, []);
+
+  // Ensure OCM, Economics, and Secretarial Practice chapter MCQ tests are synced for Students when Admin opens Dashboard
+  useEffect(() => {
+    if (!isAdmin || !hasLiveAccount) return;
+    void syncAllChapterMcqTestsForAdmin();
+  }, [isAdmin, hasLiveAccount]);
 
   // Live subscription for Announcements & Per-Student Read Tracking
   useEffect(() => {
@@ -2915,7 +2926,14 @@ export default function Dashboard(props: DashboardProps) {
     const tab = (item.target_tab || '').toLowerCase();
     const sec = (item.section_name || '').toLowerCase();
 
-    if (
+    if (tab === 'mcq_tests' || sec.includes('mcq')) {
+      const baseSubjectId = item.target_subject_id
+        ? item.target_subject_id.split('__')[0]
+        : null;
+      setSelectedSubjectId(baseSubjectId);
+      setSubjectTabRequest({ kind: 'mcq', nonce: Date.now() });
+      setActiveTab('subjects');
+    } else if (
       tab === 'subjects' ||
       sec.includes('paper') ||
       sec.includes('portion') ||
@@ -2926,11 +2944,10 @@ export default function Dashboard(props: DashboardProps) {
         ? item.target_subject_id.split('__')[0]
         : null;
       setSelectedSubjectId(baseSubjectId);
+      setSubjectTabRequest(null);
       setActiveTab('subjects');
     } else if (isCustomMenuId(tab)) {
       setActiveTab(tab);
-    } else if (tab === 'mcq_tests' || sec.includes('mcq')) {
-      setActiveTab('subjects');
     } else if (tab === 'holidays' || sec.includes('holiday')) {
       setActiveTab('holidays');
     } else if (tab === 'evs_project' || sec.includes('evs')) {
@@ -6999,7 +7016,13 @@ export default function Dashboard(props: DashboardProps) {
                     isAdmin={isAdmin}
                     isSuperAdmin={isSuperAdmin}
                     adminIdentifier={isAdmin ? admin?.email || String(admin?.id || '') : undefined}
-                    onBack={() => setSelectedSubjectId(null)}
+                    studentId={student?.id != null ? String(student.id) : undefined}
+                    studentName={examStudentName}
+                    initialTabRequest={subjectTabRequest}
+                    onBack={() => {
+                      setSelectedSubjectId(null);
+                      setSubjectTabRequest(null);
+                    }}
                     onGoToDashboard={() => handleSelectNav('dashboard')}
                     onStartBoardExam={handleStartBoardExam}
                     onOpenExamAdmin={isAdmin ? handleOpenExamAdmin : undefined}

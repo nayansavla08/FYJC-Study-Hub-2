@@ -65,6 +65,7 @@ const MENU_BROADCAST_CHANNEL = 'fyjc_menu_config_updates';
 const STORAGE_CONFIG_FOLDER = 'config';
 const STORAGE_CONFIG_FILE = 'sidebar_menu_config.json';
 const STORAGE_CONFIG_PATH = `${STORAGE_CONFIG_FOLDER}/${STORAGE_CONFIG_FILE}`;
+export const SIDEBAR_MENU_DB_SENTINEL = '__sidebar_menu_config__';
 
 export function isBuiltInMenuId(value: unknown): value is BuiltInMenuTabId {
   return typeof value === 'string' && BUILT_IN_MENU_IDS.has(value as BuiltInMenuTabId);
@@ -287,6 +288,12 @@ async function resolveConfigReadBucket(): Promise<string[]> {
   );
 }
 
+function parseMenuUpdatedAtMs(value?: string): number {
+  if (!value) return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export async function fetchSidebarMenuConfig(): Promise<{
   ok: boolean;
   config: SidebarMenuConfig;
@@ -297,10 +304,42 @@ export async function fetchSidebarMenuConfig(): Promise<{
     return { ok: true, config: localCached };
   }
 
-  return cachedFetch('sidebar_menu_config', 60_000, async () => {
+  return cachedFetch('sidebar_menu_config', 5_000, async () => {
     if (!supabase) {
       return { ok: true, config: localCached };
     }
+
+    let dbConfig: SidebarMenuConfig | null = null;
+    let storageConfig: SidebarMenuConfig | null = null;
+
+    // 1. Primary source: Postgres `exam_portions` sentinel row
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user) {
+        const { data: dbRows, error: dbErr } = await supabase
+          .from('exam_portions')
+          .select('instructions, updated_at')
+          .eq('subject_id', SIDEBAR_MENU_DB_SENTINEL)
+          .order('updated_at', { ascending: false })
+          .limit(1);
+
+        if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+          const row = dbRows[0] as { instructions?: unknown; updated_at?: unknown };
+          if (typeof row.instructions === 'string' && row.instructions.trim()) {
+            const parsed = JSON.parse(row.instructions) as Record<string, unknown>;
+            const normalized = normalizeSidebarMenuConfig(parsed);
+            if (!normalized.updatedAt && typeof row.updated_at === 'string') {
+              normalized.updatedAt = row.updated_at;
+            }
+            dbConfig = normalized;
+          }
+        }
+      }
+    } catch {
+      // Fallback to Storage check
+    }
+
+    // 2. Storage JSON read
     try {
       const buckets = await resolveConfigReadBucket();
       for (const bucket of buckets) {
@@ -321,9 +360,8 @@ export async function fetchSidebarMenuConfig(): Promise<{
 
         if (!dlErr && blob) {
           const text = await blob.text();
-          const normalized = normalizeSidebarMenuConfig(JSON.parse(text));
-          writeLocalSidebarMenuConfig(normalized);
-          return { ok: true, config: normalized };
+          storageConfig = normalizeSidebarMenuConfig(JSON.parse(text));
+          break;
         }
 
         const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_CONFIG_PATH);
@@ -331,14 +369,33 @@ export async function fetchSidebarMenuConfig(): Promise<{
           const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
           if (resp.ok) {
             const parsed = (await resp.json()) as unknown;
-            const normalized = normalizeSidebarMenuConfig(parsed);
-            writeLocalSidebarMenuConfig(normalized);
-            return { ok: true, config: normalized };
+            storageConfig = normalizeSidebarMenuConfig(parsed);
+            break;
           }
         }
       }
     } catch {
-      // Fallback gracefully to cached config
+      // Fallback gracefully
+    }
+
+    if (dbConfig && storageConfig) {
+      const winner =
+        parseMenuUpdatedAtMs(dbConfig.updatedAt) >=
+        parseMenuUpdatedAtMs(storageConfig.updatedAt)
+          ? dbConfig
+          : storageConfig;
+      writeLocalSidebarMenuConfig(winner);
+      return { ok: true, config: winner };
+    }
+
+    if (dbConfig) {
+      writeLocalSidebarMenuConfig(dbConfig);
+      return { ok: true, config: dbConfig };
+    }
+
+    if (storageConfig) {
+      writeLocalSidebarMenuConfig(storageConfig);
+      return { ok: true, config: storageConfig };
     }
 
     return { ok: true, config: localCached };
@@ -352,9 +409,10 @@ export async function saveSidebarMenuConfig(
   config: SidebarMenuConfig;
   error?: string;
 }> {
+  const nowIso = new Date().toISOString();
   const normalized = normalizeSidebarMenuConfig({
     ...nextConfig,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
 
   writeLocalSidebarMenuConfig(normalized);
@@ -366,48 +424,106 @@ export async function saveSidebarMenuConfig(
 
   try {
     const { data: sessionData } = await supabase.auth.getSession();
-    if (!sessionData?.session?.user) {
+    const user = sessionData?.session?.user;
+    if (!user) {
       return { ok: true, config: normalized };
     }
 
-    const resolved = await resolveStorageBucket();
-    if (!resolved.bucket) {
-      return {
-        ok: false,
-        config: normalized,
-        error: resolved.error || 'Menu settings storage is currently unavailable.',
-      };
+    let dbSaved = false;
+    let dbErrorMsg: string | undefined;
+
+    // 1. Persist in Postgres `exam_portions` table for real-time cross-device sync
+    try {
+      const { data: existingRows } = await supabase
+        .from('exam_portions')
+        .select('id')
+        .eq('subject_id', SIDEBAR_MENU_DB_SENTINEL)
+        .order('updated_at', { ascending: false });
+
+      const payloadJson = JSON.stringify(normalized);
+      const existingIds = Array.isArray(existingRows)
+        ? existingRows.map((r) => String(r.id)).filter(Boolean)
+        : [];
+      const existingId = existingIds[0] ?? null;
+
+      if (existingId) {
+        const { error: upErr } = await supabase
+          .from('exam_portions')
+          .update({
+            instructions: payloadJson,
+            updated_at: nowIso,
+          })
+          .eq('id', existingId);
+        if (!upErr) {
+          dbSaved = true;
+          if (existingIds.length > 1) {
+            await supabase.from('exam_portions').delete().in('id', existingIds.slice(1));
+          }
+        } else {
+          dbErrorMsg = upErr.message;
+        }
+      } else {
+        const { error: insErr } = await supabase.from('exam_portions').insert([
+          {
+            subject_id: SIDEBAR_MENU_DB_SENTINEL,
+            title: 'Sidebar Menu Config',
+            instructions: payloadJson,
+            created_by: user.id,
+          },
+        ]);
+        if (!insErr) dbSaved = true;
+        else dbErrorMsg = insErr.message;
+      }
+    } catch (err) {
+      dbErrorMsg = err instanceof Error ? err.message : undefined;
     }
 
-    const blob = new Blob([JSON.stringify(normalized)], {
-      type: 'application/json',
-    });
-
-    let { error } = await supabase.storage
-      .from(resolved.bucket)
-      .upload(STORAGE_CONFIG_PATH, blob, {
-        contentType: 'application/json',
-        upsert: true,
-        cacheControl: '0',
+    // 2. Mirror to Storage JSON
+    let storageSaved = false;
+    let storageErrorMsg: string | undefined;
+    const resolved = await resolveStorageBucket();
+    if (resolved.bucket) {
+      const blob = new Blob([JSON.stringify(normalized)], {
+        type: 'application/json',
       });
 
-    if (error) {
-      await supabase.storage.from(resolved.bucket).remove([STORAGE_CONFIG_PATH]);
-      const retry = await supabase.storage
+      let { error } = await supabase.storage
         .from(resolved.bucket)
         .upload(STORAGE_CONFIG_PATH, blob, {
           contentType: 'application/json',
-          upsert: false,
+          upsert: true,
           cacheControl: '0',
         });
-      error = retry.error;
+
+      if (error) {
+        await supabase.storage.from(resolved.bucket).remove([STORAGE_CONFIG_PATH]);
+        const retry = await supabase.storage
+          .from(resolved.bucket)
+          .upload(STORAGE_CONFIG_PATH, blob, {
+            contentType: 'application/json',
+            upsert: false,
+            cacheControl: '0',
+          });
+        error = retry.error;
+      }
+
+      if (!error) {
+        storageSaved = true;
+      } else {
+        storageErrorMsg = error.message;
+      }
+    } else {
+      storageErrorMsg = resolved.error || 'Menu settings storage is currently unavailable.';
     }
 
-    if (error) {
+    if (!dbSaved && !storageSaved) {
       return {
         ok: false,
         config: normalized,
-        error: sanitizeErrorMessage(error.message, 'Unable to save menu order to server.'),
+        error: sanitizeErrorMessage(
+          dbErrorMsg || storageErrorMsg,
+          'Unable to save menu order to server.'
+        ),
       };
     }
 
@@ -428,12 +544,16 @@ export async function saveSidebarMenuConfig(
 export function subscribeSidebarMenuConfig(onUpdate: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
 
+  let active = true;
   let debounceTimer: number | null = null;
+  let lastFocusSyncAt = 0;
+
   const trigger = () => {
+    invalidateCache('sidebar_menu_config');
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      onUpdate();
+      if (active) onUpdate();
     }, 120);
   };
 
@@ -441,6 +561,14 @@ export function subscribeSidebarMenuConfig(onUpdate: () => void): () => void {
     if (e.key === LOCAL_MENU_CONFIG_KEY) {
       trigger();
     }
+  };
+
+  const handleVisibilityOrFocus = () => {
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastFocusSyncAt < 4000) return;
+    lastFocusSyncAt = now;
+    trigger();
   };
 
   let channel: BroadcastChannel | null = null;
@@ -453,19 +581,67 @@ export function subscribeSidebarMenuConfig(onUpdate: () => void): () => void {
     }
   }
 
+  let rtChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let authSub: { unsubscribe: () => void } | null = null;
+
+  const attachRealtime = () => {
+    if (!supabase || !active || rtChannel) return;
+    const client = supabase;
+    rtChannel = client
+      .channel(`sidebar-menu-live-${Math.random().toString(36).slice(2)}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'exam_portions',
+          filter: `subject_id=eq.${SIDEBAR_MENU_DB_SENTINEL}`,
+        },
+        trigger
+      )
+      .subscribe();
+  };
+
+  if (supabase) {
+    void supabase.auth.getSession().then(({ data }) => {
+      if (active && data?.session?.user) {
+        attachRealtime();
+      }
+    });
+    const { data: authListener } = supabase.auth.onAuthStateChange((_evt, session) => {
+      if (!active) return;
+      if (session?.user) {
+        attachRealtime();
+        trigger();
+      }
+    });
+    authSub = authListener.subscription;
+  }
+
   window.addEventListener(MENU_CONFIG_EVENT, trigger);
   window.addEventListener('storage', handleStorage);
+  window.addEventListener('focus', handleVisibilityOrFocus);
+  document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
   return () => {
+    active = false;
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     window.removeEventListener(MENU_CONFIG_EVENT, trigger);
     window.removeEventListener('storage', handleStorage);
+    window.removeEventListener('focus', handleVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     if (channel) {
       try {
         channel.close();
       } catch {
         // Ignore close errors
       }
+    }
+    if (authSub) {
+      authSub.unsubscribe();
+    }
+    if (rtChannel && supabase) {
+      void supabase.removeChannel(rtChannel);
     }
   };
 }
