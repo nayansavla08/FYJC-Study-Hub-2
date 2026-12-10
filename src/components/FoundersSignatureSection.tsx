@@ -627,7 +627,7 @@ export default function FoundersSignatureSection({
   if (!isAdmin) {
     return (
       <section
-        aria-label="Founders Signature"
+        aria-label="Founder's Signature"
         onContextMenu={(e) => {
           e.preventDefault();
           setCopyBlockedNotice(true);
@@ -645,7 +645,7 @@ export default function FoundersSignatureSection({
               <Fingerprint className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
             </div>
             <h2 className="text-[16px] sm:text-[17px] font-bold text-[#0F172A] dark:text-white">
-              Founders Signature
+              Founder&apos;s Signature
             </h2>
           </div>
 
@@ -662,7 +662,7 @@ export default function FoundersSignatureSection({
 
         {loading && liveConfig.blocks.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-sm text-[#64748B] dark:text-slate-300">
-            Loading Founders Signature...
+            Loading Founder&apos;s Signature...
           </div>
         ) : (
           <DashboardSignaturePageContent
@@ -765,7 +765,7 @@ export default function FoundersSignatureSection({
     if (res.ok) {
       setSaveFeedback({
         type: 'success',
-        text: 'Founders Signature saved to Supabase and updated live for all Students.',
+        text: "Founder's Signature saved to Supabase and updated live for all Students.",
       });
     } else {
       setSaveFeedback({
@@ -787,7 +787,7 @@ export default function FoundersSignatureSection({
           </div>
           <div className="min-w-0">
             <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white leading-tight">
-              Founders Signature (Admin Manager)
+              Founder&apos;s Signature (Admin Manager)
             </h2>
             <p className="text-[12px] text-[#64748B] dark:text-slate-300 mt-0.5">
               Edit, add, delete, style, and save changes live for all students.
@@ -1075,7 +1075,7 @@ export default function FoundersSignatureSection({
             <div className="flex items-center gap-2 pb-2 border-b border-[#E2E8F0] dark:border-[#232D61]">
               <Fingerprint className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
               <span className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-                Founders Signature
+                Founder&apos;s Signature
               </span>
             </div>
             <DashboardSignaturePageContent

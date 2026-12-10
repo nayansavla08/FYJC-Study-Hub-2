@@ -4937,7 +4937,7 @@ export default function Dashboard(props: DashboardProps) {
               }`}
             >
               <Fingerprint className="w-[17px] h-[17px] text-black shrink-0" />
-              <span>Founders Signature</span>
+              <span>Founder&apos;s Signature</span>
             </button>
           </div>
         )}
