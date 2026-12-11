@@ -24,6 +24,7 @@ import {
   Check,
   RotateCcw,
   Eye,
+  EyeOff,
   ExternalLink,
   GripHorizontal,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ import {
   saveSubjectTabsForSubject,
   subscribeSubjectTabsConfig,
   getVisibleSubjectTabs,
+  isSubjectTabVisible,
   createCustomSubjectTabId,
   isBuiltInSubjectTabId,
   isCustomSubjectTabId,
@@ -507,12 +509,18 @@ export default function SubjectDetailView({
   );
 
   const visibleTabs = useMemo(
-    () => getVisibleSubjectTabs(subject.id, subjectTabsConfig),
-    [subject.id, subjectTabsConfig]
+    () =>
+      getVisibleSubjectTabs(subject.id, subjectTabsConfig, {
+        includeHidden: canManage,
+      }),
+    [subject.id, subjectTabsConfig, canManage]
   );
 
   const draftVisibleTabs = useMemo(
-    () => getVisibleSubjectTabs(subject.id, draftTabsConfig),
+    () =>
+      getVisibleSubjectTabs(subject.id, draftTabsConfig, {
+        includeHidden: true,
+      }),
     [subject.id, draftTabsConfig]
   );
 
@@ -521,8 +529,13 @@ export default function SubjectDetailView({
     const stripMeta = (cfg: SubjectTabsConfig) => ({
       order: cfg.order,
       deletedBuiltInIds: cfg.deletedBuiltInIds,
+      hiddenTabIds: cfg.hiddenTabIds ?? [],
       labelOverrides: cfg.labelOverrides,
-      customTabs: cfg.customTabs.map((t) => ({ id: t.id, label: t.label })),
+      customTabs: cfg.customTabs.map((t) => ({
+        id: t.id,
+        label: t.label,
+        is_visible: t.is_visible !== false,
+      })),
     });
     return (
       JSON.stringify(stripMeta(draftTabsConfig)) !==
@@ -1365,6 +1378,75 @@ export default function SubjectDetailView({
     setTabsFeedback(null);
   };
 
+  const handleToggleHideSubjectTab = async (tabId: SubjectDetailTabId, label: string) => {
+    if (!canManage || tabsSaving) return;
+    const currentlyVisible = isSubjectTabVisible(draftTabsConfig, tabId);
+    const nextVisible = !currentlyVisible;
+    const existingHidden = new Set(draftTabsConfig.hiddenTabIds ?? []);
+    if (nextVisible) {
+      existingHidden.delete(tabId);
+    } else {
+      existingHidden.add(tabId);
+    }
+
+    const nextDraft: SubjectTabsConfig = {
+      ...draftTabsConfig,
+      hiddenTabIds: Array.from(existingHidden),
+      customTabs: draftTabsConfig.customTabs.map((t) =>
+        t.id === tabId ? { ...t, is_visible: nextVisible } : t
+      ),
+    };
+
+    setDraftTabsConfig(nextDraft);
+    setTabsFeedback(null);
+
+    if (renamingTabId) {
+      setTabsFeedback({
+        type: 'success',
+        text: nextVisible
+          ? `"${label}" marked visible. Finish renaming and click Save Changes.`
+          : `"${label}" marked hidden. Finish renaming and click Save Changes.`,
+      });
+      return;
+    }
+
+    const validationError = validateSubjectTabsDraft(subject.id, nextDraft);
+    if (validationError) {
+      setTabsFeedback({ type: 'error', text: validationError });
+      return;
+    }
+
+    setTabsSaving(true);
+    const res = await saveSubjectTabsForSubject(
+      subject.id,
+      nextDraft,
+      adminIdentifier
+    );
+    setTabsSaving(false);
+    setTabsStore(res.store);
+
+    if (!res.ok) {
+      setTabsFeedback({
+        type: 'error',
+        text: res.error || 'Unable to update tab visibility.',
+      });
+      return;
+    }
+
+    const savedCfg = getSubjectTabsConfigForContext(
+      res.store,
+      subject.id,
+      adminIdentifier
+    );
+    setDraftTabsConfig(savedCfg);
+    setTabsFeedback({
+      type: 'success',
+      text: nextVisible
+        ? `"${label}" is now visible to Students with all data restored.`
+        : `"${label}" is now hidden from Students. All data is safely preserved.`,
+    });
+  };
+
   const performDeleteSubjectTab = (tabId: SubjectDetailTabId) => {
     if (!canManage) return;
     if (draftVisibleTabs.length <= 1) {
@@ -2108,6 +2190,7 @@ export default function SubjectDetailView({
               </p>
             </div>
             {(draftTabsConfig.deletedBuiltInIds.length > 0 ||
+              (draftTabsConfig.hiddenTabIds?.length ?? 0) > 0 ||
               Object.keys(draftTabsConfig.labelOverrides).length > 0 ||
               draftTabsConfig.customTabs.length > 0) && (
               <button
@@ -2157,10 +2240,15 @@ export default function SubjectDetailView({
             {draftVisibleTabs.map((tab, idx) => {
               const isRenaming = renamingTabId === tab.id;
               const canEditContent = visibleTabs.some((vt) => vt.id === tab.id);
+              const isHidden = !tab.isVisible;
               return (
                 <div
                   key={tab.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]"
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border ${
+                    isHidden
+                      ? 'bg-amber-50/40 dark:bg-[#10173D]/80 border-amber-300/70 dark:border-amber-700/70'
+                      : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B]'
+                  }`}
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     {isRenaming ? (
@@ -2203,14 +2291,21 @@ export default function SubjectDetailView({
                         </button>
                       </div>
                     ) : (
-                      <span className="text-[12.5px] font-bold text-[#0F172A] dark:text-white truncate">
-                        {tab.label}
-                      </span>
+                      <>
+                        <span className="text-[12.5px] font-bold text-[#0F172A] dark:text-white truncate">
+                          {tab.label}
+                        </span>
+                        {isHidden && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-[10.5px] font-bold text-amber-800 dark:text-amber-300 shrink-0">
+                            Hidden
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
 
                   {!isRenaming && (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={tabsSaving || idx === 0}
@@ -2244,6 +2339,26 @@ export default function SubjectDetailView({
                           Edit Content
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={tabsSaving}
+                        onClick={() => void handleToggleHideSubjectTab(tab.id, tab.label)}
+                        aria-label={
+                          isHidden ? `Unhide ${tab.label}` : `Hide ${tab.label}`
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                          isHidden
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                            : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                        }`}
+                      >
+                        {isHidden ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isHidden ? 'Unhide Tab' : 'Hide Tab'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -2330,6 +2445,7 @@ export default function SubjectDetailView({
         >
           {visibleTabs.map((tab) => {
             const isActive = activeTab === tab.id;
+            const isHidden = canManage && !tab.isVisible;
             return (
               <button
                 key={tab.id}
@@ -2351,9 +2467,11 @@ export default function SubjectDetailView({
                     setPortionSuccess(null);
                   })
                 }
-                className={`px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
+                className={`px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
                   isActive
                     ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                    : isHidden
+                    ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
                     : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
                 }`}
                 style={
@@ -2365,7 +2483,12 @@ export default function SubjectDetailView({
                     : undefined
                 }
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {isHidden && (
+                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                    Hidden
+                  </span>
+                )}
               </button>
             );
           })}
@@ -2383,6 +2506,10 @@ export default function SubjectDetailView({
               />
             ))}
           </div>
+        </div>
+      ) : !canManage && visibleTabs.length === 0 ? (
+        <div className="flex-1 min-h-[200px] rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] flex items-center justify-center p-6 text-center text-[13.5px] font-medium text-[#64748B] dark:text-slate-300">
+          No sections are currently visible for {subject.name}.
         </div>
       ) : activeTab === 'pyq' ? (
         /* TAB 1: Previous Year Question Papers (Sub-Tabs managed via Supabase) */

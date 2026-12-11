@@ -243,6 +243,8 @@ import {
   isStudentBlockedInStore,
   blockStudentAccount,
   unblockStudentAccount,
+  syncBlockedStudentStorageEntry,
+  removeLocalBlockedStudent,
   subscribeBlockedStudents,
   fetchAdminAuditLogs,
   type BlockedStudentsStore,
@@ -1035,9 +1037,11 @@ export default function Dashboard(props: DashboardProps) {
   const isApprovedStudent = Boolean(
     student &&
       (student.role || '').toLowerCase() === 'student' &&
-      (student.approval_status || '').toLowerCase() === 'approved' &&
-      student.license_status !== 'awaiting' &&
-      student.license_status !== 'deactivated'
+      !student.is_blocked &&
+      (((student.approval_status || '').toLowerCase() === 'approved' &&
+        student.license_status !== 'awaiting' &&
+        student.license_status !== 'deactivated') ||
+        (student.license_status || '').toLowerCase() === 'activated')
   );
   const isProfileCompleted = isStudentProfileCompleted(student);
   const isRejectedStudent = Boolean(
@@ -1046,12 +1050,8 @@ export default function Dashboard(props: DashboardProps) {
   const isBlockedStudent = Boolean(
     !isAdmin &&
       student &&
-      isStudentBlockedInStore(
-        blockedStudentsStore,
-        student.id,
-        student.email,
-        student.is_blocked
-      )
+      (student.is_blocked === true ||
+        (student.license_status || '').toLowerCase() === 'deactivated')
   );
   const hasLiveAccount = isAdmin || (isApprovedStudent && !isBlockedStudent);
 
@@ -1235,8 +1235,11 @@ export default function Dashboard(props: DashboardProps) {
     const resolvedStatus: StudentLicenseView['status'] =
       student.is_blocked || rawProfileStatus === 'deactivated'
         ? 'DEACTIVATED'
-        : studentLicense.status === 'ACTIVATED' ||
-          (rawProfileStatus === 'activated' && studentLicense.status !== 'AWAITING')
+        : rawProfileStatus === 'awaiting'
+        ? 'AWAITING'
+        : rawProfileStatus === 'activated'
+        ? 'ACTIVATED'
+        : studentLicense.status === 'ACTIVATED'
         ? 'ACTIVATED'
         : studentLicense.status === 'REJECTED' ||
           (student.approval_status || '').toLowerCase() === 'rejected'
@@ -1965,7 +1968,8 @@ export default function Dashboard(props: DashboardProps) {
         blockedStudentsStore,
         item.id,
         item.email,
-        item.is_blocked
+        item.is_blocked,
+        item.license_status
       );
       const statusText = isBlocked
         ? 'blocked'
@@ -3477,6 +3481,12 @@ export default function Dashboard(props: DashboardProps) {
       name: studentName,
     });
     if (res.ok) {
+      removeLocalBlockedStudent(target.id, target.email);
+      void syncBlockedStudentStorageEntry({
+        id: target.id,
+        email: target.email,
+        blocked: false,
+      }).then((syncRes) => setBlockedStudentsStore(syncRes.store));
       const licRes = await approveStudentLicense(key, {
         validTill: DEFAULT_LICENSE_VALID_TILL,
       });
@@ -3533,6 +3543,9 @@ export default function Dashboard(props: DashboardProps) {
       );
       setStudentsFeedback(`${studentName} approved and account license activated.`);
       if (auditLogsOpen) void loadAuditLogs();
+      void fetchAllStudents().then((fresh) => {
+        if (fresh.ok && fresh.students.length > 0) setAllStudents(fresh.students);
+      });
     } else {
       setStudentsError(res.error || 'Unable to approve student right now.');
     }
@@ -3691,7 +3704,7 @@ export default function Dashboard(props: DashboardProps) {
     setBlockedStudentsStore(res.store);
     if (res.ok) {
       if (target.id) {
-        void updateStudentLicense(String(target.id), { status: 'DEACTIVATED' });
+        await updateStudentLicense(String(target.id), { status: 'DEACTIVATED' });
       }
       setAllStudents((prev) =>
         prev.map((s) =>
@@ -3820,28 +3833,20 @@ export default function Dashboard(props: DashboardProps) {
         nextStatus === 'activated' ? DEFAULT_LICENSE_VALID_TILL : undefined,
     });
 
-    if (nextStatus === 'deactivated') {
-      const blockRes = await blockStudentAccount({
-        id: target.id,
-        email: target.email,
-        name: studentName,
-      });
-      setBlockedStudentsStore(blockRes.store);
-    } else {
-      const unblockRes = await unblockStudentAccount({
-        id: target.id,
-        email: target.email,
-        name: studentName,
-      });
-      setBlockedStudentsStore(unblockRes.store);
-    }
-
-    setUpdatingLicenseStudentId(null);
-
     if (!res.ok || !res.license) {
+      setUpdatingLicenseStudentId(null);
       setStudentsError(res.error || 'Unable to update license status.');
       return;
     }
+
+    const syncRes = await syncBlockedStudentStorageEntry({
+      id: target.id,
+      email: target.email,
+      blocked: nextStatus === 'deactivated',
+    });
+    setBlockedStudentsStore(syncRes.store);
+
+    setUpdatingLicenseStudentId(null);
 
     const updated = res.license;
     const hideSensitive = updated.status !== 'ACTIVATED';
@@ -3909,12 +3914,15 @@ export default function Dashboard(props: DashboardProps) {
     showDashboardToast('License status updated');
     if (auditLogsOpen) void loadAuditLogs();
 
-    // Re-fetch authoritative map in background
+    // Re-fetch authoritative map & profiles in background
     void fetchAdminStudentLicenses().then((allLic) => {
       if (!allLic.ok) return;
       const nextMap: Record<string, AdminStudentLicenseRecord> = {};
       for (const rec of allLic.records) nextMap[rec.studentId] = rec;
       setAdminLicensesMap(nextMap);
+    });
+    void fetchAllStudents().then((fresh) => {
+      if (fresh.ok && fresh.students.length > 0) setAllStudents(fresh.students);
     });
   };
 
@@ -5522,20 +5530,23 @@ export default function Dashboard(props: DashboardProps) {
                               blockedStudentsStore,
                               item.id,
                               item.email,
-                              item.is_blocked
+                              item.is_blocked,
+                              item.license_status
                             );
                             const approvalState = (item.approval_status || 'pending').toLowerCase();
                             const resolvedLicenseStatus: 'awaiting' | 'activated' | 'deactivated' =
                               isBlocked ||
+                              item.license_status === 'deactivated' ||
                               lic?.status === 'DEACTIVATED' ||
-                              lic?.status === 'REJECTED' ||
-                              item.license_status === 'deactivated'
+                              lic?.status === 'REJECTED'
                                 ? 'deactivated'
-                                : lic?.status === 'AWAITING' ||
-                                  item.license_status === 'awaiting'
+                                : item.license_status === 'awaiting'
+                                ? 'awaiting'
+                                : item.license_status === 'activated'
+                                ? 'activated'
+                                : lic?.status === 'AWAITING'
                                 ? 'awaiting'
                                 : lic?.status === 'ACTIVATED' ||
-                                  item.license_status === 'activated' ||
                                   approvalState === 'approved'
                                 ? 'activated'
                                 : 'awaiting';
@@ -6279,13 +6290,35 @@ export default function Dashboard(props: DashboardProps) {
                           <div className="space-y-2.5">
                             {evsInstructionItems.map((item) => {
                               const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                              const cleanTitle =
+                                stripPdfExtension(item.display_title || item.title) ||
+                                'EVS Guidelines';
                               return (
                                 <div
                                   key={item.id}
                                   className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
                                 >
-                                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-                                    {item.title}
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="text-[14px] font-bold text-[#0F172A] dark:text-white min-w-0">
+                                      {cleanTitle}
+                                    </div>
+                                    {item.file_path && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenHubFile(
+                                            item.file_path as string,
+                                            cleanTitle,
+                                            item.storage_bucket
+                                          )
+                                        }
+                                        aria-label="View Guidelines"
+                                        className="shrink-0 inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                                      >
+                                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                                        <span>View Guidelines</span>
+                                      </button>
+                                    )}
                                   </div>
                                   {item.content && (
                                     <RichTextDisplay
@@ -6304,24 +6337,6 @@ export default function Dashboard(props: DashboardProps) {
                                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                                         <span className="truncate max-w-[260px]">Open Link</span>
                                       </a>
-                                    </div>
-                                  )}
-                                  {item.file_path && (
-                                    <div className="pt-0.5 flex flex-wrap items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleOpenHubFile(
-                                            item.file_path as string,
-                                            item.display_title || item.title,
-                                            item.storage_bucket
-                                          )
-                                        }
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
-                                      >
-                                        <FileText className="w-3.5 h-3.5" />
-                                        <span>{item.file_name || 'View Attachment'}</span>
-                                      </button>
                                     </div>
                                   )}
                                 </div>
@@ -6553,20 +6568,22 @@ export default function Dashboard(props: DashboardProps) {
                                 </div>
                               )}
                               {item.file_path && (
-                                <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                                <div className="pt-0.5 flex flex-wrap items-center justify-end gap-2">
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleOpenHubFile(
                                         item.file_path as string,
-                                        item.display_title || item.title,
+                                        stripPdfExtension(item.display_title || item.title) ||
+                                          'EVS Guidelines',
                                         item.storage_bucket
                                       )
                                     }
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer"
+                                    aria-label="View Guidelines"
+                                    className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
                                   >
-                                    <FileText className="w-3.5 h-3.5" />
-                                    <span>{item.file_name || 'View Attachment'}</span>
+                                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                                    <span>View Guidelines</span>
                                   </button>
                                 </div>
                               )}

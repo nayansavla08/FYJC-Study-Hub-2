@@ -239,11 +239,15 @@ function normalizeStudentRow(row: Record<string, unknown>): StudentProfile {
   const rawLicStatus = toSafeString(row.license_status).toLowerCase();
   const isBlocked = row.is_blocked === true;
   let resolvedLicenseStatus: 'awaiting' | 'activated' | 'deactivated' = 'awaiting';
-  if (isBlocked || rawLicStatus === 'deactivated' || approvalStatus === 'rejected') {
+  if (isBlocked || rawLicStatus === 'deactivated') {
     resolvedLicenseStatus = 'deactivated';
   } else if (rawLicStatus === 'awaiting') {
     resolvedLicenseStatus = 'awaiting';
-  } else if (rawLicStatus === 'activated' || (!rawLicStatus && approvalStatus === 'approved')) {
+  } else if (rawLicStatus === 'activated') {
+    resolvedLicenseStatus = 'activated';
+  } else if (approvalStatus === 'rejected') {
+    resolvedLicenseStatus = 'deactivated';
+  } else if (approvalStatus === 'approved') {
     resolvedLicenseStatus = 'activated';
   }
 
@@ -1066,7 +1070,17 @@ export async function loginAccount(
       }
     }
 
-    if ((studentProfile.approval_status || '').toLowerCase() === 'rejected') {
+    // Always clear stale local/portal caches before evaluating authoritative DB license status
+    clearAllPortalCaches();
+
+    const rawDbLicStatus = toSafeString(profileRow.license_status).toLowerCase();
+    const isDbRejectedOnly =
+      (studentProfile.approval_status || '').toLowerCase() === 'rejected' &&
+      rawDbLicStatus !== 'activated' &&
+      rawDbLicStatus !== 'awaiting' &&
+      !studentProfile.is_blocked;
+
+    if (isDbRejectedOnly) {
       await client.auth.signOut();
       clearSession();
       return {
@@ -1075,33 +1089,12 @@ export async function loginAccount(
       };
     }
 
-    const { readLocalBlockedStudents, fetchBlockedStudents, isStudentBlockedInStore } =
-      await import('./blockedStudents');
-    const localBlocked = isStudentBlockedInStore(
-      readLocalBlockedStudents(),
-      studentProfile.id,
-      studentProfile.email,
-      studentProfile.is_blocked
-    );
-    let isBlocked = localBlocked;
-    if (!isBlocked) {
-      const blockedRes = await Promise.race([
-        fetchBlockedStudents(),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
-      ]);
-      if (blockedRes) {
-        isBlocked = isStudentBlockedInStore(
-          blockedRes.store,
-          studentProfile.id,
-          studentProfile.email,
-          studentProfile.is_blocked
-        );
-      }
-    }
+    // Check fresh DB status on profiles (+ student_licenses only when profiles lacks explicit license_status)
+    let isDeactivated =
+      studentProfile.is_blocked === true ||
+      studentProfile.license_status === 'deactivated';
 
-    // Secondary license status check against student_licenses table
-    let licTableDeactivated = false;
-    if (studentProfile.id) {
+    if (!isDeactivated && !rawDbLicStatus && studentProfile.id) {
       const licCheck = await client
         .from('student_licenses')
         .select('license_status')
@@ -1110,29 +1103,33 @@ export async function loginAccount(
       if (!licCheck.error && licCheck.data) {
         const st = toSafeString((licCheck.data as { license_status?: string }).license_status).toUpperCase();
         if (st === 'DEACTIVATED') {
-          licTableDeactivated = true;
+          isDeactivated = true;
         }
       }
     }
 
-    const isDeactivated =
-      studentProfile.license_status === 'deactivated' ||
-      isBlocked ||
-      licTableDeactivated;
+    const { removeLocalBlockedStudent } = await import('./blockedStudents');
 
     if (isDeactivated) {
       await client.auth.signOut();
       clearSession();
+      clearAllPortalCaches();
       return {
         ok: false,
-        message: 'Your license is deactivated. Contact Admin.',
+        message: 'Your Account License is Deactivated, Contact Admin',
       };
     }
+
+    // Clear any stale local blocked record since fresh DB status is active or awaiting
+    removeLocalBlockedStudent(studentProfile.id, studentProfile.email);
+
+    const resolvedLicenseStatus: 'awaiting' | 'activated' =
+      studentProfile.license_status === 'activated' ? 'activated' : 'awaiting';
 
     const effectiveStudent: StudentProfile = {
       ...studentProfile,
       is_blocked: false,
-      license_status: studentProfile.license_status || 'awaiting',
+      license_status: resolvedLicenseStatus,
     };
 
     saveSession({
@@ -1245,6 +1242,13 @@ export function subscribeStudentProfile(
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'profiles' },
+      () => {
+        onUpdate();
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'student_licenses' },
       () => {
         onUpdate();
       }
@@ -1578,11 +1582,22 @@ export async function setStudentApprovalStatus(
     succeeded = true;
   } else {
     // Fallback direct update if older RPC rejects pre-profile approval
+    const nowIso = new Date().toISOString();
     const directRes = await supabase
       .from('profiles')
       .update({
         approval_status: status,
-        updated_at: new Date().toISOString(),
+        license_status:
+          status === 'approved'
+            ? 'activated'
+            : status === 'rejected'
+            ? 'deactivated'
+            : 'awaiting',
+        is_blocked: status === 'rejected',
+        blocked_at: status === 'rejected' ? nowIso : null,
+        blocked_by: status === 'rejected' ? undefined : null,
+        license_validity: status === 'approved' ? '2027-04-10' : null,
+        updated_at: nowIso,
       })
       .eq('id', String(studentId));
 
@@ -1597,6 +1612,12 @@ export async function setStudentApprovalStatus(
         ),
       };
     }
+  }
+
+  invalidateCache('blocked_students');
+  if (succeeded && (status === 'approved' || status === 'pending')) {
+    const { removeLocalBlockedStudent } = await import('./blockedStudents');
+    removeLocalBlockedStudent(studentId, studentMeta?.email);
   }
 
   if (succeeded && (status === 'approved' || status === 'rejected')) {

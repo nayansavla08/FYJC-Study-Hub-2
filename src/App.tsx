@@ -17,8 +17,7 @@ import {
   type AdminProfile,
 } from './lib/supabase';
 import {
-  fetchBlockedStudents,
-  isStudentBlockedInStore,
+  removeLocalBlockedStudent,
 } from './lib/blockedStudents';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
@@ -304,19 +303,14 @@ function MainPortalApp() {
   );
 
   async function isStudentLicenseDeactivated(
-    profile: StudentProfile,
-    blockedStore: Parameters<typeof isStudentBlockedInStore>[0]
+    profile: StudentProfile
   ): Promise<boolean> {
-    if (profile.license_status === 'deactivated') return true;
-    if (
-      isStudentBlockedInStore(
-        blockedStore,
-        profile.id,
-        profile.email,
-        profile.is_blocked
-      )
-    ) {
+    if (profile.is_blocked === true || profile.license_status === 'deactivated') {
       return true;
+    }
+    if (profile.license_status === 'activated' || profile.license_status === 'awaiting') {
+      removeLocalBlockedStudent(profile.id, profile.email);
+      return false;
     }
     if (supabase && profile.id) {
       const { data, error } = await supabase
@@ -358,21 +352,24 @@ function MainPortalApp() {
       }
 
       if (saved?.role === 'student') {
-        const [studentProfile, blockedRes] = await Promise.all([
-          fetchStudentProfile(authData.user.email || saved.email, saved.id),
-          fetchBlockedStudents(),
-        ]);
+        const studentProfile = await fetchStudentProfile(
+          authData.user.email || saved.email,
+          saved.id
+        );
         if (!mounted) return;
-        const isRejected =
-          (studentProfile?.approval_status || '').toLowerCase() === 'rejected';
+        const isRejectedOnly =
+          (studentProfile?.approval_status || '').toLowerCase() === 'rejected' &&
+          studentProfile?.license_status !== 'activated' &&
+          studentProfile?.license_status !== 'awaiting' &&
+          !studentProfile?.is_blocked;
         const isDeactivated = studentProfile
-          ? await isStudentLicenseDeactivated(studentProfile, blockedRes.store)
+          ? await isStudentLicenseDeactivated(studentProfile)
           : false;
         if (!mounted) return;
         if (
           studentProfile &&
           studentProfile.role === 'student' &&
-          !isRejected &&
+          !isRejectedOnly &&
           !isDeactivated
         ) {
           setStudent({ ...studentProfile, is_blocked: false });
@@ -383,7 +380,7 @@ function MainPortalApp() {
           setStudent(null);
           setAdmin(null);
           if (isDeactivated) {
-            setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+            setAuthErrorNotice('Your Account License is Deactivated, Contact Admin');
             setMode('login');
           }
         }
@@ -407,11 +404,10 @@ function MainPortalApp() {
         return;
       }
 
-      // No saved descriptor: check verified profiles & block state in parallel
-      const [adminProfile, studentProfile, blockedRes] = await Promise.all([
+      // No saved descriptor: check verified profiles directly
+      const [adminProfile, studentProfile] = await Promise.all([
         fetchAdminProfile(),
         fetchStudentProfile(),
-        fetchBlockedStudents(),
       ]);
       if (!mounted) return;
       if (adminProfile && isExplicitAdminRole(adminProfile.role)) {
@@ -423,16 +419,19 @@ function MainPortalApp() {
         setAdmin(adminProfile);
         setStudent(null);
       } else {
-        const isRejected =
-          (studentProfile?.approval_status || '').toLowerCase() === 'rejected';
+        const isRejectedOnly =
+          (studentProfile?.approval_status || '').toLowerCase() === 'rejected' &&
+          studentProfile?.license_status !== 'activated' &&
+          studentProfile?.license_status !== 'awaiting' &&
+          !studentProfile?.is_blocked;
         const isDeactivated = studentProfile
-          ? await isStudentLicenseDeactivated(studentProfile, blockedRes.store)
+          ? await isStudentLicenseDeactivated(studentProfile)
           : false;
         if (!mounted) return;
         if (
           studentProfile &&
           studentProfile.role === 'student' &&
-          !isRejected &&
+          !isRejectedOnly &&
           !isDeactivated
         ) {
           saveSession({
@@ -448,7 +447,7 @@ function MainPortalApp() {
           setStudent(null);
           setAdmin(null);
           if (isDeactivated) {
-            setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+            setAuthErrorNotice('Your Account License is Deactivated, Contact Admin');
             setMode('login');
           }
         }
@@ -466,7 +465,7 @@ function MainPortalApp() {
     };
   }, []);
 
-  // Live subscription to the logged-in student's row in Supabase profiles table
+  // Live subscription + visibility/periodic check for the logged-in student's status in Supabase profiles table
   useEffect(() => {
     if (!student?.email) return;
     let active = true;
@@ -474,20 +473,18 @@ function MainPortalApp() {
     const targetId = student.id;
 
     const refreshStudent = async () => {
-      const [latest, blockedRes] = await Promise.all([
-        fetchStudentProfile(targetEmail, targetId),
-        fetchBlockedStudents(),
-      ]);
+      const latest = await fetchStudentProfile(targetEmail, targetId);
       if (!active) return;
+      const isRejectedOnly =
+        (latest?.approval_status || '').toLowerCase() === 'rejected' &&
+        latest?.license_status !== 'activated' &&
+        latest?.license_status !== 'awaiting' &&
+        !latest?.is_blocked;
       const isDeactivated = latest
-        ? await isStudentLicenseDeactivated(latest, blockedRes.store)
+        ? await isStudentLicenseDeactivated(latest)
         : false;
       if (!active) return;
-      if (
-        !latest ||
-        (latest.approval_status || '').toLowerCase() === 'rejected' ||
-        isDeactivated
-      ) {
+      if (!latest || isRejectedOnly || isDeactivated) {
         // Student was deleted, rejected, or deactivated by Admin
         clearSession();
         if (supabase) {
@@ -495,7 +492,7 @@ function MainPortalApp() {
         }
         setStudent(null);
         if (isDeactivated) {
-          setAuthErrorNotice('Your license is deactivated. Contact Admin.');
+          setAuthErrorNotice('Your Account License is Deactivated, Contact Admin');
         }
         setMode('login');
       } else {
@@ -508,9 +505,23 @@ function MainPortalApp() {
       void refreshStudent();
     });
 
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshStudent();
+      }
+    };
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    const pollTimer = window.setInterval(() => {
+      void refreshStudent();
+    }, 15_000);
+
     return () => {
       active = false;
       unsubscribe();
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.clearInterval(pollTimer);
     };
   }, [student?.email, student?.id]);
 

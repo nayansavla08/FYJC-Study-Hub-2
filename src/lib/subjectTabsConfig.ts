@@ -876,7 +876,7 @@ export async function saveSubjectTabsForSubject(
           .from('subject_tabs')
           .upsert(rowsToUpsert, { onConflict: 'subject_id,tab_id' });
         if (!stErr) {
-          const activeTabIds = new Set(rowsToUpsert.map((r) => r.tab_id));
+          const activeTabIds = new Set<string>(rowsToUpsert.map((r) => r.tab_id));
           const { data: existingSubjTabs } = await supabase
             .from('subject_tabs')
             .select('id, tab_id')

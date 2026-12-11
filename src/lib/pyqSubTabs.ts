@@ -382,44 +382,6 @@ export async function savePyqSubTabs(
   }
 
   if (!supabase) {
-    // Mirror sub-tab rows & is_visible to public.subject_sub_tabs when migration 031 is active
-    try {
-      const nowIso = new Date().toISOString();
-      const rowsToUpsert = normalized.map((t, idx) => ({
-        subject_id: subjectId,
-        parent_tab_id: 'pyq',
-        sub_tab_id: t.id,
-        label: t.label,
-        is_built_in: Boolean(t.isBuiltIn),
-        sort_order: idx,
-        is_visible: t.is_visible !== false,
-        updated_by: authData?.user?.id || null,
-        updated_at: nowIso,
-      }));
-      const { error: sstErr } = await supabase
-        .from('subject_sub_tabs')
-        .upsert(rowsToUpsert, { onConflict: 'subject_id,parent_tab_id,sub_tab_id' });
-      if (!sstErr) {
-        const keepIds = new Set(normalized.map((t) => t.id));
-        const { data: existingSst } = await supabase
-          .from('subject_sub_tabs')
-          .select('id, sub_tab_id')
-          .eq('subject_id', subjectId)
-          .eq('parent_tab_id', 'pyq');
-        if (Array.isArray(existingSst)) {
-          const deleteIds = existingSst
-            .filter((r) => !keepIds.has(String(r.sub_tab_id || '')))
-            .map((r) => String(r.id || ''))
-            .filter(Boolean);
-          if (deleteIds.length > 0) {
-            await supabase.from('subject_sub_tabs').delete().in('id', deleteIds);
-          }
-        }
-      }
-    } catch {
-      // Graceful fallback before migration 031 runs
-    }
-
     writeLocalTabs(subjectId, normalized);
     broadcastPyqChange(subjectId);
     return { ok: true, tabs: normalized };
@@ -491,6 +453,44 @@ export async function savePyqSubTabs(
           error: sanitizeErrorMessage(error.message, 'Unable to save question paper tabs.'),
         };
       }
+    }
+
+    // Mirror sub-tab rows & is_visible to public.subject_sub_tabs when migration 031 is active
+    try {
+      const nowIso = new Date().toISOString();
+      const rowsToUpsert = normalized.map((t, idx) => ({
+        subject_id: subjectId,
+        parent_tab_id: 'pyq',
+        sub_tab_id: t.id,
+        label: t.label,
+        is_built_in: Boolean(t.isBuiltIn),
+        sort_order: idx,
+        is_visible: t.is_visible !== false,
+        updated_by: authData?.user?.id || null,
+        updated_at: nowIso,
+      }));
+      const { error: sstErr } = await supabase
+        .from('subject_sub_tabs')
+        .upsert(rowsToUpsert, { onConflict: 'subject_id,parent_tab_id,sub_tab_id' });
+      if (!sstErr) {
+        const keepIds = new Set(normalized.map((t) => t.id));
+        const { data: existingSst } = await supabase
+          .from('subject_sub_tabs')
+          .select('id, sub_tab_id')
+          .eq('subject_id', subjectId)
+          .eq('parent_tab_id', 'pyq');
+        if (Array.isArray(existingSst)) {
+          const deleteIds = existingSst
+            .filter((r) => !keepIds.has(String(r.sub_tab_id || '')))
+            .map((r) => String(r.id || ''))
+            .filter(Boolean);
+          if (deleteIds.length > 0) {
+            await supabase.from('subject_sub_tabs').delete().in('id', deleteIds);
+          }
+        }
+      }
+    } catch {
+      // Graceful fallback before migration 031 runs
     }
 
     writeLocalTabs(subjectId, normalized);

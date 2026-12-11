@@ -1,4 +1,6 @@
 import { supabase } from './supabase';
+import { invalidateCache } from './queryCache';
+import { removeLocalBlockedStudent } from './blockedStudents';
 import type {
   AdminStudentLicenseRecord,
   LicenseAuditLogRecord,
@@ -119,14 +121,18 @@ async function fetchMyLicenseDirectSupabase(): Promise<{
     const isBlocked = Boolean(prof?.is_blocked);
 
     let status: LicenseStatus = 'AWAITING';
-    if (isBlocked || rawLicStatus === 'deactivated' || String(lic?.license_status || '').toUpperCase() === 'DEACTIVATED') {
+    if (isBlocked || rawLicStatus === 'deactivated') {
       status = 'DEACTIVATED';
     } else if (rawLicStatus === 'awaiting') {
       status = 'AWAITING';
-    } else if (rawLicStatus === 'activated' || String(lic?.license_status || '').toUpperCase() === 'ACTIVATED' || rawApproval === 'approved') {
+    } else if (rawLicStatus === 'activated') {
       status = 'ACTIVATED';
+    } else if (String(lic?.license_status || '').toUpperCase() === 'DEACTIVATED') {
+      status = 'DEACTIVATED';
     } else if (rawApproval === 'rejected' || String(lic?.license_status || '').toUpperCase() === 'REJECTED') {
       status = 'DEACTIVATED';
+    } else if (String(lic?.license_status || '').toUpperCase() === 'ACTIVATED' || rawApproval === 'approved') {
+      status = 'ACTIVATED';
     }
 
     if (status !== 'ACTIVATED') {
@@ -256,11 +262,15 @@ async function fetchAdminStudentLicensesDirectSupabase(): Promise<{
         const slStatus = String(lic?.license_status || '').trim().toUpperCase();
 
         let status: LicenseStatus = 'AWAITING';
-        if (isBlocked || pLicStatus === 'deactivated' || slStatus === 'DEACTIVATED' || rawApproval === 'rejected') {
+        if (isBlocked || pLicStatus === 'deactivated') {
           status = 'DEACTIVATED';
         } else if (pLicStatus === 'awaiting') {
           status = 'AWAITING';
-        } else if (pLicStatus === 'activated' || slStatus === 'ACTIVATED' || approvalStatus === 'approved') {
+        } else if (pLicStatus === 'activated') {
+          status = 'ACTIVATED';
+        } else if (slStatus === 'DEACTIVATED' || rawApproval === 'rejected') {
+          status = 'DEACTIVATED';
+        } else if (slStatus === 'ACTIVATED' || approvalStatus === 'approved') {
           status = 'ACTIVATED';
         }
 
@@ -395,6 +405,8 @@ export async function approveStudentLicense(
         error?: string;
       };
       if (res.ok && data.ok && data.license) {
+        invalidateCache('blocked_students');
+        removeLocalBlockedStudent(studentId);
         return { ok: true, license: data.license };
       }
       if (res.status === 400 || res.status === 403 || res.status === 404) {
@@ -412,6 +424,8 @@ export async function approveStudentLicense(
   if (!direct.ok || !direct.license) {
     return { ok: false, error: direct.error || 'Unable to approve student license.' };
   }
+  invalidateCache('blocked_students');
+  removeLocalBlockedStudent(studentId);
   return {
     ok: true,
     license: {
@@ -508,7 +522,7 @@ async function updateStudentLicenseDirectSupabase(
       }
     );
 
-    if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]) {
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]) {
       const row = rpcRows[0] as {
         license_status?: string;
         license_key?: string;
@@ -518,6 +532,10 @@ async function updateStudentLicenseDirectSupabase(
         | 'AWAITING'
         | 'ACTIVATED'
         | 'DEACTIVATED');
+      invalidateCache('blocked_students');
+      if (resolvedStatus !== 'DEACTIVATED') {
+        removeLocalBlockedStudent(studentId);
+      }
       const hideSensitive = resolvedStatus !== 'ACTIVATED';
       return {
         ok: true,
@@ -533,7 +551,7 @@ async function updateStudentLicenseDirectSupabase(
       };
     }
 
-    // 2. Fallback direct updates to profiles + student_licenses + legacy RPCs
+    // 2. Fallback direct updates to profiles + student_licenses
     const { data: prof } = await supabase
       .from('profiles')
       .select('id,license_key')
@@ -559,52 +577,41 @@ async function updateStudentLicenseDirectSupabase(
       String(prof?.license_key || existingLicKey || '').trim() ||
       generateClientFallbackKey(usedKeys);
 
-    if (nextStatus === 'DEACTIVATED') {
-      await supabase.rpc('admin_set_student_block', {
-        p_student_id: studentId,
-        p_blocked: true,
-      });
-    } else if (nextStatus === 'ACTIVATED') {
-      await supabase.rpc('admin_set_student_block', {
-        p_student_id: studentId,
-        p_blocked: false,
-      });
-      await supabase.rpc('set_student_approval', {
-        p_student_id: studentId,
-        p_status: 'approved',
-      });
-    } else {
-      await supabase.rpc('admin_set_student_block', {
-        p_student_id: studentId,
-        p_blocked: false,
-      });
-      await supabase.rpc('set_student_approval', {
-        p_student_id: studentId,
-        p_status: 'pending',
-      });
+    const directProfilePatch: Record<string, unknown> = {
+      license_status: nextStatus.toLowerCase(),
+      license_key: key,
+      license_validity:
+        nextStatus === 'ACTIVATED' ? toLicenseValidityIso(validTillDisplay) : null,
+      is_blocked: nextStatus === 'DEACTIVATED',
+      blocked_at: nextStatus === 'DEACTIVATED' ? nowIso : null,
+      blocked_by: null,
+      updated_at: nowIso,
+    };
+    if (nextStatus === 'ACTIVATED') {
+      directProfilePatch.approval_status = 'approved';
+    } else if (nextStatus === 'AWAITING') {
+      directProfilePatch.approval_status = 'pending';
     }
 
     const { error: patchErr } = await supabase
       .from('profiles')
-      .update({
-        license_status: nextStatus.toLowerCase(),
-        license_key: key,
-        license_validity:
-          nextStatus === 'ACTIVATED' ? toLicenseValidityIso(validTillDisplay) : null,
-        approval_status:
-          nextStatus === 'ACTIVATED'
-            ? 'approved'
-            : nextStatus === 'AWAITING'
-            ? 'pending'
-            : undefined,
-        is_blocked: nextStatus === 'DEACTIVATED',
-        updated_at: nowIso,
-      })
+      .update(directProfilePatch)
       .eq('id', studentId);
 
     if (patchErr) {
-      // Retry without license_* columns in case migration 023 is not applied yet
-      await supabase
+      // Retry via RPCs / compat columns if schema differs
+      if (nextStatus === 'DEACTIVATED') {
+        await supabase.rpc('admin_set_student_block', {
+          p_student_id: studentId,
+          p_blocked: true,
+        });
+      } else {
+        await supabase.rpc('set_student_approval', {
+          p_student_id: studentId,
+          p_status: nextStatus === 'ACTIVATED' ? 'approved' : 'pending',
+        });
+      }
+      const compatErr = await supabase
         .from('profiles')
         .update({
           approval_status:
@@ -614,9 +621,13 @@ async function updateStudentLicenseDirectSupabase(
               ? 'pending'
               : undefined,
           is_blocked: nextStatus === 'DEACTIVATED',
+          blocked_at: nextStatus === 'DEACTIVATED' ? nowIso : null,
           updated_at: nowIso,
         })
         .eq('id', studentId);
+      if (compatErr.error) {
+        return { ok: false, error: compatErr.error.message || 'Unable to update student license.' };
+      }
     }
 
     await supabase.from('student_licenses').upsert(
@@ -629,6 +640,11 @@ async function updateStudentLicenseDirectSupabase(
       },
       { onConflict: 'student_id' }
     );
+
+    invalidateCache('blocked_students');
+    if (nextStatus !== 'DEACTIVATED') {
+      removeLocalBlockedStudent(studentId);
+    }
 
     const hideSensitive = nextStatus !== 'ACTIVATED';
     return {
@@ -701,6 +717,10 @@ export async function updateStudentLicense(
         return { ok: false, error: data.error || 'Unable to update student license.' };
       }
       return updateStudentLicenseDirectSupabase(studentId, updates);
+    }
+    invalidateCache('blocked_students');
+    if (data.license.status !== 'DEACTIVATED') {
+      removeLocalBlockedStudent(studentId);
     }
     const hideSensitive = data.license.status !== 'ACTIVATED';
     return {

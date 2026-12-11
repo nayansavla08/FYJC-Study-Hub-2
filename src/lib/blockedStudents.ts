@@ -94,6 +94,29 @@ function writeLocalBlockedStudents(store: BlockedStudentsStore): void {
   }
 }
 
+export function removeLocalBlockedStudent(
+  id?: string | number,
+  email?: string
+): BlockedStudentsStore {
+  const cleanId = id !== undefined && id !== null ? String(id).trim() : '';
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const current = readLocalBlockedStudents();
+  if (!cleanId && !cleanEmail) return current;
+  const next = normalizeStore({
+    entries: current.entries.filter(
+      (entry) =>
+        !(
+          (cleanId && entry.id === cleanId) ||
+          (cleanEmail && entry.email === cleanEmail)
+        )
+    ),
+    updatedAt: new Date().toISOString(),
+  });
+  writeLocalBlockedStudents(next);
+  invalidateCache('blocked_students');
+  return next;
+}
+
 function broadcastBlockedChange(): void {
   invalidateCache('blocked_students');
   if (typeof window === 'undefined') return;
@@ -125,97 +148,72 @@ export async function fetchBlockedStudents(): Promise<{
     return { ok: true, store: local };
   }
 
-  return cachedFetch('blocked_students', 20_000, async () => {
+  return cachedFetch('blocked_students', 5_000, async () => {
     if (!supabase) return { ok: true, store: local };
     const client = supabase;
-    let mergedStore = local;
 
-    const readStorageTask = (async (): Promise<BlockedStudentsStore | null> => {
-      try {
-        const buckets = await resolveReadBuckets();
-        for (const bucket of buckets) {
-          const { data: listed, error: listErr } = await client.storage
-            .from(bucket)
-            .list(STORAGE_FOLDER, { limit: 20, search: STORAGE_FILE });
+    // Query authoritative DB profiles table directly so deactivated/reactivated changes apply immediately.
+    try {
+      const { data: profileRows, error: dbErr } = await client
+        .from('profiles')
+        .select('id, email, blocked_at, is_blocked, license_status, role')
+        .eq('role', 'student');
 
-          if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
-            continue;
-          }
-
-          const { data: blob, error: dlErr } = await client.storage
-            .from(bucket)
-            .download(STORAGE_PATH);
-
-          if (!dlErr && blob) {
-            const text = await blob.text();
-            return normalizeStore(JSON.parse(text));
-          }
-
-          const { data: pub } = client.storage.from(bucket).getPublicUrl(STORAGE_PATH);
-          if (pub?.publicUrl) {
-            const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-            if (resp.ok) {
-              const parsed = (await resp.json()) as unknown;
-              return normalizeStore(parsed);
-            }
+      if (!dbErr && Array.isArray(profileRows)) {
+        const dbEntries: BlockedStudentEntry[] = [];
+        for (const r of profileRows as Array<Record<string, unknown>>) {
+          const rid = r.id ? String(r.id) : '';
+          const remail = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
+          const isDeactivated =
+            r.is_blocked === true ||
+            String(r.license_status || '').trim().toLowerCase() === 'deactivated';
+          if (isDeactivated && (rid || remail)) {
+            dbEntries.push({
+              id: rid,
+              email: remail,
+              blockedAt:
+                typeof r.blocked_at === 'string'
+                  ? r.blocked_at
+                  : new Date().toISOString(),
+            });
           }
         }
-      } catch {
-        // Continue to DB check
+        const dbStore = normalizeStore({
+          entries: dbEntries,
+          updatedAt: new Date().toISOString(),
+        });
+        writeLocalBlockedStudents(dbStore);
+        return { ok: true, store: dbStore };
       }
-      return null;
-    })();
-
-    const readDbTask = (async () => {
-      try {
-        const { data: blockedRows, error: dbErr } = await client
-          .from('profiles')
-          .select('id, email, blocked_at, is_blocked')
-          .eq('is_blocked', true);
-
-        if (!dbErr && Array.isArray(blockedRows)) {
-          return blockedRows as Array<Record<string, unknown>>;
-        }
-      } catch {
-        // Column may not exist yet on older schema
-      }
-      return [];
-    })();
-
-    const [storageStore, blockedRows] = await Promise.all([
-      Promise.race([
-        readStorageTask,
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
-      ]),
-      readDbTask,
-    ]);
-
-    if (storageStore) {
-      mergedStore = storageStore;
+    } catch {
+      // Fallback below only if DB schema lacks columns transiently
     }
 
-    if (blockedRows.length > 0) {
-      const entries = [...mergedStore.entries];
-      for (const r of blockedRows) {
-        const rid = r.id ? String(r.id) : '';
-        const remail = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
-        if (!rid && !remail) continue;
-        if (
-          !entries.some(
-            (e) => (rid && e.id === rid) || (remail && e.email === remail)
-          )
-        ) {
-          entries.push({
-            id: rid,
-            email: remail,
-            blockedAt:
-              typeof r.blocked_at === 'string'
-                ? r.blocked_at
-                : new Date().toISOString(),
-          });
+    // Legacy fallback if DB query could not execute
+    let mergedStore = local;
+    try {
+      const buckets = await resolveReadBuckets();
+      for (const bucket of buckets) {
+        const { data: listed, error: listErr } = await client.storage
+          .from(bucket)
+          .list(STORAGE_FOLDER, { limit: 20, search: STORAGE_FILE });
+
+        if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
+          continue;
+        }
+
+        const { data: blob, error: dlErr } = await client.storage
+          .from(bucket)
+          .download(STORAGE_PATH);
+
+        if (!dlErr && blob) {
+          const text = await blob.text();
+          mergedStore = normalizeStore(JSON.parse(text));
+          break;
         }
       }
-      mergedStore = normalizeStore({ ...mergedStore, entries });
+    } catch {
+      // Ignore storage error
     }
 
     writeLocalBlockedStudents(mergedStore);
@@ -299,13 +297,64 @@ async function saveBlockedStudentsStore(
   }
 }
 
+export async function syncBlockedStudentStorageEntry(params: {
+  id?: string | number;
+  email?: string;
+  blocked: boolean;
+}): Promise<{ ok: boolean; store: BlockedStudentsStore }> {
+  const cleanId =
+    params.id !== undefined && params.id !== null ? String(params.id).trim() : '';
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+
+  invalidateCache('blocked_students');
+  const { store } = await fetchBlockedStudents();
+
+  if (params.blocked) {
+    const alreadyPresent = store.entries.some(
+      (entry) =>
+        (cleanId && entry.id === cleanId) ||
+        (cleanEmail && entry.email === cleanEmail)
+    );
+    const nextEntries = alreadyPresent
+      ? store.entries
+      : [
+          ...store.entries,
+          {
+            id: cleanId,
+            email: cleanEmail,
+            blockedAt: new Date().toISOString(),
+          },
+        ];
+    const saved = await saveBlockedStudentsStore({ entries: nextEntries });
+    return { ok: saved.ok, store: saved.store };
+  }
+
+  const nextEntries = store.entries.filter(
+    (entry) =>
+      !(
+        (cleanId && entry.id === cleanId) ||
+        (cleanEmail && entry.email === cleanEmail)
+      )
+  );
+  const saved = await saveBlockedStudentsStore({ entries: nextEntries });
+  return { ok: saved.ok, store: saved.store };
+}
+
 export function isStudentBlockedInStore(
   store: BlockedStudentsStore,
   id?: string | number,
   email?: string,
-  profileBlockedFlag?: boolean
+  profileBlockedFlag?: boolean,
+  profileLicenseStatus?: string
 ): boolean {
-  if (profileBlockedFlag === true) return true;
+  const normStatus = (profileLicenseStatus || '').trim().toLowerCase();
+  if (profileBlockedFlag === true || normStatus === 'deactivated') return true;
+  if (
+    profileBlockedFlag === false &&
+    (normStatus === 'activated' || normStatus === 'awaiting' || normStatus === '')
+  ) {
+    return false;
+  }
   const cleanId = id !== undefined && id !== null ? String(id).trim() : '';
   const cleanEmail = (email || '').trim().toLowerCase();
   if (!cleanId && !cleanEmail) return false;
@@ -317,8 +366,8 @@ export function isStudentBlockedInStore(
 }
 
 /**
- * Backend/API guard: verifies the current authenticated student is NOT blocked
- * before allowing content/PDF queries or signed URLs.
+ * Backend/API guard: verifies the current authenticated student is NOT blocked or deactivated
+ * directly from Postgres profiles table before allowing content/PDF queries or signed URLs.
  */
 export async function isCurrentSessionBlockedStudent(): Promise<boolean> {
   if (!supabase) return false;
@@ -327,19 +376,30 @@ export async function isCurrentSessionBlockedStudent(): Promise<boolean> {
     const user = authData?.user;
     if (!user) return false;
 
-    const { data: profileRow } = await supabase
+    const { data: profileRow, error } = await supabase
       .from('profiles')
-      .select('*')
+      .select('id, role, is_blocked, license_status, approval_status')
       .eq('id', user.id)
       .maybeSingle();
 
-    const row = (profileRow || {}) as Record<string, unknown>;
-    const role = typeof row.role === 'string' ? row.role.trim().toLowerCase() : '';
-    if (role === 'admin' || role === 'super_admin') {
+    if (!error && profileRow) {
+      const row = profileRow as Record<string, unknown>;
+      const role = typeof row.role === 'string' ? row.role.trim().toLowerCase() : '';
+      if (role === 'admin' || role === 'super_admin') {
+        return false;
+      }
+      const licStatus = String(row.license_status || '').trim().toLowerCase();
+      const approval = String(row.approval_status || '').trim().toLowerCase();
+      if (row.is_blocked === true || licStatus === 'deactivated') {
+        return true;
+      }
+      if (licStatus === 'activated') {
+        return false;
+      }
+      if (licStatus === 'awaiting' || approval === 'rejected') {
+        return approval === 'rejected';
+      }
       return false;
-    }
-    if (row.is_blocked === true) {
-      return true;
     }
 
     const { store } = await fetchBlockedStudents();
@@ -535,10 +595,15 @@ export async function blockStudentAccount(params: {
       if (!error) {
         rpcUsed = true;
       } else {
-        // Attempt direct column update if RPC not deployed yet
         await supabase
           .from('profiles')
-          .update({ is_blocked: true, blocked_at: new Date().toISOString() })
+          .update({
+            is_blocked: true,
+            license_status: 'deactivated',
+            license_validity: null,
+            blocked_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', cleanId);
       }
     } catch {
@@ -546,8 +611,11 @@ export async function blockStudentAccount(params: {
     }
   }
 
+  invalidateCache('blocked_students');
   const { store } = await fetchBlockedStudents();
-  const res = isStudentBlockedInStore(store, cleanId, cleanEmail)
+  const res = store.entries.some(
+    (entry) => (cleanId && entry.id === cleanId) || (cleanEmail && entry.email === cleanEmail)
+  )
     ? { ok: true, store }
     : await saveBlockedStudentsStore({
         entries: [
@@ -594,7 +662,14 @@ export async function unblockStudentAccount(params: {
       } else {
         await supabase
           .from('profiles')
-          .update({ is_blocked: false, blocked_at: null, blocked_by: null })
+          .update({
+            is_blocked: false,
+            blocked_at: null,
+            blocked_by: null,
+            license_status: 'activated',
+            approval_status: 'approved',
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', cleanId);
       }
     } catch {
@@ -602,6 +677,7 @@ export async function unblockStudentAccount(params: {
     }
   }
 
+  invalidateCache('blocked_students');
   const { store } = await fetchBlockedStudents();
   const nextEntries = store.entries.filter(
     (entry) =>

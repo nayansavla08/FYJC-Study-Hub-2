@@ -26,8 +26,7 @@ import {
   updateStudentLicense,
 } from '../lib/license';
 import {
-  blockStudentAccount,
-  unblockStudentAccount,
+  syncBlockedStudentStorageEntry,
 } from '../lib/blockedStudents';
 
 interface AdminLicensePanelProps {
@@ -117,6 +116,11 @@ export function AdminLicensePanel({
 
     if (res.ok && res.license) {
       const lic = res.license;
+      void syncBlockedStudentStorageEntry({
+        id: item.studentId,
+        email: item.email,
+        blocked: false,
+      });
       setRecords((prev) =>
         prev.map((row) =>
           row.studentId === item.studentId
@@ -139,6 +143,7 @@ export function AdminLicensePanel({
       });
       onSyncStudentStatus?.();
       if (auditOpen) void loadAuditLogs();
+      void loadLicenses();
     } else {
       setFeedback({
         type: 'error',
@@ -192,23 +197,14 @@ export function AdminLicensePanel({
       validTill: nextStatus === 'ACTIVATED' ? DEFAULT_LICENSE_VALID_TILL : undefined,
     });
 
-    if (nextStatus === 'DEACTIVATED') {
-      await blockStudentAccount({
-        id: item.studentId,
-        email: item.email,
-        name: item.name,
-      });
-    } else {
-      await unblockStudentAccount({
-        id: item.studentId,
-        email: item.email,
-        name: item.name,
-      });
-    }
-
-    setActionBusyId(null);
-
     if (res.ok && res.license) {
+      await syncBlockedStudentStorageEntry({
+        id: item.studentId,
+        email: item.email,
+        blocked: nextStatus === 'DEACTIVATED',
+      });
+      setActionBusyId(null);
+
       const lic = res.license;
       setRecords((prev) =>
         prev.map((row) =>
@@ -240,7 +236,9 @@ export function AdminLicensePanel({
       });
       onSyncStudentStatus?.();
       if (auditOpen) void loadAuditLogs();
+      void loadLicenses();
     } else {
+      setActionBusyId(null);
       setFeedback({
         type: 'error',
         text: res.error || 'Unable to update license status.',

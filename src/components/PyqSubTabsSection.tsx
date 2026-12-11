@@ -15,6 +15,7 @@ import {
   Check,
   ExternalLink,
   Eye,
+  EyeOff,
   FileText,
   Pencil,
   Plus,
@@ -316,7 +317,11 @@ export default function PyqSubTabsSection({
     };
   }, []);
 
-  const [tabs, setTabs] = useState<PyqSubTabDef[]>([]);
+  const [allTabs, setAllTabs] = useState<PyqSubTabDef[]>([]);
+  const tabs = useMemo(
+    () => (isAdmin ? allTabs : allTabs.filter((t) => t.is_visible !== false)),
+    [isAdmin, allTabs]
+  );
   const [tabsLoading, setTabsLoading] = useState(true);
   const [activeSubTabId, setActiveSubTabId] = useState<string>('');
 
@@ -390,7 +395,7 @@ export default function PyqSubTabsSection({
       fetchPyqSubTabItems(subjectId, isAdmin),
     ]);
     if (!mountedRef.current) return;
-    setTabs(loadedTabs);
+    setAllTabs(loadedTabs);
     setTabsLoading(false);
     if (!manageSubTabsOpenRef.current) {
       setDraftTabs(loadedTabs);
@@ -404,7 +409,7 @@ export default function PyqSubTabsSection({
   }, [subjectId, isAdmin]);
 
   useEffect(() => {
-    setTabs([]);
+    setAllTabs([]);
     setTabsLoading(true);
     setLoading(true);
     setShowAddForm(false);
@@ -430,7 +435,7 @@ export default function PyqSubTabsSection({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !savingTabs) {
         setManageSubTabsOpen(false);
-        setDraftTabs(tabs.map((t) => ({ ...t })));
+        setDraftTabs(allTabs.map((t) => ({ ...t })));
         setActiveEditRowId(null);
         setFocusInputTabId(null);
         setConfirmDeleteTabId(null);
@@ -440,7 +445,7 @@ export default function PyqSubTabsSection({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [manageSubTabsOpen, savingTabs, tabs]);
+  }, [manageSubTabsOpen, savingTabs, allTabs]);
 
   useEffect(() => {
     if (!focusInputTabId) return;
@@ -491,14 +496,14 @@ export default function PyqSubTabsSection({
 
   const currentItems = useMemo(() => {
     if (!activeSubTab) return [];
-    const fallbackId = tabs[0]?.id || '';
+    const fallbackId = allTabs[0]?.id || '';
     return items.filter((it) => {
-      const targetTab = tabs.some((t) => t.id === it.subTabId)
+      const targetTab = allTabs.some((t) => t.id === it.subTabId)
         ? it.subTabId
         : fallbackId;
       return targetTab === activeSubTab.id;
     });
-  }, [items, tabs, activeSubTab]);
+  }, [items, allTabs, activeSubTab]);
 
   // Rule: Info Text + Link ON TOP, PDF cards BELOW inside same section
   const infoItems = useMemo(
@@ -530,7 +535,7 @@ export default function PyqSubTabsSection({
   // Admin Tab Management handlers
   const handleOpenManageSubTabs = () => {
     if (!isAdmin) return;
-    setDraftTabs(tabs.map((t) => ({ ...t })));
+    setDraftTabs(allTabs.map((t) => ({ ...t })));
     setActiveEditRowId(null);
     setFocusInputTabId(null);
     setConfirmDeleteTabId(null);
@@ -544,7 +549,7 @@ export default function PyqSubTabsSection({
   const handleCloseManageSubTabs = () => {
     if (savingTabs) return;
     setManageSubTabsOpen(false);
-    setDraftTabs(tabs.map((t) => ({ ...t })));
+    setDraftTabs(allTabs.map((t) => ({ ...t })));
     setActiveEditRowId(null);
     setFocusInputTabId(null);
     setConfirmDeleteTabId(null);
@@ -557,7 +562,7 @@ export default function PyqSubTabsSection({
     const newId = createPyqSubTabId('subtab');
     setDraftTabs((prev) => [
       ...prev,
-      { id: newId, label: '', isBuiltIn: false },
+      { id: newId, label: '', isBuiltIn: false, is_visible: true },
     ]);
     setConfirmDeleteTabId(null);
     setActiveEditRowId(newId);
@@ -581,6 +586,63 @@ export default function PyqSubTabsSection({
     setTabModalFeedback(null);
   };
 
+  const handleToggleHideSubTab = async (tabId: string) => {
+    if (!isAdmin || savingTabs) return;
+    const target = draftTabs.find((t) => t.id === tabId);
+    if (!target) return;
+    const nextVisible = target.is_visible === false;
+    const nextDraft = draftTabs.map((t) =>
+      t.id === tabId ? { ...t, is_visible: nextVisible } : t
+    );
+    setDraftTabs(nextDraft);
+    setTabModalFeedback(null);
+
+    const cleanedTabs = nextDraft.map((t) => ({
+      ...t,
+      label: t.label.trim().replace(/\s+/g, ' '),
+    }));
+    const hasEmpty = cleanedTabs.some((t) => !t.label);
+    const seenLabels = new Set<string>();
+    let hasDuplicate = false;
+    for (const t of cleanedTabs) {
+      const lower = t.label.toLowerCase();
+      if (lower && seenLabels.has(lower)) {
+        hasDuplicate = true;
+        break;
+      }
+      seenLabels.add(lower);
+    }
+
+    if (hasEmpty || hasDuplicate || pendingDeleteTabIds.length > 0) {
+      setTabModalFeedback({
+        type: 'success',
+        text: nextVisible
+          ? `"${target.label.trim() || 'Sub-Tab'}" marked visible. Click Save Changes to apply.`
+          : `"${target.label.trim() || 'Sub-Tab'}" marked hidden. Click Save Changes to apply.`,
+      });
+      return;
+    }
+
+    setSavingTabs(true);
+    const res = await savePyqSubTabs(subjectId, cleanedTabs);
+    setSavingTabs(false);
+    if (!res.ok) {
+      setTabModalFeedback({
+        type: 'error',
+        text: res.error || 'Unable to update sub-tab visibility.',
+      });
+      return;
+    }
+    setAllTabs(res.tabs);
+    setDraftTabs(res.tabs);
+    setTabModalFeedback({
+      type: 'success',
+      text: nextVisible
+        ? `"${target.label.trim()}" is now visible to Students with all data intact.`
+        : `"${target.label.trim()}" is now hidden from Students. All data is safely preserved.`,
+    });
+  };
+
   const handleConfirmDeleteSubTab = (tabId: string) => {
     if (draftTabs.length <= 1) {
       setTabModalFeedback({
@@ -591,7 +653,7 @@ export default function PyqSubTabsSection({
       return;
     }
     const target = draftTabs.find((t) => t.id === tabId);
-    const wasPersisted = tabs.some((t) => t.id === tabId);
+    const wasPersisted = allTabs.some((t) => t.id === tabId);
     setDraftTabs((prev) => prev.filter((t) => t.id !== tabId));
     if (wasPersisted) {
       setPendingDeleteTabIds((prev) =>
@@ -671,7 +733,7 @@ export default function PyqSubTabsSection({
       const delRes = await deletePyqSubTabItemsForTab(subjectId, delId);
       if (!delRes.ok) {
         setSavingTabs(false);
-        setTabs(res.tabs);
+        setAllTabs(res.tabs);
         setDraftTabs(res.tabs);
         setTabModalFeedback({
           type: 'error',
@@ -682,7 +744,7 @@ export default function PyqSubTabsSection({
     }
 
     setSavingTabs(false);
-    setTabs(res.tabs);
+    setAllTabs(res.tabs);
     setDraftTabs(res.tabs);
     setPendingDeleteTabIds([]);
     setConfirmDeleteTabId(null);
@@ -1019,9 +1081,14 @@ export default function PyqSubTabsSection({
               <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
               <div className="h-9 rounded-lg bg-slate-200 dark:bg-[#253066] animate-pulse" />
             </>
+          ) : tabs.length === 0 ? (
+            <div className="px-3 py-2 text-[12px] font-medium text-[#64748B] dark:text-slate-300 text-center">
+              No sub-tabs are currently visible.
+            </div>
           ) : (
             tabs.map((tab) => {
               const isActive = activeSubTab?.id === tab.id;
+              const isHidden = isAdmin && tab.is_visible === false;
               return (
                 <button
                   key={tab.id}
@@ -1035,9 +1102,11 @@ export default function PyqSubTabsSection({
                     setErrorMsg(null);
                     setSuccessMsg(null);
                   }}
-                  className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center ${
+                  className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
                     isActive
                       ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                      : isHidden
+                      ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
                       : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
                   }`}
                   style={
@@ -1050,6 +1119,11 @@ export default function PyqSubTabsSection({
                   }
                 >
                   <span className="truncate">{tab.label}</span>
+                  {isHidden && (
+                    <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                      Hidden
+                    </span>
+                  )}
                 </button>
               );
             })
@@ -1111,7 +1185,7 @@ export default function PyqSubTabsSection({
                     Manage Previous Year Question Paper Tabs
                   </h3>
                   <p className="text-[12px] text-[#64748B] dark:text-slate-300 mt-0.5">
-                    {subjectName} — Add, rename, or delete sub-tabs, then click Save Changes.
+                    {subjectName} — Add, rename, hide/unhide, or delete sub-tabs, then click Save Changes.
                   </p>
                 </div>
                 <button
@@ -1162,12 +1236,15 @@ export default function PyqSubTabsSection({
                 {draftTabs.map((t, index) => {
                   const isConfirmingDelete = confirmDeleteTabId === t.id;
                   const isActiveRow = activeEditRowId === t.id;
+                  const isHidden = t.is_visible === false;
                   return (
                     <div
                       key={t.id}
                       className={`rounded-xl p-3 border transition-colors ${
                         isConfirmingDelete
                           ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                          : isHidden
+                          ? 'bg-amber-50/40 dark:bg-[#161F4D] border-amber-300/70 dark:border-amber-700/70'
                           : isActiveRow
                           ? 'bg-[#F5F3FF] dark:bg-[#192359] border-[#7C3AED]/60'
                           : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#2A356B]'
@@ -1197,9 +1274,37 @@ export default function PyqSubTabsSection({
                             aria-label={`Sub-tab ${index + 1} name`}
                             className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] focus:border-[#7C3AED] focus:outline-none text-[13px] font-semibold text-[#0F172A] dark:text-white"
                           />
+                          {isHidden && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-[10.5px] font-bold text-amber-800 dark:text-amber-300 shrink-0">
+                              Hidden
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex items-center justify-end gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingTabs}
+                            onClick={() => void handleToggleHideSubTab(t.id)}
+                            aria-label={
+                              isHidden
+                                ? `Unhide ${t.label || 'sub-tab'}`
+                                : `Hide ${t.label || 'sub-tab'}`
+                            }
+                            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-[12px] font-bold cursor-pointer disabled:opacity-50 ${
+                              isHidden
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                                : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                            }`}
+                          >
+                            {isHidden ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isHidden ? 'Unhide Tab' : 'Hide Tab'}</span>
+                          </button>
+
                           <button
                             type="button"
                             disabled={savingTabs}
@@ -1447,6 +1552,10 @@ export default function PyqSubTabsSection({
               ))}
             </div>
           )
+        ) : !isAdmin && tabs.length === 0 ? (
+          <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+            No sub-tabs are currently visible for {subjectName}.
+          </div>
         ) : currentItems.length === 0 ? (
           <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
             No papers published in {activeSubTab?.label || 'this tab'} yet.

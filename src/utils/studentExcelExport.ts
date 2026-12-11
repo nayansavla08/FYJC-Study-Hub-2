@@ -283,8 +283,14 @@ function buildStudentsWorksheetXml(
     const profileStatus = resolveProfileCompletedStatus(student);
     const approvalStatus = resolveApprovalLabel(student.approval_status);
     const isBlocked = blockedStore
-      ? isStudentBlockedInStore(blockedStore, student.id, student.email)
-      : false;
+      ? isStudentBlockedInStore(
+          blockedStore,
+          student.id,
+          student.email,
+          student.is_blocked,
+          student.license_status
+        )
+      : Boolean(student.is_blocked || student.license_status === 'deactivated');
     const blockStatus = isBlocked ? 'Blocked' : 'Active';
     const regDate = formatDateTimeDisplay(student.created_at);
     const savedDate = formatDateTimeDisplay(student.saved_date);

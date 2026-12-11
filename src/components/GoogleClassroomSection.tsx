@@ -15,12 +15,15 @@ import {
   ArrowRight,
   Check,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Film,
   GripVertical,
   Pencil,
   Play,
   Plus,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
@@ -464,6 +467,8 @@ export default function GoogleClassroomSection({
   const [editingSubTabs, setEditingSubTabs] = useState(false);
   const [notesTabInput, setNotesTabInput] = useState('');
   const [videosTabInput, setVideosTabInput] = useState('');
+  const [notesTabVisibleInput, setNotesTabVisibleInput] = useState(true);
+  const [videosTabVisibleInput, setVideosTabVisibleInput] = useState(true);
   const [savingTabNames, setSavingTabNames] = useState(false);
 
   const [items, setItems] = useState<GoogleClassroomItem[]>([]);
@@ -540,6 +545,8 @@ export default function GoogleClassroomSection({
     setTabsLoading(false);
     setNotesTabInput(labelsRes.notesTabLabel);
     setVideosTabInput(labelsRes.videosTabLabel);
+    setNotesTabVisibleInput(labelsRes.notesTabVisible !== false);
+    setVideosTabVisibleInput(labelsRes.videosTabVisible !== false);
     if (itemsRes.ok) {
       setItems(itemsRes.items);
     } else if (itemsRes.error) {
@@ -624,22 +631,24 @@ export default function GoogleClassroomSection({
 
   // Student Visibility Logic:
   // - Wait for DB tab labels before rendering tab names
-  // - Only show sub-tabs that contain at least 1 PUBLISHED item for Students
-  // - Admin always sees both sub-tabs so they can upload/manage anytime
+  // - Only show sub-tabs that are is_visible !== false AND contain at least 1 PUBLISHED item for Students
+  // - Admin always sees both sub-tabs (with Hidden badge when hidden) so they can upload/manage anytime
   const visibleSubTabs = useMemo(() => {
     if (!tabLabels) return [];
+    const notesVisible = tabLabels.notesTabVisible !== false;
+    const videosVisible = tabLabels.videosTabVisible !== false;
     if (isAdmin) {
       return [
-        { id: 'notes' as const, label: tabLabels.notesTabLabel },
-        { id: 'videos' as const, label: tabLabels.videosTabLabel },
+        { id: 'notes' as const, label: tabLabels.notesTabLabel, isVisible: notesVisible },
+        { id: 'videos' as const, label: tabLabels.videosTabLabel, isVisible: videosVisible },
       ];
     }
-    const tabs: Array<{ id: 'notes' | 'videos'; label: string }> = [];
-    if (notesList.length > 0) {
-      tabs.push({ id: 'notes', label: tabLabels.notesTabLabel });
+    const tabs: Array<{ id: 'notes' | 'videos'; label: string; isVisible: boolean }> = [];
+    if (notesVisible && notesList.length > 0) {
+      tabs.push({ id: 'notes', label: tabLabels.notesTabLabel, isVisible: true });
     }
-    if (rawVideosList.length > 0) {
-      tabs.push({ id: 'videos', label: tabLabels.videosTabLabel });
+    if (videosVisible && rawVideosList.length > 0) {
+      tabs.push({ id: 'videos', label: tabLabels.videosTabLabel, isVisible: true });
     }
     return tabs;
   }, [isAdmin, tabLabels, notesList.length, rawVideosList.length]);
@@ -651,6 +660,49 @@ export default function GoogleClassroomSection({
     }
   }, [visibleSubTabs, activeSubTab]);
 
+  const handleToggleGcSubTabVisibility = async (target: 'notes' | 'videos') => {
+    if (!isAdmin || savingTabNames || !tabLabels) return;
+    const nextNotesVisible =
+      target === 'notes' ? !notesTabVisibleInput : notesTabVisibleInput;
+    const nextVideosVisible =
+      target === 'videos' ? !videosTabVisibleInput : videosTabVisibleInput;
+
+    setNotesTabVisibleInput(nextNotesVisible);
+    setVideosTabVisibleInput(nextVideosVisible);
+    setSavingTabNames(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const res = await saveGoogleClassroomTabLabels(
+      subjectId,
+      notesTabInput.trim() || tabLabels.notesTabLabel,
+      videosTabInput.trim() || tabLabels.videosTabLabel,
+      {
+        notesTabVisible: nextNotesVisible,
+        videosTabVisible: nextVideosVisible,
+      }
+    );
+    setSavingTabNames(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to update sub-tab visibility.');
+      return;
+    }
+    setTabLabels(res.labels);
+    setNotesTabVisibleInput(res.labels.notesTabVisible !== false);
+    setVideosTabVisibleInput(res.labels.videosTabVisible !== false);
+    const toggledLabel =
+      target === 'notes' ? res.labels.notesTabLabel : res.labels.videosTabLabel;
+    const nowVisible =
+      target === 'notes'
+        ? res.labels.notesTabVisible !== false
+        : res.labels.videosTabVisible !== false;
+    setSuccessMsg(
+      nowVisible
+        ? `"${toggledLabel}" is now visible to Students with all data intact.`
+        : `"${toggledLabel}" is now hidden from Students. All data is safely preserved.`
+    );
+  };
+
   const handleSaveSubTabNames = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || savingTabNames) return;
@@ -661,7 +713,11 @@ export default function GoogleClassroomSection({
     const res = await saveGoogleClassroomTabLabels(
       subjectId,
       notesTabInput,
-      videosTabInput
+      videosTabInput,
+      {
+        notesTabVisible: notesTabVisibleInput,
+        videosTabVisible: videosTabVisibleInput,
+      }
     );
     setSavingTabNames(false);
     if (!res.ok) {
@@ -1125,6 +1181,7 @@ export default function GoogleClassroomSection({
             >
               {visibleSubTabs.map((subTab) => {
                 const isActive = activeSubTab === subTab.id;
+                const isHidden = isAdmin && !subTab.isVisible;
                 return (
                   <button
                     key={subTab.id}
@@ -1140,6 +1197,8 @@ export default function GoogleClassroomSection({
                     className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
                       isActive
                         ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                        : isHidden
+                        ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
                         : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
                     }`}
                     style={
@@ -1156,6 +1215,11 @@ export default function GoogleClassroomSection({
                       <Film className="w-3.5 h-3.5 shrink-0" />
                     )}
                     <span className="truncate">{subTab.label}</span>
+                    {isHidden && (
+                      <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                        Hidden
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1169,12 +1233,14 @@ export default function GoogleClassroomSection({
                     setEditingSubTabs((prev) => !prev);
                     setNotesTabInput(tabLabels.notesTabLabel);
                     setVideosTabInput(tabLabels.videosTabLabel);
+                    setNotesTabVisibleInput(tabLabels.notesTabVisible !== false);
+                    setVideosTabVisibleInput(tabLabels.videosTabVisible !== false);
                     setErrorMsg(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
                 >
-                  <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
-                  <span>{editingSubTabs ? 'Cancel Rename' : 'Edit Tab Names'}</span>
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{editingSubTabs ? 'Close Sub-Tabs' : 'Manage Sub-Tabs'}</span>
                 </button>
 
                 <button
@@ -1204,20 +1270,46 @@ export default function GoogleClassroomSection({
         )
       )}
 
-      {/* Admin: Rename the 2 Sub-Tabs Inline Panel */}
+      {/* Admin: Manage Sub-Tabs (Rename + Hide / Unhide) */}
       {isAdmin && editingSubTabs && (
         <form
           onSubmit={handleSaveSubTabNames}
           className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-3 shrink-0"
         >
           <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-            Edit Sub-Tab Names for {subjectName}
+            Manage Sub-Tabs for {subjectName}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <label className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
-                Sub-Tab 1 Name (Notes)
-              </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
+                    Sub-Tab 1 Name (Notes)
+                  </label>
+                  {!notesTabVisibleInput && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                      Hidden
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={savingTabNames}
+                  onClick={() => void handleToggleGcSubTabVisibility('notes')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    !notesTabVisibleInput
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {!notesTabVisibleInput ? (
+                    <Eye className="w-3 h-3" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" />
+                  )}
+                  <span>{!notesTabVisibleInput ? 'Unhide Tab' : 'Hide Tab'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 value={notesTabInput}
@@ -1226,10 +1318,36 @@ export default function GoogleClassroomSection({
                 className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
               />
             </div>
-            <div className="space-y-1">
-              <label className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
-                Sub-Tab 2 Name (Videos)
-              </label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
+                    Sub-Tab 2 Name (Videos)
+                  </label>
+                  {!videosTabVisibleInput && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                      Hidden
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={savingTabNames}
+                  onClick={() => void handleToggleGcSubTabVisibility('videos')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    !videosTabVisibleInput
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {!videosTabVisibleInput ? (
+                    <Eye className="w-3 h-3" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" />
+                  )}
+                  <span>{!videosTabVisibleInput ? 'Unhide Tab' : 'Hide Tab'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 value={videosTabInput}

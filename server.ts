@@ -3645,16 +3645,16 @@ async function startServer(): Promise<void> {
         let validTill = formatLicenseValidityDisplay(lic?.valid_till || p.license_validity);
         let approvedAt = lic?.approved_at ? String(lic.approved_at) : null;
 
-        if (isBlocked) {
-          status = 'DEACTIVATED';
-        } else if (pLicStatus === 'deactivated') {
+        if (isBlocked || pLicStatus === 'deactivated') {
           status = 'DEACTIVATED';
         } else if (pLicStatus === 'awaiting') {
           status = 'AWAITING';
-        } else if (approvalStatus === 'rejected' && pLicStatus !== 'activated') {
+        } else if (pLicStatus === 'activated') {
+          status = 'ACTIVATED';
+        } else if (approvalStatus === 'rejected') {
           status = 'DEACTIVATED';
         } else if (
-          (status === 'ACTIVATED' || (approvalStatus === 'approved' && pLicStatus !== 'awaiting')) &&
+          approvalStatus === 'approved' &&
           (status !== 'ACTIVATED' || !isValidLicenseKeyFormat(licenseKey))
         ) {
           status = 'ACTIVATED';
@@ -3943,42 +3943,9 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        // Sync profiles approval, block status & license_* columns cleanly
-        const approvalRpc = await fetch(
-          `${baseUrl}/rest/v1/rpc/set_student_approval`,
-          {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${ctx.token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ p_student_id: studentId, p_status: 'approved' }),
-          }
-        );
-        if (!approvalRpc.ok) {
-          await fetch(
-            `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
-            {
-              method: 'PATCH',
-              headers: {
-                apikey: SUPABASE_ANON_KEY,
-                Authorization: `Bearer ${ctx.token}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                approval_status: 'approved',
-                license_status: 'activated',
-                license_key: licenseKey,
-                license_validity: toLicenseValidityIso(validTill),
-                is_blocked: false,
-                updated_at: nowIso,
-              }),
-            }
-          ).catch(() => undefined);
-        }
-
-        await fetch(
+        // 1) Try atomic RPC from migration 023 / 032 first
+        let profileUpdated = false;
+        const licRpc = await fetch(
           `${baseUrl}/rest/v1/rpc/admin_set_student_license_status`,
           {
             method: 'POST',
@@ -3993,18 +3960,71 @@ async function startServer(): Promise<void> {
               p_valid_till: validTill,
             }),
           }
-        ).catch(() => undefined);
+        ).catch(() => null);
+        if (licRpc && licRpc.ok) {
+          profileUpdated = true;
+        }
 
-        if (Boolean(target.is_blocked)) {
-          await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
-            method: 'POST',
+        // 2) Explicitly PATCH public.profiles so all columns stay synced (and clear any prior block)
+        const patchProfRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
             headers: {
               apikey: SUPABASE_ANON_KEY,
               Authorization: `Bearer ${ctx.token}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ p_student_id: studentId, p_blocked: false }),
-          }).catch(() => undefined);
+            body: JSON.stringify({
+              approval_status: 'approved',
+              license_status: 'activated',
+              license_key: licenseKey,
+              license_validity: toLicenseValidityIso(validTill),
+              is_blocked: false,
+              blocked_at: null,
+              blocked_by: null,
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => null);
+        if (patchProfRes && patchProfRes.ok) {
+          profileUpdated = true;
+        } else if (!profileUpdated) {
+          const approvalRpc = await fetch(
+            `${baseUrl}/rest/v1/rpc/set_student_approval`,
+            {
+              method: 'POST',
+              headers: {
+                apikey: SUPABASE_ANON_KEY,
+                Authorization: `Bearer ${ctx.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ p_student_id: studentId, p_status: 'approved' }),
+            }
+          ).catch(() => null);
+          const unblockRpc = await fetch(
+            `${baseUrl}/rest/v1/rpc/admin_set_student_block`,
+            {
+              method: 'POST',
+              headers: {
+                apikey: SUPABASE_ANON_KEY,
+                Authorization: `Bearer ${ctx.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ p_student_id: studentId, p_blocked: false }),
+            }
+          ).catch(() => null);
+          if ((approvalRpc && approvalRpc.ok) || (unblockRpc && unblockRpc.ok)) {
+            profileUpdated = true;
+          }
+        }
+
+        if (!profileUpdated) {
+          res.status(500).json({
+            ok: false,
+            error: 'Unable to update student profile status in database.',
+          });
+          return;
         }
 
         await writeLicenseAuditLog({
@@ -4328,7 +4348,9 @@ async function startServer(): Promise<void> {
 
       const nowIso = new Date().toISOString();
 
-      // 1) Try atomic Admin RPC on public.profiles (Migration 023)
+      let profilesUpdated = false;
+
+      // 1) Try atomic Admin RPC on public.profiles (Migration 023 / 032)
       if (requestedStatus) {
         const rpcRes = await fetch(
           `${baseUrl}/rest/v1/rpc/admin_set_student_license_status`,
@@ -4348,6 +4370,7 @@ async function startServer(): Promise<void> {
         ).catch(() => null);
 
         if (rpcRes && rpcRes.ok) {
+          profilesUpdated = true;
           const rpcRows = (await rpcRes.json().catch(() => [])) as Array<{
             license_key?: string;
             valid_till?: string;
@@ -4359,8 +4382,169 @@ async function startServer(): Promise<void> {
         }
       }
 
-      // 2) Keep student_licenses synced when table exists
+      // 2) Explicitly persist authoritative fields on public.profiles (so DB never disagrees)
+      if (requestedStatus === 'DEACTIVATED') {
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              license_status: 'deactivated',
+              license_key: nextKey,
+              license_validity: null,
+              is_blocked: true,
+              blocked_at: nowIso,
+              blocked_by: ctx.userId,
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => null);
+        if (patchRes && patchRes.ok) {
+          profilesUpdated = true;
+        } else if (!profilesUpdated) {
+          const blockRpc = await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_student_id: studentId, p_blocked: true }),
+          }).catch(() => null);
+          if (blockRpc && blockRpc.ok) profilesUpdated = true;
+        }
+      } else if (requestedStatus === 'ACTIVATED') {
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              license_status: 'activated',
+              license_key: nextKey,
+              license_validity: toLicenseValidityIso(nextValidTill),
+              approval_status: 'approved',
+              is_blocked: false,
+              blocked_at: null,
+              blocked_by: null,
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => null);
+        if (patchRes && patchRes.ok) {
+          profilesUpdated = true;
+        } else if (!profilesUpdated) {
+          const approvalRpc = await fetch(`${baseUrl}/rest/v1/rpc/set_student_approval`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_student_id: studentId, p_status: 'approved' }),
+          }).catch(() => null);
+          const unblockRpc = await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_student_id: studentId, p_blocked: false }),
+          }).catch(() => null);
+          if ((approvalRpc && approvalRpc.ok) || (unblockRpc && unblockRpc.ok)) {
+            profilesUpdated = true;
+          }
+        }
+      } else if (requestedStatus === 'AWAITING') {
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              license_status: 'awaiting',
+              license_key: nextKey,
+              license_validity: null,
+              approval_status: 'pending',
+              is_blocked: false,
+              blocked_at: null,
+              blocked_by: null,
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => null);
+        if (patchRes && patchRes.ok) {
+          profilesUpdated = true;
+        } else if (!profilesUpdated) {
+          const approvalRpc = await fetch(`${baseUrl}/rest/v1/rpc/set_student_approval`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_student_id: studentId, p_status: 'pending' }),
+          }).catch(() => null);
+          if (approvalRpc && approvalRpc.ok) profilesUpdated = true;
+        }
+      } else if (hasValidTill) {
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              license_validity:
+                nextStatus === 'ACTIVATED' ? toLicenseValidityIso(nextValidTill) : null,
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => null);
+        if (patchRes && patchRes.ok) {
+          profilesUpdated = true;
+        }
+      }
+
+      if (!profilesUpdated) {
+        res.status(500).json({
+          ok: false,
+          error: 'Unable to update student status in database.',
+        });
+        return;
+      }
+
+      // 3) Explicitly sync student_licenses after profiles update (never leaving stale status)
       if (!licTableMissing) {
+        const licPayload: Record<string, unknown> = {
+          student_id: studentId,
+          license_status: nextStatus,
+          license_key: nextKey,
+          valid_till: nextStatus === 'ACTIVATED' ? nextValidTill : '',
+          updated_by: ctx.userId,
+          updated_at: nowIso,
+        };
+        if (nextStatus === 'ACTIVATED') {
+          licPayload.approved_by = ctx.userId;
+          licPayload.approved_at = existingRow?.approved_at || nowIso;
+        }
         await fetch(`${baseUrl}/rest/v1/student_licenses?on_conflict=student_id`, {
           method: 'POST',
           headers: {
@@ -4369,138 +4553,7 @@ async function startServer(): Promise<void> {
             'Content-Type': 'application/json',
             Prefer: 'resolution=merge-duplicates,return=representation',
           },
-          body: JSON.stringify([
-            {
-              student_id: studentId,
-              license_status: nextStatus,
-              license_key: nextKey,
-              valid_till: nextStatus === 'ACTIVATED' ? nextValidTill : '',
-              approved_by: nextStatus === 'ACTIVATED' ? ctx.userId : undefined,
-              approved_at:
-                nextStatus === 'ACTIVATED'
-                  ? existingRow?.approved_at || nowIso
-                  : undefined,
-              updated_by: ctx.userId,
-              updated_at: nowIso,
-            },
-          ]),
-        }).catch(() => undefined);
-      }
-
-      // 3) Explicitly keep profiles columns, approval_status, and is_blocked aligned
-      if (requestedStatus === 'DEACTIVATED') {
-        await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_student_id: studentId, p_blocked: true }),
-        }).catch(() => undefined);
-
-        await fetch(`${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`, {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            license_status: 'deactivated',
-            license_key: nextKey,
-            license_validity: null,
-            is_blocked: true,
-            updated_at: nowIso,
-          }),
-        }).catch(() => undefined);
-      } else if (requestedStatus === 'ACTIVATED') {
-        await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_student_id: studentId, p_blocked: false }),
-        }).catch(() => undefined);
-
-        await fetch(`${baseUrl}/rest/v1/rpc/set_student_approval`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_student_id: studentId, p_status: 'approved' }),
-        }).catch(() => undefined);
-
-        await fetch(`${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`, {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            license_status: 'activated',
-            license_key: nextKey,
-            license_validity: toLicenseValidityIso(nextValidTill),
-            approval_status: 'approved',
-            is_blocked: false,
-            updated_at: nowIso,
-          }),
-        }).catch(() => undefined);
-      } else if (requestedStatus === 'AWAITING') {
-        await fetch(`${baseUrl}/rest/v1/rpc/admin_set_student_block`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_student_id: studentId, p_blocked: false }),
-        }).catch(() => undefined);
-
-        await fetch(`${baseUrl}/rest/v1/rpc/set_student_approval`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_student_id: studentId, p_status: 'pending' }),
-        }).catch(() => undefined);
-
-        await fetch(`${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`, {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            license_status: 'awaiting',
-            license_key: nextKey,
-            license_validity: null,
-            approval_status: 'pending',
-            is_blocked: false,
-            updated_at: nowIso,
-          }),
-        }).catch(() => undefined);
-      } else if (hasValidTill) {
-        await fetch(`${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}`, {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            license_validity:
-              nextStatus === 'ACTIVATED' ? toLicenseValidityIso(nextValidTill) : null,
-            updated_at: nowIso,
-          }),
+          body: JSON.stringify([licPayload]),
         }).catch(() => undefined);
       }
 
