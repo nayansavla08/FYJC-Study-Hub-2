@@ -18,6 +18,10 @@ import {
   ExternalLink,
   Check,
   GripHorizontal,
+  Save,
+  Send,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import PdfCard from './PdfCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
@@ -26,10 +30,11 @@ import {
   type TabTextBlock,
   type TabPdfItem,
   type CustomTabContentStore,
-  clearStaleCustomTabCache,
+  getInstantCustomTabStore,
   fetchCustomTabStore,
   addTabTextBlock,
   updateTabTextBlock,
+  toggleTabTextPublish,
   deleteTabTextBlock,
   addTabPdfItem,
   updateTabPdfItem,
@@ -51,7 +56,6 @@ import { validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
-const EMPTY_STORE: CustomTabContentStore = { textBlocks: [], pdfItems: [] };
 
 interface MemoCustomTabPdfCardProps {
   item: TabPdfItem;
@@ -170,8 +174,8 @@ export default function CustomTabContentView({
   onOpenPdf,
   embedded = false,
 }: CustomTabContentViewProps) {
-  const [store, setStore] = useState<CustomTabContentStore>(EMPTY_STORE);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [store, setStore] = useState<CustomTabContentStore>(() => getInstantCustomTabStore());
+  const [loading, setLoading] = useState<boolean>(false);
   const [visiblePdfCount, setVisiblePdfCount] = useState(PDF_PAGE_SIZE);
   const [feedback, setFeedback] = useState<{
     type: 'error' | 'success';
@@ -185,6 +189,7 @@ export default function CustomTabContentView({
   const [textPdfFile, setTextPdfFile] = useState<File | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [savingText, setSavingText] = useState(false);
+  const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
   const [deletingTextId, setDeletingTextId] = useState<string | null>(null);
 
   // PDF upload form state (with optional Link)
@@ -216,11 +221,9 @@ export default function CustomTabContentView({
     | null
   >(null);
 
-  // Always fetch fresh store from Supabase (no stale local/module cache flash)
+  // Hydrate immediately from cache and sync live updates from Supabase
   useEffect(() => {
     let mounted = true;
-    clearStaleCustomTabCache();
-    setLoading(true);
     const syncStore = async () => {
       const res = await fetchCustomTabStore();
       if (!mounted) return;
@@ -277,8 +280,11 @@ export default function CustomTabContentView({
   }, [tabId]);
 
   const textBlocks = useMemo(
-    () => store.textBlocks.filter((item) => item.tabId === tabId),
-    [store.textBlocks, tabId]
+    () =>
+      store.textBlocks.filter(
+        (item) => item.tabId === tabId && (isAdmin || item.isPublished !== false)
+      ),
+    [store.textBlocks, tabId, isAdmin]
   );
   const rawPdfItems = useMemo(
     () => store.pdfItems.filter((item) => item.tabId === tabId),
@@ -386,8 +392,7 @@ export default function CustomTabContentView({
     setFeedback({ type: 'success', text: 'Saved Successfully' });
   };
 
-  const handleSaveText = async (e: FormEvent) => {
-    e.preventDefault();
+  const saveTextWithPublishState = async (publish: boolean) => {
     if (!isAdmin) return;
     setFeedback(null);
 
@@ -405,7 +410,7 @@ export default function CustomTabContentView({
     if (!hasText && !textPdfFile) {
       setFeedback({
         type: 'error',
-        text: 'Please add Title, Info Text, Link, or a PDF before saving.',
+        text: 'Please add Title, Instruction Text, Link, or a PDF before saving.',
       });
       return;
     }
@@ -418,6 +423,7 @@ export default function CustomTabContentView({
           heading: headingInput,
           content: paragraphInput,
           linkUrl: linkCheck.url,
+          isPublished: publish,
         });
         latestStore = res.store;
         if (!res.ok) {
@@ -455,7 +461,7 @@ export default function CustomTabContentView({
       setTextPdfFile(null);
       setFeedback({
         type: 'success',
-        text: `Saved Successfully${attachCompText}`,
+        text: `${publish ? 'Published to Students' : 'Saved as Draft'}${attachCompText}`,
       });
       return;
     }
@@ -467,6 +473,7 @@ export default function CustomTabContentView({
         heading: headingInput,
         content: paragraphInput,
         linkUrl: linkCheck.url || undefined,
+        isPublished: publish,
       });
       latestStore = res.store;
       if (!res.ok) {
@@ -505,7 +512,30 @@ export default function CustomTabContentView({
     setTextPdfFile(null);
     setFeedback({
       type: 'success',
-      text: `Saved Successfully${compInfo}`,
+      text: `${publish ? 'Published to Students' : 'Saved as Draft'}${compInfo}`,
+    });
+  };
+
+  const handleSaveText = async (e: FormEvent) => {
+    e.preventDefault();
+    await saveTextWithPublishState(true);
+  };
+
+  const handleTogglePublishText = async (block: TabTextBlock) => {
+    if (!isAdmin) return;
+    const nextPublished = block.isPublished === false;
+    setTogglingPublishId(block.id);
+    setFeedback(null);
+    const res = await toggleTabTextPublish(block.id, nextPublished);
+    setTogglingPublishId(null);
+    setStore(res.store);
+    if (!res.ok) {
+      setFeedback({ type: 'error', text: res.error || 'Unable to update status.' });
+      return;
+    }
+    setFeedback({
+      type: 'success',
+      text: nextPublished ? 'Published to Students' : 'Moved to Draft (Hidden from Students)',
     });
   };
 
@@ -716,8 +746,27 @@ export default function CustomTabContentView({
             onSubmit={handleSaveText}
             className="lg:col-span-7 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2.5"
           >
-            <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-              {editingTextId ? 'Edit Info / Notes & Link' : 'Add Info / Notes & Link'}
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                {editingTextId ? `Edit ${tabTitle} Instruction` : `Add ${tabTitle} Instruction`}
+              </div>
+              {editingTextId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTextId(null);
+                    setHeadingInput('');
+                    setParagraphInput('');
+                    setTextLinkInput('');
+                    setTextPdfFile(null);
+                    setFeedback(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add New</span>
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
@@ -738,8 +787,8 @@ export default function CustomTabContentView({
             <RichTextEditor
               value={paragraphInput}
               onChange={setParagraphInput}
-              placeholder="Write info text, notes, or details here (Optional)..."
-              minRows={3}
+              placeholder={`Write ${tabTitle.toLowerCase()} text, notes, or details here...`}
+              minRows={4}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -784,7 +833,7 @@ export default function CustomTabContentView({
                   </button>
                 )}
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 {editingTextId && (
                   <button
                     type="button"
@@ -801,6 +850,15 @@ export default function CustomTabContentView({
                   </button>
                 )}
                 <button
+                  type="button"
+                  disabled={savingText}
+                  onClick={() => void saveTextWithPublishState(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{savingText ? 'Saving...' : 'Save'}</span>
+                </button>
+                <button
                   type="submit"
                   disabled={savingText}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
@@ -808,10 +866,8 @@ export default function CustomTabContentView({
                     background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
                   }}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>
-                    {savingText ? 'Saving...' : editingTextId ? 'Save Changes' : 'Add'}
-                  </span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{savingText ? 'Publishing...' : 'Publish'}</span>
                 </button>
               </div>
             </div>
@@ -932,16 +988,47 @@ export default function CustomTabContentView({
                     className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      {block.heading ? (
-                        <h3 className="text-[14.5px] font-bold text-[#0F172A] dark:text-white">
-                          {block.heading}
-                        </h3>
-                      ) : (
-                        <div />
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        {block.heading ? (
+                          <h3 className="text-[14.5px] font-bold text-[#0F172A] dark:text-white">
+                            {block.heading}
+                          </h3>
+                        ) : (
+                          isAdmin && (
+                            <span className="text-[12px] font-semibold text-[#64748B] dark:text-slate-300">
+                              Instruction
+                            </span>
+                          )
+                        )}
+                        {isAdmin && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                              block.isPublished === false
+                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {block.isPublished === false ? 'Draft' : 'Published'}
+                          </span>
+                        )}
+                      </div>
 
                       {isAdmin && (
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={togglingPublishId === block.id}
+                            onClick={() => void handleTogglePublishText(block)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer disabled:opacity-50"
+                            aria-label={block.isPublished === false ? 'Publish info item' : 'Unpublish info item'}
+                          >
+                            {block.isPublished === false ? (
+                              <Eye className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <EyeOff className="w-3 h-3 text-amber-600" />
+                            )}
+                            <span>{block.isPublished === false ? 'Publish' : 'Unpublish'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

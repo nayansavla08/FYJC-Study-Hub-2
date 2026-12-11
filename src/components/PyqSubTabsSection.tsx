@@ -30,7 +30,6 @@ import { RichTextDisplay, RichTextEditor, stripRichText } from './RichText';
 import {
   type PyqSubTabDef,
   type PyqSubTabItem,
-  clearStalePyqTabsCache,
   createPyqSubTabId,
   deletePyqSubTabItem,
   deletePyqSubTabItemsForTab,
@@ -38,6 +37,8 @@ import {
   fetchPyqSubTabItems,
   fetchPyqSubTabs,
   formatPyqDisplayTitle,
+  getInstantPyqSubTabItems,
+  getInstantPyqSubTabs,
   getPyqItemViewUrl,
   savePyqSubTabItem,
   savePyqSubTabs,
@@ -317,12 +318,16 @@ export default function PyqSubTabsSection({
     };
   }, []);
 
-  const [allTabs, setAllTabs] = useState<PyqSubTabDef[]>([]);
+  const [allTabs, setAllTabs] = useState<PyqSubTabDef[]>(
+    () => getInstantPyqSubTabs(subjectId) ?? []
+  );
   const tabs = useMemo(
     () => (isAdmin ? allTabs : allTabs.filter((t) => t.is_visible !== false)),
     [isAdmin, allTabs]
   );
-  const [tabsLoading, setTabsLoading] = useState(true);
+  const [tabsLoading, setTabsLoading] = useState<boolean>(
+    () => !getInstantPyqSubTabs(subjectId)
+  );
   const [activeSubTabId, setActiveSubTabId] = useState<string>('');
 
   // Admin sub-tab management state
@@ -343,8 +348,12 @@ export default function PyqSubTabsSection({
   } | null>(null);
 
   // Items state
-  const [items, setItems] = useState<PyqSubTabItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<PyqSubTabItem[]>(
+    () => getInstantPyqSubTabItems(subjectId, isAdmin) ?? []
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => !getInstantPyqSubTabItems(subjectId, isAdmin)
+  );
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -389,7 +398,6 @@ export default function PyqSubTabsSection({
   const [viewingNoteItem, setViewingNoteItem] = useState<PyqSubTabItem | null>(null);
 
   const loadData = useCallback(async () => {
-    clearStalePyqTabsCache();
     const [loadedTabs, loadedItems] = await Promise.all([
       fetchPyqSubTabs(subjectId),
       fetchPyqSubTabItems(subjectId, isAdmin),
@@ -409,9 +417,12 @@ export default function PyqSubTabsSection({
   }, [subjectId, isAdmin]);
 
   useEffect(() => {
-    setAllTabs([]);
-    setTabsLoading(true);
-    setLoading(true);
+    const cachedTabs = getInstantPyqSubTabs(subjectId);
+    const cachedItems = getInstantPyqSubTabItems(subjectId, isAdmin);
+    setAllTabs(cachedTabs ?? []);
+    setTabsLoading(!cachedTabs);
+    setItems(cachedItems ?? []);
+    setLoading(!cachedItems);
     setShowAddForm(false);
     setManageSubTabsOpen(false);
     setActiveEditRowId(null);
@@ -428,7 +439,7 @@ export default function PyqSubTabsSection({
     return subscribePyqSubTabs(subjectId, () => {
       void loadData();
     });
-  }, [subjectId, loadData]);
+  }, [subjectId, isAdmin, loadData]);
 
   useEffect(() => {
     if (!manageSubTabsOpen) return;

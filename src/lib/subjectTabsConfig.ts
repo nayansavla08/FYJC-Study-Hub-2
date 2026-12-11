@@ -481,7 +481,13 @@ function normalizeStore(raw: unknown): SubjectTabsConfigStore {
   };
 }
 
+let memorySubjectTabsStore: SubjectTabsConfigStore | null = null;
+let memorySubjectTabsFetchedAt = 0;
+let inFlightTabsStoreFetch: Promise<{ ok: boolean; store: SubjectTabsConfigStore }> | null = null;
+
 export function clearStaleSubjectTabsCache(): void {
+  memorySubjectTabsStore = null;
+  memorySubjectTabsFetchedAt = 0;
   invalidateCache('subject_tabs_config');
   if (typeof window === 'undefined') return;
   try {
@@ -489,6 +495,18 @@ export function clearStaleSubjectTabsCache(): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function getInstantSubjectTabsStore(): SubjectTabsConfigStore {
+  if (memorySubjectTabsStore) return memorySubjectTabsStore;
+  const local = readLocalSubjectTabsStore();
+  if (
+    Object.keys(local.bySubject).length > 0 ||
+    Object.keys(local.byAdminAndSubject || {}).length > 0
+  ) {
+    memorySubjectTabsStore = local;
+  }
+  return local;
 }
 
 export function readLocalSubjectTabsStore(): SubjectTabsConfigStore {
@@ -503,6 +521,8 @@ export function readLocalSubjectTabsStore(): SubjectTabsConfigStore {
 }
 
 function writeLocalSubjectTabsStore(store: SubjectTabsConfigStore): void {
+  memorySubjectTabsStore = store;
+  memorySubjectTabsFetchedAt = Date.now();
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LOCAL_SUBJECT_TABS_KEY, JSON.stringify(store));
@@ -513,6 +533,7 @@ function writeLocalSubjectTabsStore(store: SubjectTabsConfigStore): void {
 
 function broadcastSubjectTabsChange(): void {
   invalidateCache('subject_tabs_config');
+  inFlightTabsStoreFetch = null;
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent(SUBJECT_TABS_EVENT));
   if (typeof BroadcastChannel !== 'undefined') {
@@ -533,189 +554,214 @@ async function resolveReadBuckets(): Promise<string[]> {
   );
 }
 
+export function prefetchSubjectTabsConfigStore(maxAgeMs = 15_000): void {
+  if (!supabase) return;
+  if (memorySubjectTabsStore && Date.now() - memorySubjectTabsFetchedAt < maxAgeMs) {
+    return;
+  }
+  void fetchSubjectTabsConfigStore();
+}
+
 export async function fetchSubjectTabsConfigStore(): Promise<{
   ok: boolean;
   store: SubjectTabsConfigStore;
 }> {
   if (!supabase) {
-    return { ok: true, store: readLocalSubjectTabsStore() };
+    const local = getInstantSubjectTabsStore();
+    return { ok: true, store: local };
   }
 
-  let storageStore: SubjectTabsConfigStore | null = null;
-  const dbStore: SubjectTabsConfigStore = { bySubject: {}, byAdminAndSubject: {} };
-  let hasDbRows = false;
+  if (inFlightTabsStoreFetch) {
+    return inFlightTabsStoreFetch;
+  }
 
-  // 1. Primary Single Source of Truth: Postgres `exam_portions` sentinel rows
-  try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    if (sessionData?.session?.user) {
-      const { data: dbRows, error: dbErr } = await supabase
-        .from('exam_portions')
-        .select('id, title, instructions, updated_at')
-        .eq('subject_id', SUBJECT_TABS_DB_SENTINEL)
-        .order('updated_at', { ascending: false });
+  inFlightTabsStoreFetch = (async () => {
+    let storageStore: SubjectTabsConfigStore | null = null;
+    const dbStore: SubjectTabsConfigStore = { bySubject: {}, byAdminAndSubject: {} };
+    let hasDbRows = false;
 
-      if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
-        hasDbRows = true;
-        const dbSubjectTs = new Map<string, number>();
-        for (const row of dbRows as Array<Record<string, unknown>>) {
-          const subjKey = typeof row.title === 'string' ? row.title.trim() : '';
-          const rawJson = typeof row.instructions === 'string' ? row.instructions.trim() : '';
-          const rowUpdatedAt =
-            typeof row.updated_at === 'string' ? row.updated_at.trim() : undefined;
-          if (!subjKey || !rawJson) continue;
-          try {
-            const parsed = JSON.parse(rawJson) as {
-              subjectConfig?: unknown;
-              adminKey?: unknown;
-              byAdmin?: Record<string, unknown>;
-              updatedAt?: string;
-            };
-            const effectiveUpdatedAt =
-              (typeof parsed?.updatedAt === 'string' && parsed.updatedAt.trim()) ||
-              rowUpdatedAt;
-            const effectiveMs = parseUpdatedAtMs(effectiveUpdatedAt);
+    // 1. Primary Single Source of Truth: Postgres `exam_portions` sentinel rows
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user) {
+        const { data: dbRows, error: dbErr } = await supabase
+          .from('exam_portions')
+          .select('id, title, instructions, updated_at')
+          .eq('subject_id', SUBJECT_TABS_DB_SENTINEL)
+          .order('updated_at', { ascending: false });
 
-            if (subjKey === '__all_store__') {
-              const allNormalized = normalizeStore(parsed);
-              for (const [k, v] of Object.entries(allNormalized.bySubject)) {
-                const candidateMs = parseUpdatedAtMs(v.updatedAt || effectiveUpdatedAt);
-                if (!dbStore.bySubject[k] || candidateMs > (dbSubjectTs.get(k) ?? -1)) {
-                  dbStore.bySubject[k] = v;
-                  dbSubjectTs.set(k, candidateMs);
-                }
-              }
-              dbStore.byAdminAndSubject = {
-                ...(allNormalized.byAdminAndSubject || {}),
-                ...dbStore.byAdminAndSubject,
+        if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+          hasDbRows = true;
+          const dbSubjectTs = new Map<string, number>();
+          for (const row of dbRows as Array<Record<string, unknown>>) {
+            const subjKey = typeof row.title === 'string' ? row.title.trim() : '';
+            const rawJson = typeof row.instructions === 'string' ? row.instructions.trim() : '';
+            const rowUpdatedAt =
+              typeof row.updated_at === 'string' ? row.updated_at.trim() : undefined;
+            if (!subjKey || !rawJson) continue;
+            try {
+              const parsed = JSON.parse(rawJson) as {
+                subjectConfig?: unknown;
+                adminKey?: unknown;
+                byAdmin?: Record<string, unknown>;
+                updatedAt?: string;
               };
-            } else if (parsed && typeof parsed === 'object') {
-              if (parsed.subjectConfig) {
-                const normalizedSubj = normalizeSubjectTabsConfig(
-                  subjKey,
-                  parsed.subjectConfig
-                );
-                const candidateMs = Math.max(
-                  effectiveMs,
-                  parseUpdatedAtMs(normalizedSubj.updatedAt)
-                );
-                if (!normalizedSubj.updatedAt && effectiveUpdatedAt) {
-                  normalizedSubj.updatedAt = effectiveUpdatedAt;
+              const effectiveUpdatedAt =
+                (typeof parsed?.updatedAt === 'string' && parsed.updatedAt.trim()) ||
+                rowUpdatedAt;
+              const effectiveMs = parseUpdatedAtMs(effectiveUpdatedAt);
+
+              if (subjKey === '__all_store__') {
+                const allNormalized = normalizeStore(parsed);
+                for (const [k, v] of Object.entries(allNormalized.bySubject)) {
+                  const candidateMs = parseUpdatedAtMs(v.updatedAt || effectiveUpdatedAt);
+                  if (!dbStore.bySubject[k] || candidateMs > (dbSubjectTs.get(k) ?? -1)) {
+                    dbStore.bySubject[k] = v;
+                    dbSubjectTs.set(k, candidateMs);
+                  }
                 }
-                if (
-                  !dbStore.bySubject[subjKey] ||
-                  candidateMs > (dbSubjectTs.get(subjKey) ?? -1)
-                ) {
-                  dbStore.bySubject[subjKey] = normalizedSubj;
-                  dbSubjectTs.set(subjKey, candidateMs);
-                }
-              }
-              if (parsed.byAdmin && typeof parsed.byAdmin === 'object') {
-                for (const [ak, av] of Object.entries(parsed.byAdmin)) {
-                  const cleanAdmin = ak.trim().toLowerCase();
-                  if (!cleanAdmin) continue;
-                  if (!dbStore.byAdminAndSubject) dbStore.byAdminAndSubject = {};
-                  const candidateAdminCfg = normalizeSubjectTabsConfig(subjKey, av);
-                  const existingAdminCfg = dbStore.byAdminAndSubject[cleanAdmin]?.[subjKey];
+                dbStore.byAdminAndSubject = {
+                  ...(allNormalized.byAdminAndSubject || {}),
+                  ...dbStore.byAdminAndSubject,
+                };
+              } else if (parsed && typeof parsed === 'object') {
+                if (parsed.subjectConfig) {
+                  const normalizedSubj = normalizeSubjectTabsConfig(
+                    subjKey,
+                    parsed.subjectConfig
+                  );
+                  const candidateMs = Math.max(
+                    effectiveMs,
+                    parseUpdatedAtMs(normalizedSubj.updatedAt)
+                  );
+                  if (!normalizedSubj.updatedAt && effectiveUpdatedAt) {
+                    normalizedSubj.updatedAt = effectiveUpdatedAt;
+                  }
                   if (
-                    !existingAdminCfg ||
-                    parseUpdatedAtMs(candidateAdminCfg.updatedAt) >
-                      parseUpdatedAtMs(existingAdminCfg.updatedAt)
+                    !dbStore.bySubject[subjKey] ||
+                    candidateMs > (dbSubjectTs.get(subjKey) ?? -1)
                   ) {
-                    dbStore.byAdminAndSubject[cleanAdmin] = {
-                      ...(dbStore.byAdminAndSubject[cleanAdmin] || {}),
-                      [subjKey]: candidateAdminCfg,
-                    };
+                    dbStore.bySubject[subjKey] = normalizedSubj;
+                    dbSubjectTs.set(subjKey, candidateMs);
+                  }
+                }
+                if (parsed.byAdmin && typeof parsed.byAdmin === 'object') {
+                  for (const [ak, av] of Object.entries(parsed.byAdmin)) {
+                    const cleanAdmin = ak.trim().toLowerCase();
+                    if (!cleanAdmin) continue;
+                    if (!dbStore.byAdminAndSubject) dbStore.byAdminAndSubject = {};
+                    const candidateAdminCfg = normalizeSubjectTabsConfig(subjKey, av);
+                    const existingAdminCfg = dbStore.byAdminAndSubject[cleanAdmin]?.[subjKey];
+                    if (
+                      !existingAdminCfg ||
+                      parseUpdatedAtMs(candidateAdminCfg.updatedAt) >
+                        parseUpdatedAtMs(existingAdminCfg.updatedAt)
+                    ) {
+                      dbStore.byAdminAndSubject[cleanAdmin] = {
+                        ...(dbStore.byAdminAndSubject[cleanAdmin] || {}),
+                        [subjKey]: candidateAdminCfg,
+                      };
+                    }
                   }
                 }
               }
+            } catch {
+              // Skip malformed row
             }
-          } catch {
-            // Skip malformed row
           }
         }
       }
+    } catch {
+      // Continue to Storage fallback check
     }
-  } catch {
-    // Continue to Storage fallback check
-  }
 
-  // 2. Storage JSON read (for any subject not yet saved in DB rows)
-  try {
-    const buckets = await resolveReadBuckets();
-    for (const bucket of buckets) {
-      const { data: listed, error: listErr } = await supabase.storage
-        .from(bucket)
-        .list(STORAGE_FOLDER, { limit: 30, search: STORAGE_FILE });
+    // 2. Storage JSON fallback ONLY when Postgres has zero sentinel rows (avoids slow multi-bucket roundtrips)
+    if (!hasDbRows) {
+      try {
+        const buckets = await resolveReadBuckets();
+        for (const bucket of buckets) {
+          const { data: listed, error: listErr } = await supabase.storage
+            .from(bucket)
+            .list(STORAGE_FOLDER, { limit: 30, search: STORAGE_FILE });
 
-      if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
-        continue;
-      }
+          if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
+            continue;
+          }
 
-      const { data: blob, error: dlErr } = await supabase.storage
-        .from(bucket)
-        .download(STORAGE_PATH);
+          const { data: blob, error: dlErr } = await supabase.storage
+            .from(bucket)
+            .download(STORAGE_PATH);
 
-      if (!dlErr && blob) {
-        const text = await blob.text();
-        storageStore = normalizeStore(JSON.parse(text));
-        break;
-      }
+          if (!dlErr && blob) {
+            const text = await blob.text();
+            storageStore = normalizeStore(JSON.parse(text));
+            break;
+          }
 
-      const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
-      if (pub?.publicUrl) {
-        const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-        if (resp.ok) {
-          const parsed = (await resp.json()) as unknown;
-          storageStore = normalizeStore(parsed);
-          break;
+          const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
+          if (pub?.publicUrl) {
+            const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
+            if (resp.ok) {
+              const parsed = (await resp.json()) as unknown;
+              storageStore = normalizeStore(parsed);
+              break;
+            }
+          }
         }
+      } catch {
+        // Continue with DB store
       }
     }
-  } catch {
-    // Continue with DB store
-  }
 
-  if (hasDbRows || storageStore) {
-    const mergedAdminMap: Record<string, Record<string, SubjectTabsConfig>> = {
-      ...(storageStore?.byAdminAndSubject || {}),
-    };
-    for (const [ak, subjMap] of Object.entries(dbStore.byAdminAndSubject || {})) {
-      const mergedForAdmin: Record<string, SubjectTabsConfig> = {
-        ...(mergedAdminMap[ak] || {}),
+    if (hasDbRows || storageStore) {
+      const mergedAdminMap: Record<string, Record<string, SubjectTabsConfig>> = {
+        ...(storageStore?.byAdminAndSubject || {}),
       };
-      for (const [subjId, cfg] of Object.entries(subjMap)) {
-        const prev = mergedForAdmin[subjId];
+      for (const [ak, subjMap] of Object.entries(dbStore.byAdminAndSubject || {})) {
+        const mergedForAdmin: Record<string, SubjectTabsConfig> = {
+          ...(mergedAdminMap[ak] || {}),
+        };
+        for (const [subjId, cfg] of Object.entries(subjMap)) {
+          const prev = mergedForAdmin[subjId];
+          if (!prev || parseUpdatedAtMs(cfg.updatedAt) >= parseUpdatedAtMs(prev.updatedAt)) {
+            mergedForAdmin[subjId] = cfg;
+          }
+        }
+        mergedAdminMap[ak] = mergedForAdmin;
+      }
+
+      const mergedBySubject: Record<string, SubjectTabsConfig> = {
+        ...(storageStore?.bySubject || {}),
+      };
+      for (const [subjId, cfg] of Object.entries(dbStore.bySubject)) {
+        const prev = mergedBySubject[subjId];
         if (!prev || parseUpdatedAtMs(cfg.updatedAt) >= parseUpdatedAtMs(prev.updatedAt)) {
-          mergedForAdmin[subjId] = cfg;
+          mergedBySubject[subjId] = cfg;
         }
       }
-      mergedAdminMap[ak] = mergedForAdmin;
+
+      const finalStore = normalizeStore({
+        bySubject: mergedBySubject,
+        byAdminAndSubject: mergedAdminMap,
+        updatedAt:
+          parseUpdatedAtMs(dbStore.updatedAt) >= parseUpdatedAtMs(storageStore?.updatedAt)
+            ? dbStore.updatedAt || storageStore?.updatedAt
+            : storageStore?.updatedAt || dbStore.updatedAt,
+      });
+      writeLocalSubjectTabsStore(finalStore);
+      return { ok: true, store: finalStore };
     }
 
-    const mergedBySubject: Record<string, SubjectTabsConfig> = {
-      ...(storageStore?.bySubject || {}),
-    };
-    for (const [subjId, cfg] of Object.entries(dbStore.bySubject)) {
-      const prev = mergedBySubject[subjId];
-      if (!prev || parseUpdatedAtMs(cfg.updatedAt) >= parseUpdatedAtMs(prev.updatedAt)) {
-        mergedBySubject[subjId] = cfg;
-      }
-    }
+    const empty: SubjectTabsConfigStore = { bySubject: {}, byAdminAndSubject: {} };
+    writeLocalSubjectTabsStore(empty);
+    return { ok: true, store: empty };
+  })();
 
-    const finalStore = normalizeStore({
-      bySubject: mergedBySubject,
-      byAdminAndSubject: mergedAdminMap,
-      updatedAt:
-        parseUpdatedAtMs(dbStore.updatedAt) >= parseUpdatedAtMs(storageStore?.updatedAt)
-          ? dbStore.updatedAt || storageStore?.updatedAt
-          : storageStore?.updatedAt || dbStore.updatedAt,
-    });
-    writeLocalSubjectTabsStore(finalStore);
-    return { ok: true, store: finalStore };
+  try {
+    return await inFlightTabsStoreFetch;
+  } finally {
+    inFlightTabsStoreFetch = null;
   }
-
-  return { ok: true, store: { bySubject: {}, byAdminAndSubject: {} } };
 }
 
 export async function saveSubjectTabsForSubject(

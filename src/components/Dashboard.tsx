@@ -65,7 +65,6 @@ const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnno
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
-import LiveTickerBar from './LiveTickerBar';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
   import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
@@ -144,6 +143,7 @@ import {
   type SidebarMenuTabId,
 } from '../lib/menuConfig';
 import { deleteAllContentForTabs } from '../lib/customTabContent';
+import { prefetchSubjectTabsConfigStore } from '../lib/subjectTabsConfig';
 import {
   fetchApprovedAnnouncements,
   fetchAllAnnouncements,
@@ -298,6 +298,7 @@ import {
   subscribeLiveTickerConfig,
   type LiveTickerConfig,
 } from '../lib/liveTicker';
+import LiveTickerBar from './LiveTickerBar';
 
 type NavTab =
   | SidebarMenuTabId
@@ -526,6 +527,25 @@ export default function Dashboard(props: DashboardProps) {
       setMcqFullTestMode(false);
     }
   }, [activeTab, selectedSubjectId]);
+
+  // Background warmup for My Subjects (Change 2: instant subject open without loading stall)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    const warmSubjects = () => {
+      if (cancelled) return;
+      prefetchSubjectTabsConfigStore();
+      void import('./SubjectDetailView').catch(() => {});
+      void import('./PyqSubTabsSection').catch(() => {});
+      void import('./CustomTabContentView').catch(() => {});
+      void import('./McqTestSection').catch(() => {});
+    };
+    const timer = window.setTimeout(warmSubjects, activeTab === 'subjects' ? 0 : 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab]);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [globalTheme, setGlobalTheme] = useState<GlobalThemeMode>(() =>
     readLocalGlobalThemeMode()
@@ -5509,7 +5529,7 @@ export default function Dashboard(props: DashboardProps) {
                           <tr className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-300">
                             <th className="py-2.5 px-3">Student Name</th>
                             <th className="py-2.5 px-3">Email / Mobile</th>
-                            <th className="py-2.5 px-3">Registered Date</th>
+                            <th className="py-2.5 px-3">Registered Date &amp; Time</th>
                             <th className="py-2.5 px-3">Status</th>
                             <th className="py-2.5 px-3">License Status</th>
                             <th className="py-2.5 px-3 text-right">Actions</th>
@@ -5560,15 +5580,28 @@ export default function Dashboard(props: DashboardProps) {
                                     lic?.validTill || item.license_validity
                                   ) || DEFAULT_LICENSE_VALID_TILL
                                 : '';
+                            const isRowProfileCompleted = Boolean(
+                              item.profile_completed ||
+                                item.is_profile_saved ||
+                                item.profile_locked ||
+                                ((item.first_name || '').trim() &&
+                                  (item.surname || '').trim() &&
+                                  (item.division || item.class_name || '').trim() &&
+                                  (item.roll_no || '').trim() &&
+                                  (item.phone || '').trim())
+                            );
                             const studentDisplayFullName =
                               [item.first_name, item.surname].filter(Boolean).join(' ') ||
                               item.full_name ||
-                              'New Student';
+                              'New Registration';
                             const regDate = item.created_at
-                              ? new Date(item.created_at).toLocaleDateString('en-IN', {
+                              ? new Date(item.created_at).toLocaleString('en-IN', {
                                   day: '2-digit',
                                   month: 'short',
                                   year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  hour12: true,
                                 })
                               : '—';
 
@@ -5578,8 +5611,15 @@ export default function Dashboard(props: DashboardProps) {
                                   className="hover:bg-[#F8FAFC] dark:hover:bg-[#161F4D]/60 transition-colors"
                                 >
                                   <td className="py-2.5 px-3 align-middle">
-                                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                                      {studentDisplayFullName}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                                        {studentDisplayFullName}
+                                      </span>
+                                      {isRowProfileCompleted && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                          Profile Completed
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-[11px] text-[#64748B] dark:text-slate-400">
                                       {[
@@ -5590,7 +5630,7 @@ export default function Dashboard(props: DashboardProps) {
                                         item.subject_stream || null,
                                       ]
                                         .filter(Boolean)
-                                        .join(' • ') || 'Profile details pending'}
+                                        .join(' • ') || 'Registered • Profile pending'}
                                     </div>
                                   </td>
 
@@ -5616,13 +5656,22 @@ export default function Dashboard(props: DashboardProps) {
                                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11px] font-extrabold text-red-700 dark:text-red-300">
                                         Rejected
                                       </span>
-                                    ) : approvalState === 'approved' ? (
+                                    ) : approvalState === 'approved' &&
+                                      resolvedLicenseStatus === 'activated' ? (
                                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                                        Approved
+                                        Approved / Active
+                                      </span>
+                                    ) : resolvedLicenseStatus === 'deactivated' ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-[11px] font-extrabold text-red-700 dark:text-red-300">
+                                        Deactivated
+                                      </span>
+                                    ) : isRowProfileCompleted ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-300">
+                                        License Awaiting
                                       </span>
                                     ) : (
-                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-300">
-                                        Pending Approval
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px] font-extrabold text-slate-700 dark:text-slate-300">
+                                        Pending Profile
                                       </span>
                                     )}
                                   </td>
@@ -5885,14 +5934,28 @@ export default function Dashboard(props: DashboardProps) {
                 >
                   <div className="max-w-lg w-full text-center space-y-5">
                     {!isProfileCompleted ? (
-                      <>
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleSelectNav('profile')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectNav('profile');
+                          }
+                        }}
+                        className="cursor-pointer rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-5 space-y-4 hover:brightness-[0.99] transition-all"
+                      >
                         <h2 className="text-[20px] sm:text-[22px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
-                          Profile Completion Required
+                          Please Complete Your Profile
                         </h2>
                         <div>
                           <button
                             type="button"
-                            onClick={() => handleSelectNav('profile')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectNav('profile');
+                            }}
                             className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-bold text-white shadow-[0_8px_20px_rgba(124,58,237,0.35)] hover:brightness-105 cursor-pointer"
                             style={{
                               background:
@@ -5902,7 +5965,7 @@ export default function Dashboard(props: DashboardProps) {
                             <span>Complete Profile</span>
                           </button>
                         </div>
-                      </>
+                      </div>
                     ) : isRejectedStudent ? (
                       <>
                         <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center border bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-600 dark:text-red-400">
@@ -6043,9 +6106,9 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 </div>
 
-                {/* 2. RESERVED EMPTY VERTICAL SPACER / LIVE MOVING TICKER */}
+                {/* 2. SCROLLING ANNOUNCEMENT BAR / RESERVED VERTICAL SPACER */}
                 {!isAdmin && publishedTickerLines.length > 0 ? (
-                  <div className="shrink-0 h-6 sm:h-10 lg:h-14 w-full flex items-center justify-center overflow-hidden">
+                  <div className="shrink-0 h-6 sm:h-10 lg:h-14 flex items-center w-full max-w-5xl mx-auto px-1">
                     <LiveTickerBar lines={publishedTickerLines} />
                   </div>
                 ) : (
@@ -10454,7 +10517,7 @@ export default function Dashboard(props: DashboardProps) {
           if (!deletingEvsId) setConfirmEvsDeleteItem(null);
         }}
       />
-      {/* Profile Completion Required Popup Modal */}
+      {/* Please Complete Your Profile Popup Modal */}
       {!isAdmin &&
         student &&
         !isProfileCompleted &&
@@ -10463,16 +10526,23 @@ export default function Dashboard(props: DashboardProps) {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Profile Completion Required"
+            aria-label="Please Complete Your Profile"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           >
-            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-6 space-y-5 text-center">
+            <div
+              onClick={() => {
+                setCompleteProfilePopupOpen(false);
+                handleSelectNav('profile');
+              }}
+              className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-6 space-y-5 text-center cursor-pointer"
+            >
               <h3 className="text-[18px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
-                Profile Completion Required
+                Please Complete Your Profile
               </h3>
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   setCompleteProfilePopupOpen(false);
                   handleSelectNav('profile');
                 }}

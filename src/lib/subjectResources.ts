@@ -2496,10 +2496,19 @@ function rowsToMcqInstructionsConfig(
   let titleTemplate = '';
   let introTemplate = '';
   let summaryTemplate = '';
+  let latestUpdatedMs = 0;
+  let latestUpdatedIso: string | undefined;
   const points: McqTestInstructionItem[] = [];
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
+    if (typeof r.updated_at === 'string' && r.updated_at.trim()) {
+      const ms = Date.parse(r.updated_at);
+      if (Number.isFinite(ms) && ms > latestUpdatedMs) {
+        latestUpdatedMs = ms;
+        latestUpdatedIso = r.updated_at;
+      }
+    }
     const rowText =
       typeof r.instruction_text === 'string' ? r.instruction_text.trim() : '';
     const orderNum =
@@ -2541,6 +2550,7 @@ function rowsToMcqInstructionsConfig(
     introTemplate,
     summaryTemplate,
     points,
+    ...(latestUpdatedIso ? { updatedAt: latestUpdatedIso } : {}),
   };
 }
 
@@ -2591,6 +2601,12 @@ function broadcastMcqInstructionsChange(): void {
   }
 }
 
+function parseTimestampMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export async function fetchMcqTestInstructions(): Promise<{
   ok: boolean;
   config: McqTestInstructionsConfig;
@@ -2601,53 +2617,89 @@ export async function fetchMcqTestInstructions(): Promise<{
     return { ok: true, config: localCfg, source: 'fallback' };
   }
 
-  try {
-    const rpcRes = await supabase.rpc('get_mcq_test_instructions');
-    if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
-      const parsed = rowsToMcqInstructionsConfig(
-        rpcRes.data as Record<string, unknown>[]
-      );
-      writeLocalMcqTestInstructions(parsed);
-      return { ok: true, config: parsed, source: 'table' };
-    }
+  const client = supabase;
 
-    // Try direct table read if RPC wasn't present
-    const directRes = await supabase
-      .from('mcq_test_instructions')
-      .select('id, row_type, instruction_text, "order", is_active')
-      .order('order', { ascending: true });
+  const fetchFromPrimaryTable = async (): Promise<McqTestInstructionsConfig | null> => {
+    try {
+      const rpcRes = await client.rpc('get_mcq_test_instructions');
+      if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
+        return rowsToMcqInstructionsConfig(rpcRes.data as Record<string, unknown>[]);
+      }
 
-    if (!directRes.error && Array.isArray(directRes.data) && directRes.data.length > 0) {
-      const parsed = rowsToMcqInstructionsConfig(
-        directRes.data as unknown as Record<string, unknown>[]
-      );
-      writeLocalMcqTestInstructions(parsed);
-      return { ok: true, config: parsed, source: 'table' };
+      const directRes = await client
+        .from('mcq_test_instructions')
+        .select('id, row_type, instruction_text, "order", is_active, updated_at')
+        .order('order', { ascending: true });
+
+      if (!directRes.error && Array.isArray(directRes.data) && directRes.data.length > 0) {
+        return rowsToMcqInstructionsConfig(
+          directRes.data as unknown as Record<string, unknown>[]
+        );
+      }
+    } catch {
+      // Ignore primary table read failure and use sentinel check below
     }
-  } catch {
-    // Fallback below
+    return null;
+  };
+
+  const fetchFromExamPortionsSentinel = async (): Promise<McqTestInstructionsConfig | null> => {
+    try {
+      const { data: rows, error } = await client
+        .from('exam_portions')
+        .select('instructions, updated_at')
+        .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
+        .order('updated_at', { ascending: false })
+        .limit(1);
+
+      if (!error && Array.isArray(rows) && rows.length > 0) {
+        const rawJson =
+          typeof rows[0]?.instructions === 'string' ? rows[0].instructions.trim() : '';
+        if (rawJson) {
+          const parsed = normalizeMcqInstructionsConfig(JSON.parse(rawJson));
+          const rowUpdatedAt =
+            typeof rows[0]?.updated_at === 'string' ? rows[0].updated_at : undefined;
+          const cfgTs = parseTimestampMs(parsed.updatedAt);
+          const rowTs = parseTimestampMs(rowUpdatedAt);
+          if (rowUpdatedAt && rowTs > cfgTs) {
+            parsed.updatedAt = rowUpdatedAt;
+          }
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore sentinel read failure
+    }
+    return null;
+  };
+
+  const [primaryRes, sentinelRes] = await Promise.allSettled([
+    fetchFromPrimaryTable(),
+    fetchFromExamPortionsSentinel(),
+  ]);
+
+  const primaryCfg = primaryRes.status === 'fulfilled' ? primaryRes.value : null;
+  const sentinelCfg = sentinelRes.status === 'fulfilled' ? sentinelRes.value : null;
+
+  if (primaryCfg && sentinelCfg) {
+    const primaryTs = parseTimestampMs(primaryCfg.updatedAt);
+    const sentinelTs = parseTimestampMs(sentinelCfg.updatedAt);
+    const winner = sentinelTs > primaryTs ? sentinelCfg : primaryCfg;
+    writeLocalMcqTestInstructions(winner);
+    return {
+      ok: true,
+      config: winner,
+      source: sentinelTs > primaryTs ? 'fallback' : 'table',
+    };
   }
 
-  // Cross-device fallback in exam_portions if migration 029 table is not run yet
-  try {
-    const { data: rows, error } = await supabase
-      .from('exam_portions')
-      .select('instructions, updated_at')
-      .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
-      .order('updated_at', { ascending: false })
-      .limit(1);
+  if (primaryCfg) {
+    writeLocalMcqTestInstructions(primaryCfg);
+    return { ok: true, config: primaryCfg, source: 'table' };
+  }
 
-    if (!error && Array.isArray(rows) && rows.length > 0) {
-      const rawJson =
-        typeof rows[0]?.instructions === 'string' ? rows[0].instructions.trim() : '';
-      if (rawJson) {
-        const parsed = normalizeMcqInstructionsConfig(JSON.parse(rawJson));
-        writeLocalMcqTestInstructions(parsed);
-        return { ok: true, config: parsed, source: 'fallback' };
-      }
-    }
-  } catch {
-    // Fall back to local config
+  if (sentinelCfg) {
+    writeLocalMcqTestInstructions(sentinelCfg);
+    return { ok: true, config: sentinelCfg, source: 'fallback' };
   }
 
   return { ok: true, config: localCfg, source: 'fallback' };
@@ -2660,6 +2712,7 @@ export async function saveMcqTestInstructions(
   config: McqTestInstructionsConfig;
   error?: string;
 }> {
+  const nowIso = new Date().toISOString();
   const normalized = normalizeMcqInstructionsConfig({
     ...nextConfig,
     points: nextConfig.points.map((p, idx) => ({
@@ -2667,7 +2720,7 @@ export async function saveMcqTestInstructions(
       order: idx + 1,
       isActive: true,
     })),
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
 
   writeLocalMcqTestInstructions(normalized);
@@ -2705,6 +2758,7 @@ export async function saveMcqTestInstructions(
   ];
 
   let savedToPrimary = false;
+  let savedToSentinel = false;
   let lastErrorMsg: string | undefined;
 
   const rpcRes = await supabase.rpc('admin_save_mcq_test_instructions', {
@@ -2714,13 +2768,8 @@ export async function saveMcqTestInstructions(
     savedToPrimary = true;
   } else {
     lastErrorMsg = rpcRes.error.message;
-    if (
-      isMissingRpcOrTableError(
-        rpcRes.error.message,
-        (rpcRes.error as { code?: string }).code
-      )
-    ) {
-      // Try direct table replace in case table exists without RPC
+    // Always attempt direct table replace fallback if RPC fails for any reason
+    try {
       const delRes = await supabase
         .from('mcq_test_instructions')
         .delete()
@@ -2728,60 +2777,62 @@ export async function saveMcqTestInstructions(
       if (!delRes.error) {
         const insRes = await supabase
           .from('mcq_test_instructions')
-          .insert(rpcRows);
+          .insert(rpcRows.map((r) => ({ ...r, updated_at: nowIso })));
         if (!insRes.error) {
           savedToPrimary = true;
         } else {
           lastErrorMsg = insRes.error.message;
         }
-      }
-    }
-  }
-
-  // Mirror to exam_portions sentinel if mcq_test_instructions table isn't created yet
-  if (!savedToPrimary) {
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const uid = sessionData?.session?.user?.id;
-      if (uid) {
-        const { data: existingRows } = await supabase
-          .from('exam_portions')
-          .select('id')
-          .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
-          .order('updated_at', { ascending: false });
-
-        const payloadJson = JSON.stringify(normalized);
-        const existingId =
-          Array.isArray(existingRows) && existingRows[0]?.id
-            ? String(existingRows[0].id)
-            : null;
-
-        if (existingId) {
-          const { error: upErr } = await supabase
-            .from('exam_portions')
-            .update({ instructions: payloadJson, updated_at: new Date().toISOString() })
-            .eq('id', existingId);
-          if (!upErr) savedToPrimary = true;
-          else lastErrorMsg = upErr.message;
-        } else {
-          const { error: insErr } = await supabase.from('exam_portions').insert([
-            {
-              subject_id: MCQ_INSTRUCTIONS_DB_SENTINEL,
-              title: 'Online MCQ Test Instructions',
-              instructions: payloadJson,
-              created_by: uid,
-            },
-          ]);
-          if (!insErr) savedToPrimary = true;
-          else lastErrorMsg = insErr.message;
-        }
+      } else {
+        lastErrorMsg = delRes.error.message;
       }
     } catch {
-      // Ignore fallback exception
+      // Ignore direct write exception and proceed to sentinel write below
     }
   }
 
-  if (!savedToPrimary) {
+  // Always keep exam_portions sentinel synced with latest saved config & updatedAt
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData?.session?.user?.id;
+    if (uid) {
+      const { data: existingRows } = await supabase
+        .from('exam_portions')
+        .select('id')
+        .eq('subject_id', MCQ_INSTRUCTIONS_DB_SENTINEL)
+        .order('updated_at', { ascending: false });
+
+      const payloadJson = JSON.stringify(normalized);
+      const existingId =
+        Array.isArray(existingRows) && existingRows[0]?.id
+          ? String(existingRows[0].id)
+          : null;
+
+      if (existingId) {
+        const { error: upErr } = await supabase
+          .from('exam_portions')
+          .update({ instructions: payloadJson, updated_at: nowIso })
+          .eq('id', existingId);
+        if (!upErr) savedToSentinel = true;
+        else if (!savedToPrimary) lastErrorMsg = upErr.message;
+      } else {
+        const { error: insErr } = await supabase.from('exam_portions').insert([
+          {
+            subject_id: MCQ_INSTRUCTIONS_DB_SENTINEL,
+            title: 'Online MCQ Test Instructions',
+            instructions: payloadJson,
+            created_by: uid,
+          },
+        ]);
+        if (!insErr) savedToSentinel = true;
+        else if (!savedToPrimary) lastErrorMsg = insErr.message;
+      }
+    }
+  } catch {
+    // Ignore sentinel exception if primary succeeded
+  }
+
+  if (!savedToPrimary && !savedToSentinel) {
     return {
       ok: false,
       config: normalized,

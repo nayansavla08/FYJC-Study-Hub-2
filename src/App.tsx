@@ -276,8 +276,76 @@ export default function App() {
   return <MainPortalApp />;
 }
 
+interface EmailCallbackInfo {
+  type: string;
+  code: string;
+  tokenHash: string;
+  hasAccessToken: boolean;
+  errorDesc: string;
+  isConfirmationCallback: boolean;
+  isErrorCallback: boolean;
+}
+
+function getEmailCallbackInfo(): EmailCallbackInfo {
+  const empty: EmailCallbackInfo = {
+    type: '',
+    code: '',
+    tokenHash: '',
+    hasAccessToken: false,
+    errorDesc: '',
+    isConfirmationCallback: false,
+    isErrorCallback: false,
+  };
+  if (typeof window === 'undefined') return empty;
+  const searchParams = new URLSearchParams(window.location.search);
+  const rawHash = window.location.hash.startsWith('#')
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const hashParams = new URLSearchParams(rawHash);
+
+  const type = (
+    searchParams.get('type') ||
+    hashParams.get('type') ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const code = (searchParams.get('code') || '').trim();
+  const tokenHash = (searchParams.get('token_hash') || '').trim();
+  const hasAccessToken = hashParams.has('access_token');
+  const errorDesc = (
+    searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    searchParams.get('error') ||
+    hashParams.get('error') ||
+    ''
+  ).trim();
+
+  const isRecovery = type === 'recovery';
+  const isConfirmationCallback =
+    !isRecovery &&
+    (type === 'signup' ||
+      type === 'email' ||
+      hasAccessToken ||
+      Boolean(code) ||
+      Boolean(tokenHash));
+  const isErrorCallback = !isRecovery && Boolean(errorDesc);
+
+  return {
+    type,
+    code,
+    tokenHash,
+    hasAccessToken,
+    errorDesc,
+    isConfirmationCallback,
+    isErrorCallback,
+  };
+}
+
 function hasLocalAuthCandidate(): boolean {
   if (!supabase || typeof window === 'undefined') return false;
+  const cb = getEmailCallbackInfo();
+  if (cb.isConfirmationCallback || cb.isErrorCallback) return true;
   if (getSavedSession()) return true;
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -298,6 +366,7 @@ function MainPortalApp() {
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
   const [authErrorNotice, setAuthErrorNotice] = useState<string | null>(null);
+  const [authSuccessNotice, setAuthSuccessNotice] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(() =>
     hasLocalAuthCandidate()
   );
@@ -333,10 +402,86 @@ function MainPortalApp() {
 
     async function restoreSession() {
       const saved = getSavedSession();
+      const cb = getEmailCallbackInfo();
 
       if (!supabase) {
         clearSession();
         if (mounted) setCheckingSession(false);
+        return;
+      }
+
+      if (cb.isErrorCallback) {
+        clearSession();
+        await supabase.auth.signOut();
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/');
+        }
+        if (mounted) {
+          setStudent(null);
+          setAdmin(null);
+          setMode('login');
+          setAuthErrorNotice(
+            /expired|invalid/i.test(cb.errorDesc)
+              ? 'Verification link expired or invalid. Please log in or request a new link.'
+              : 'Unable to verify email link. Please try logging in.'
+          );
+          setCheckingSession(false);
+        }
+        return;
+      }
+
+      if (cb.isConfirmationCallback) {
+        let verifiedOk = false;
+        try {
+          if (cb.code) {
+            const existingSession = await supabase.auth.getSession();
+            if (!existingSession.data.session) {
+              const exRes = await supabase.auth.exchangeCodeForSession(cb.code);
+              verifiedOk = Boolean(exRes.data.session || exRes.data.user);
+            } else {
+              verifiedOk = true;
+            }
+          } else if (cb.tokenHash) {
+            const otpType = cb.type === 'email' ? 'email' : 'signup';
+            const otpRes = await supabase.auth.verifyOtp({
+              token_hash: cb.tokenHash,
+              type: otpType,
+            });
+            verifiedOk = !otpRes.error;
+          } else if (cb.hasAccessToken) {
+            const sesRes = await supabase.auth.getSession();
+            verifiedOk = Boolean(sesRes.data.session);
+          }
+
+          if (!verifiedOk) {
+            const { data: checkUser } = await supabase.auth.getUser();
+            verifiedOk = Boolean(checkUser.user?.email_confirmed_at);
+          }
+        } catch {
+          verifiedOk = false;
+        }
+
+        // Redirect verified Student directly to the Login Page (not logged in yet)
+        clearSession();
+        await supabase.auth.signOut();
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/');
+        }
+        if (mounted) {
+          setStudent(null);
+          setAdmin(null);
+          setMode('login');
+          if (verifiedOk || cb.type === 'signup' || cb.type === 'email') {
+            setAuthSuccessNotice(
+              'Email verified successfully! Please enter your Email ID and Password to Login.'
+            );
+          } else {
+            setAuthErrorNotice(
+              'Verification link could not be confirmed. Please try logging in or register again.'
+            );
+          }
+          setCheckingSession(false);
+        }
         return;
       }
 
@@ -665,10 +810,13 @@ function MainPortalApp() {
         onToggleMode={setMode}
         onLoginSuccess={(result) => {
           setAuthErrorNotice(null);
+          setAuthSuccessNotice(null);
           handleLoginSuccess(result);
         }}
         externalError={authErrorNotice}
         onClearExternalError={() => setAuthErrorNotice(null)}
+        externalSuccess={authSuccessNotice}
+        onClearExternalSuccess={() => setAuthSuccessNotice(null)}
       />
     </>
   );

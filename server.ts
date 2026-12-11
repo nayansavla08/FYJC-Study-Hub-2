@@ -149,7 +149,7 @@ const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
 const REGISTRATION_BANNERS_FILE = path.resolve(DATA_DIR, 'registration-banners.json');
 const REGISTRATION_GATE_FILE = path.resolve(DATA_DIR, 'registration-gate.json');
 
-const FREEZE_UNTIL_ISO = '2026-12-12T20:00:00+05:30';
+const FREEZE_UNTIL_ISO = '2026-12-10T00:00:00+05:30';
 const FREEZE_STARTED_ISO = '2026-12-09T14:40:00+05:30';
 const MAX_STUDENT_REGISTRATIONS = 700;
 const DEFAULT_FREEZE_POPUP_ID = 'ad_freeze_registration_notice';
@@ -4691,6 +4691,36 @@ async function startServer(): Promise<void> {
 
     try {
       const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+
+      // Enforce One Email ID = One Account Only (checks both profiles & auth.users)
+      try {
+        const dupRes = await fetch(
+          `${baseUrl}/rest/v1/rpc/check_email_already_registered`,
+          {
+            method: 'POST',
+            signal: AbortSignal.timeout(4000),
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_email: email }),
+          }
+        );
+        if (dupRes.ok) {
+          const alreadyExists = (await dupRes.json()) as unknown;
+          if (alreadyExists === true) {
+            res.status(409).json({
+              ok: false,
+              message: 'This Email ID is already registered. Please Login.',
+            });
+            return;
+          }
+        }
+      } catch {
+        // Proceed to Supabase signup duplicate checks if pre-check RPC unavailable
+      }
+
       const signupUrl = new URL(`${baseUrl}/auth/v1/signup`);
       if (emailRedirectTo) {
         signupUrl.searchParams.set('redirect_to', emailRedirectTo);
@@ -4726,6 +4756,17 @@ async function startServer(): Promise<void> {
         const rawMsg = String(
           parsed.msg || parsed.error_description || parsed.message || ''
         ).trim();
+        if (
+          /already\s*registered|already\s*exists|user_already_exists|email.*already|duplicate/i.test(
+            rawMsg
+          )
+        ) {
+          res.status(409).json({
+            ok: false,
+            message: 'This Email ID is already registered. Please Login.',
+          });
+          return;
+        }
         if (/registration is closed/i.test(rawMsg)) {
           res.status(403).json({ ok: false, message: 'Registration is closed' });
           return;
@@ -4744,6 +4785,21 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      // Supabase GoTrue returns HTTP 200 with identities: [] when email is already registered (enumeration protection)
+      const userPayload = (
+        parsed.user && typeof parsed.user === 'object' ? parsed.user : parsed
+      ) as { identities?: unknown[] };
+      if (
+        Array.isArray(userPayload.identities) &&
+        userPayload.identities.length === 0
+      ) {
+        res.status(409).json({
+          ok: false,
+          message: 'This Email ID is already registered. Please Login.',
+        });
+        return;
+      }
+
       recordTrackedStudentRegistration(email);
       cachedRemoteGate = null;
       res.json({
@@ -4751,7 +4807,7 @@ async function startServer(): Promise<void> {
         user: parsed.user ?? null,
         session: parsed.session ?? null,
         message:
-          'Registration successful! Verification link sent to your Email ID. Please verify your email before logging in.',
+          'Verification link sent to your Email ID. Check your inbox (Subject: "Verify Your Email to Get Started") and click the verification link before logging in.',
       });
     } catch {
       res.status(502).json({

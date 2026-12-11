@@ -9,17 +9,39 @@ import {
   type ReactNode,
   type ClipboardEvent,
 } from 'react';
-import { Bold, Italic, Underline, AArrowUp, AArrowDown, RemoveFormatting } from 'lucide-react';
+import {
+  Bold,
+  Italic,
+  Underline,
+  AArrowUp,
+  AArrowDown,
+  List,
+  ListOrdered,
+  RemoveFormatting,
+} from 'lucide-react';
 
-const ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 'span', 'p', 'div', 'br']);
-const FONT_SIZES_PX = [11, 12, 13, 14, 16, 18, 20, 22] as const;
+const ALLOWED_TAGS = new Set([
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  'span',
+  'p',
+  'div',
+  'br',
+  'ul',
+  'ol',
+  'li',
+]);
+const FONT_SIZES_PX = [11, 12, 13, 14, 16, 18, 20, 22, 24] as const;
 
 function sanitizeFontSize(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase();
   const pxMatch = trimmed.match(/^(\d+(?:\.\d+)?)px$/);
   if (pxMatch) {
     const num = Math.round(Number(pxMatch[1]));
-    if (Number.isFinite(num) && num >= 10 && num <= 24) {
+    if (Number.isFinite(num) && num >= 10 && num <= 32) {
       return `${num}px`;
     }
   }
@@ -86,7 +108,7 @@ function serializeAllowedNode(node: Node): string {
     return childrenHtml;
   }
 
-  if (tag === 'span' || tag === 'p' || tag === 'div') {
+  if (tag === 'span' || tag === 'p' || tag === 'div' || tag === 'li') {
     const styleParts: string[] = [];
     const safeFontSize = el.style?.fontSize ? sanitizeFontSize(el.style.fontSize) : null;
     if (safeFontSize) styleParts.push(`font-size:${safeFontSize}`);
@@ -104,6 +126,10 @@ function serializeAllowedNode(node: Node): string {
     }
     const styleAttr = styleParts.length > 0 ? ` style="${styleParts.join(';')}"` : '';
     return `<${tag}${styleAttr}>${childrenHtml}</${tag}>`;
+  }
+
+  if (tag === 'ul' || tag === 'ol') {
+    return `<${tag}>${childrenHtml}</${tag}>`;
   }
 
   const normalizedTag = tag === 'strong' ? 'b' : tag === 'em' ? 'i' : tag;
@@ -146,7 +172,7 @@ export function stripRichText(raw?: string | null): string {
 }
 
 function hasRichHtmlTags(value: string): boolean {
-  return /<(b|strong|i|em|u|span|p|div|br|font)(\s|>|\/)/i.test(value);
+  return /<(b|strong|i|em|u|span|p|div|br|font|ul|ol|li)(\s|>|\/)/i.test(value);
 }
 
 function renderSafeNodeToReact(node: Node, key: string): ReactNode {
@@ -202,6 +228,15 @@ function renderSafeNodeToReact(node: Node, key: string): ReactNode {
   }
   if (tag === 'u') {
     return createElement('u', { key, className: 'underline', style: inlineStyle }, ...children);
+  }
+  if (tag === 'ul') {
+    return createElement('ul', { key, className: 'list-disc list-inside space-y-1 my-1', style: inlineStyle }, ...children);
+  }
+  if (tag === 'ol') {
+    return createElement('ol', { key, className: 'list-decimal list-inside space-y-1 my-1', style: inlineStyle }, ...children);
+  }
+  if (tag === 'li') {
+    return createElement('li', { key, style: Object.keys(inlineStyle).length > 0 ? inlineStyle : undefined }, ...children);
   }
   if (tag === 'p' || tag === 'div') {
     return createElement(
@@ -280,7 +315,8 @@ export function RichTextEditor({
   className = '',
 }: RichTextEditorProps) {
   const editorRef = useRef<HTMLDivElement | null>(null);
-  const lastEmittedRef = useRef<string>(value);
+  const lastEmittedRef = useRef<string>('');
+  const savedRangeRef = useRef<Range | null>(null);
   const [sizeIndex, setSizeIndex] = useState<number>(2); // default 13px
 
   useEffect(() => {
@@ -301,6 +337,44 @@ export function RichTextEditor({
     }
   }, [value]);
 
+  const saveSelection = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  const restoreSelectionOrCaret = (): Range | null => {
+    const el = editorRef.current;
+    if (!el) return null;
+    const sel = window.getSelection();
+    if (!sel) return null;
+    if (sel.rangeCount > 0) {
+      const activeRange = sel.getRangeAt(0);
+      if (el.contains(activeRange.commonAncestorContainer)) {
+        return activeRange;
+      }
+    }
+    if (
+      savedRangeRef.current &&
+      el.contains(savedRangeRef.current.commonAncestorContainer)
+    ) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+      return savedRangeRef.current;
+    }
+    const fallbackRange = document.createRange();
+    fallbackRange.selectNodeContents(el);
+    fallbackRange.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(fallbackRange);
+    return fallbackRange;
+  };
+
   const emitNormalized = () => {
     const el = editorRef.current;
     if (!el) return;
@@ -314,33 +388,41 @@ export function RichTextEditor({
     onChange(finalValue);
   };
 
-  const applyCommand = (command: 'bold' | 'italic' | 'underline' | 'removeFormat') => {
+  const applyCommand = (
+    command:
+      | 'bold'
+      | 'italic'
+      | 'underline'
+      | 'insertUnorderedList'
+      | 'insertOrderedList'
+      | 'removeFormat'
+  ) => {
     if (disabled) return;
     const el = editorRef.current;
     if (!el) return;
     el.focus();
+    restoreSelectionOrCaret();
     try {
       document.execCommand(command, false);
     } catch {
       // ignore unsupported command errors
     }
+    saveSelection();
     emitNormalized();
   };
 
-  const applyFontSizeDelta = (delta: 1 | -1) => {
+  const applyFontSizePx = (nextIdx: number) => {
     if (disabled) return;
     const el = editorRef.current;
     if (!el) return;
+    const clampedIdx = Math.max(0, Math.min(FONT_SIZES_PX.length - 1, nextIdx));
+    setSizeIndex(clampedIdx);
+    const targetPx = `${FONT_SIZES_PX[clampedIdx]}px`;
+
     el.focus();
-
-    const nextIdx = Math.max(0, Math.min(FONT_SIZES_PX.length - 1, sizeIndex + delta));
-    setSizeIndex(nextIdx);
-    const targetPx = `${FONT_SIZES_PX[nextIdx]}px`;
-
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-    if (!el.contains(range.commonAncestorContainer)) return;
+    const range = restoreSelectionOrCaret();
+    if (!sel || !range || !el.contains(range.commonAncestorContainer)) return;
 
     if (range.collapsed) {
       const span = document.createElement('span');
@@ -352,6 +434,7 @@ export function RichTextEditor({
       nextRange.collapse(true);
       sel.removeAllRanges();
       sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
     } else {
       const fragment = range.extractContents();
       const span = document.createElement('span');
@@ -362,8 +445,13 @@ export function RichTextEditor({
       nextRange.selectNodeContents(span);
       sel.removeAllRanges();
       sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
     }
     emitNormalized();
+  };
+
+  const applyFontSizeDelta = (delta: 1 | -1) => {
+    applyFontSizePx(sizeIndex + delta);
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -426,6 +514,23 @@ export function RichTextEditor({
           <Underline className="w-3.5 h-3.5" />
         </button>
         <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#2A356B] mx-0.5" aria-hidden="true" />
+        <select
+          aria-label="Font Size"
+          title="Font Size"
+          value={FONT_SIZES_PX[sizeIndex]}
+          onChange={(e) => {
+            const px = Number(e.target.value);
+            const foundIdx = FONT_SIZES_PX.indexOf(px as (typeof FONT_SIZES_PX)[number]);
+            if (foundIdx >= 0) applyFontSizePx(foundIdx);
+          }}
+          className="h-7 px-1.5 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+        >
+          {FONT_SIZES_PX.map((px) => (
+            <option key={px} value={px}>
+              {px}px
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -446,6 +551,27 @@ export function RichTextEditor({
         >
           <AArrowUp className="w-3.5 h-3.5" />
         </button>
+        <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#2A356B] mx-0.5" aria-hidden="true" />
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyCommand('insertUnorderedList')}
+          title="Bulleted List"
+          aria-label="Bulleted List"
+          className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] hover:text-[#7C3AED] cursor-pointer"
+        >
+          <List className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyCommand('insertOrderedList')}
+          title="Numbered List"
+          aria-label="Numbered List"
+          className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] hover:text-[#7C3AED] cursor-pointer"
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+        </button>
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -456,9 +582,6 @@ export function RichTextEditor({
         >
           <RemoveFormatting className="w-3.5 h-3.5" />
         </button>
-        <span className="ml-auto text-[10.5px] font-medium text-[#64748B] dark:text-slate-400 pr-1 hidden sm:inline">
-          {FONT_SIZES_PX[sizeIndex]}px
-        </span>
       </div>
 
       {/* Editable Body */}
@@ -479,7 +602,12 @@ export function RichTextEditor({
           aria-multiline="true"
           aria-label={placeholder}
           suppressContentEditableWarning
-          onInput={emitNormalized}
+          onInput={() => {
+            saveSelection();
+            emitNormalized();
+          }}
+          onMouseUp={saveSelection}
+          onKeyUp={saveSelection}
           onPaste={handlePaste}
           style={{ minHeight: `${minHeightPx}px` }}
           className="w-full px-3 py-2 text-[13px] text-[#0F172A] dark:text-white focus:outline-none break-words leading-relaxed"

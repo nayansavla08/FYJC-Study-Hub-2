@@ -50,6 +50,8 @@ interface AuthPanelProps {
   ) => void;
   externalError?: string | null;
   onClearExternalError?: () => void;
+  externalSuccess?: string | null;
+  onClearExternalSuccess?: () => void;
 }
 
 type AdminModalStep = 'closed' | 'portal' | 'login';
@@ -60,6 +62,8 @@ export default function AuthPanel({
   onLoginSuccess,
   externalError,
   onClearExternalError,
+  externalSuccess,
+  onClearExternalSuccess,
 }: AuthPanelProps) {
 
   // Registration state (Strict Order: Email ID -> Password -> Confirm Password -> Terms -> Register Now -> Email Verification Notice)
@@ -276,6 +280,7 @@ export default function AuthPanel({
     setVerifyNotice('');
     setPendingVerifyEmail(null);
     onClearExternalError?.();
+    onClearExternalSuccess?.();
     onToggleMode(target);
   };
 
@@ -367,6 +372,7 @@ export default function AuthPanel({
     setLoginError('');
     setLoginSuccessMsg('');
     onClearExternalError?.();
+    onClearExternalSuccess?.();
 
     const normalizedEmail = loginEmail.trim().toLowerCase();
     if (!normalizedEmail || !loginPassword) {
@@ -876,13 +882,13 @@ export default function AuthPanel({
                 ) : (
                   /* LOGIN FORM (All links active: Login, Forgot Password, Admin Login, Register Now) */
                   <form onSubmit={handleLoginSubmit} noValidate className="space-y-2 lg:space-y-2.5">
-                    {loginSuccessMsg && (
+                    {(loginSuccessMsg || externalSuccess) && (
                       <div
                         role="status"
                         className="flex items-center gap-2 text-[11px] text-emerald-200 bg-emerald-500/15 border border-emerald-400/30 rounded-lg px-3 py-2"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                        <span>{loginSuccessMsg}</span>
+                        <span>{loginSuccessMsg || externalSuccess}</span>
                       </div>
                     )}
                     {(loginError || externalError) && (

@@ -633,7 +633,7 @@ export async function registerStudent(
   } catch {
     return {
       ok: false,
-      message: 'Registration is closed',
+      message: 'Unable to register account right now. Please try again.',
     };
   }
 }
@@ -1836,6 +1836,12 @@ export async function fetchAllStudents(): Promise<{
     };
   }
 
+  try {
+    await supabase.rpc('sync_missing_student_profiles');
+  } catch {
+    // Non-blocking fallback if RPC is unavailable
+  }
+
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
@@ -1897,9 +1903,17 @@ export function subscribeAllStudents(onUpdate: () => void): () => void {
       { event: '*', schema: 'public', table: 'profiles' },
       trigger
     )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'student_licenses' },
+      trigger
+    )
     .subscribe();
 
+  const pollId = window.setInterval(trigger, 10_000);
+
   return () => {
+    window.clearInterval(pollId);
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     void client.removeChannel(channel);
   };

@@ -61,14 +61,6 @@ function LiveTickerBarBase({
       onTouchCancel={() => setPaused(false)}
       className="live-ticker-wrapper w-full flex items-center overflow-hidden select-none"
     >
-      <span className="shrink-0 inline-flex items-center gap-1 sm:gap-1.5 mr-2.5 sm:mr-3 px-2 py-0.5 rounded bg-red-600 text-white text-[9.5px] sm:text-[11px] font-extrabold tracking-wider uppercase shadow-sm leading-none">
-        <span
-          aria-hidden="true"
-          className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"
-        />
-        <span>LIVE</span>
-      </span>
-
       <div ref={viewportRef} className="flex-1 min-w-0 overflow-hidden">
         <div key={trackKey} ref={trackRef} className="live-ticker-track">
           {lines.map((line, idx) => (

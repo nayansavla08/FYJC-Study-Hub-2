@@ -120,7 +120,21 @@ export default function AdminMcqInstructionsSection({
 
   const handleSave = async () => {
     setFeedback(null);
-    const cleanedPoints = points
+    const pendingPoint = newPointText.trim();
+    const sourcePoints = pendingPoint
+      ? [
+          ...points,
+          {
+            id: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            rowType: 'point' as const,
+            instructionText: pendingPoint,
+            order: points.length + 1,
+            isActive: true,
+          },
+        ]
+      : points;
+
+    const cleanedPoints = sourcePoints
       .map((p, idx) => ({
         ...p,
         instructionText: p.instructionText.trim(),
@@ -148,6 +162,9 @@ export default function AdminMcqInstructionsSection({
       return;
     }
 
+    if (pendingPoint) {
+      setNewPointText('');
+    }
     setPoints(res.config.points);
     setFeedback({
       type: 'success',

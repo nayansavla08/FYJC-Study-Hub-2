@@ -65,7 +65,12 @@ const PYQ_TABS_SENTINEL_PREFIX = '__pyq_tabs__';
 const PYQ_ITEM_SENTINEL_PREFIX = '__pyq_item__';
 const PYQ_LEGACY_STATE_PREFIX = '__pyq_legacy_state__';
 
+const memoryPyqTabsCache = new Map<string, PyqSubTabDef[]>();
+const memoryPyqItemsCache = new Map<string, PyqSubTabItem[]>();
+
 export function clearStalePyqTabsCache(): void {
+  memoryPyqTabsCache.clear();
+  memoryPyqItemsCache.clear();
   invalidateCache('pyq_tabs::');
   invalidateCache('pyq_items::');
   if (typeof window === 'undefined') return;
@@ -74,6 +79,32 @@ export function clearStalePyqTabsCache(): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function getInstantPyqSubTabs(subjectId: string): PyqSubTabDef[] | null {
+  const mem = memoryPyqTabsCache.get(subjectId);
+  if (mem) return mem;
+  const local = readLocalTabsMap()[subjectId];
+  if (local) {
+    const normalized = normalizePyqTabs(local);
+    memoryPyqTabsCache.set(subjectId, normalized);
+    return normalized;
+  }
+  return null;
+}
+
+export function getInstantPyqSubTabItems(
+  subjectId: string,
+  isAdmin: boolean
+): PyqSubTabItem[] | null {
+  const mem = memoryPyqItemsCache.get(subjectId);
+  if (mem) return isAdmin ? mem : mem.filter((item) => item.isPublished);
+  const local = readLocalItemsMap()[subjectId];
+  if (local) {
+    memoryPyqItemsCache.set(subjectId, local);
+    return isAdmin ? local : local.filter((item) => item.isPublished);
+  }
+  return null;
 }
 
 const localPyqBlobs = new Map<string, Blob>();
@@ -220,6 +251,7 @@ function readLocalTabsMap(): Record<string, PyqSubTabDef[]> {
 }
 
 function writeLocalTabs(subjectId: string, tabs: PyqSubTabDef[]): void {
+  memoryPyqTabsCache.set(subjectId, tabs);
   if (typeof window === 'undefined') return;
   try {
     const map = readLocalTabsMap();
@@ -245,6 +277,7 @@ function readLocalItemsMap(): Record<string, PyqSubTabItem[]> {
 }
 
 function writeLocalItems(subjectId: string, items: PyqSubTabItem[]): void {
+  memoryPyqItemsCache.set(subjectId, items);
   if (typeof window === 'undefined') return;
   try {
     const map = readLocalItemsMap();

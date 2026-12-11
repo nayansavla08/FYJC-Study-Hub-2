@@ -415,9 +415,21 @@ export default function McqTestSection({
     const unsub = subscribeMcqTestInstructions(() => {
       void syncInstructions();
     });
+    const handleFocus = () => {
+      void syncInstructions();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncInstructions();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
       unsub();
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 

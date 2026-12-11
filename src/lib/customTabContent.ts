@@ -13,6 +13,7 @@ export interface TabTextBlock {
   heading: string;
   content: string;
   linkUrl?: string;
+  isPublished?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,6 +42,10 @@ const CONTENT_BROADCAST_CHANNEL = 'fyjc_custom_tab_contents_updates';
 const STORAGE_FOLDER = 'config';
 const STORAGE_FILE = 'custom_tab_contents.json';
 const STORAGE_PATH = `${STORAGE_FOLDER}/${STORAGE_FILE}`;
+const CUSTOM_TAB_DB_SENTINEL = '__custom_tab_contents_store__';
+
+let memoryCustomTabStore: CustomTabContentStore | null = null;
+let inFlightCustomTabFetch: Promise<{ ok: boolean; store: CustomTabContentStore }> | null = null;
 
 function emptyStore(): CustomTabContentStore {
   return {
@@ -75,6 +80,7 @@ function normalizeStore(raw: unknown): CustomTabContentStore {
         heading,
         content,
         ...(linkUrl ? { linkUrl } : {}),
+        isPublished: r.isPublished === false ? false : true,
         createdAt: typeof r.createdAt === 'string' ? r.createdAt : nowIso,
         updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : nowIso,
       });
@@ -116,12 +122,22 @@ function normalizeStore(raw: unknown): CustomTabContentStore {
 }
 
 export function clearStaleCustomTabCache(): void {
+  memoryCustomTabStore = null;
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(LOCAL_STORE_KEY);
   } catch {
     // Ignore storage errors
   }
+}
+
+export function getInstantCustomTabStore(): CustomTabContentStore {
+  if (memoryCustomTabStore) return memoryCustomTabStore;
+  const local = readLocalCustomTabStore();
+  if (local.textBlocks.length > 0 || local.pdfItems.length > 0) {
+    memoryCustomTabStore = local;
+  }
+  return local;
 }
 
 export function readLocalCustomTabStore(): CustomTabContentStore {
@@ -136,6 +152,7 @@ export function readLocalCustomTabStore(): CustomTabContentStore {
 }
 
 function writeLocalCustomTabStore(store: CustomTabContentStore): void {
+  memoryCustomTabStore = store;
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(store));
@@ -189,58 +206,98 @@ export async function fetchCustomTabStore(): Promise<{
     return { ok: false, store: emptyStore() };
   }
   if (!supabase) {
-    return { ok: true, store: readLocalCustomTabStore() };
+    return { ok: true, store: getInstantCustomTabStore() };
   }
 
-  try {
-    const buckets = await resolveReadBuckets();
-    for (const bucket of buckets) {
-      const { data: listed, error: listErr } = await supabase.storage
-        .from(bucket)
-        .list(STORAGE_FOLDER, {
-          limit: 30,
-          search: STORAGE_FILE,
-        });
+  if (inFlightCustomTabFetch) {
+    return inFlightCustomTabFetch;
+  }
 
-      if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
-        continue;
-      }
+  inFlightCustomTabFetch = (async () => {
+    let hasDbRows = false;
+    try {
+      const { data: dbRows, error: dbErr } = await supabase
+        .from('exam_portions')
+        .select('instructions, updated_at')
+        .eq('subject_id', CUSTOM_TAB_DB_SENTINEL)
+        .order('updated_at', { ascending: false })
+        .limit(1);
 
-      const { data: blob, error: dlErr } = await supabase.storage
-        .from(bucket)
-        .download(STORAGE_PATH);
-
-      if (!dlErr && blob) {
-        const text = await blob.text();
-        const normalized = normalizeStore(JSON.parse(text));
-        writeLocalCustomTabStore(normalized);
-        return { ok: true, store: normalized };
-      }
-
-      const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
-      if (pub?.publicUrl) {
-        const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-        if (resp.ok) {
-          const parsed = (await resp.json()) as unknown;
-          const normalized = normalizeStore(parsed);
+      if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+        const rawJson =
+          typeof dbRows[0]?.instructions === 'string'
+            ? dbRows[0].instructions.trim()
+            : '';
+        if (rawJson) {
+          const normalized = normalizeStore(JSON.parse(rawJson));
           writeLocalCustomTabStore(normalized);
+          hasDbRows = true;
           return { ok: true, store: normalized };
         }
       }
+    } catch {
+      // Fall back to storage below when DB sentinel is absent
     }
-  } catch {
-    // Graceful empty fallback when Supabase has no saved config yet
-  }
 
-  return { ok: true, store: emptyStore() };
+    if (!hasDbRows) {
+      try {
+        const buckets = await resolveReadBuckets();
+        for (const bucket of buckets) {
+          const { data: listed, error: listErr } = await supabase.storage
+            .from(bucket)
+            .list(STORAGE_FOLDER, {
+              limit: 30,
+              search: STORAGE_FILE,
+            });
+
+          if (listErr || !listed || !listed.some((obj) => obj.name === STORAGE_FILE)) {
+            continue;
+          }
+
+          const { data: blob, error: dlErr } = await supabase.storage
+            .from(bucket)
+            .download(STORAGE_PATH);
+
+          if (!dlErr && blob) {
+            const text = await blob.text();
+            const normalized = normalizeStore(JSON.parse(text));
+            writeLocalCustomTabStore(normalized);
+            return { ok: true, store: normalized };
+          }
+
+          const { data: pub } = supabase.storage.from(bucket).getPublicUrl(STORAGE_PATH);
+          if (pub?.publicUrl) {
+            const resp = await fetch(`${pub.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
+            if (resp.ok) {
+              const parsed = (await resp.json()) as unknown;
+              const normalized = normalizeStore(parsed);
+              writeLocalCustomTabStore(normalized);
+              return { ok: true, store: normalized };
+            }
+          }
+        }
+      } catch {
+        // Graceful empty fallback when Supabase has no saved config yet
+      }
+    }
+
+    return { ok: true, store: getInstantCustomTabStore() };
+  })();
+
+  try {
+    return await inFlightCustomTabFetch;
+  } finally {
+    inFlightCustomTabFetch = null;
+  }
 }
 
 async function persistCustomTabStore(
   nextStore: CustomTabContentStore
 ): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
+  const nowIso = new Date().toISOString();
   const normalized = normalizeStore({
     ...nextStore,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
 
   writeLocalCustomTabStore(normalized);
@@ -250,50 +307,102 @@ async function persistCustomTabStore(
     return { ok: true, store: normalized };
   }
 
+  let savedToDb = false;
+  let savedToStorage = false;
+  let lastErrorMsg: string | undefined;
+
   try {
     const { data: sessionData } = await supabase.auth.getSession();
-    if (!sessionData?.session?.user) {
+    const uid = sessionData?.session?.user?.id;
+    if (!uid) {
       return { ok: true, store: normalized };
     }
 
-    const resolved = await resolveStorageBucket();
-    if (!resolved.bucket) {
-      return {
-        ok: false,
-        store: normalized,
-        error: resolved.error || 'Content storage is currently unavailable.',
-      };
+    const payloadJson = JSON.stringify(normalized);
+
+    // 1. Primary persistence in Postgres exam_portions sentinel (enables instant sync & Realtime)
+    try {
+      const { data: existingRows } = await supabase
+        .from('exam_portions')
+        .select('id')
+        .eq('subject_id', CUSTOM_TAB_DB_SENTINEL)
+        .order('updated_at', { ascending: false });
+
+      const existingId =
+        Array.isArray(existingRows) && existingRows[0]?.id
+          ? String(existingRows[0].id)
+          : null;
+
+      if (existingId) {
+        const { error: upErr } = await supabase
+          .from('exam_portions')
+          .update({ instructions: payloadJson, updated_at: nowIso })
+          .eq('id', existingId);
+        if (!upErr) savedToDb = true;
+        else lastErrorMsg = upErr.message;
+      } else {
+        const { error: insErr } = await supabase.from('exam_portions').insert([
+          {
+            subject_id: CUSTOM_TAB_DB_SENTINEL,
+            title: 'Custom Subject Tab Contents',
+            instructions: payloadJson,
+            created_by: uid,
+          },
+        ]);
+        if (!insErr) savedToDb = true;
+        else lastErrorMsg = insErr.message;
+      }
+    } catch {
+      // Ignore DB failure and rely on storage mirror below
     }
 
-    const blob = new Blob([JSON.stringify(normalized)], {
-      type: 'application/json',
-    });
-
-    let { error } = await supabase.storage
-      .from(resolved.bucket)
-      .upload(STORAGE_PATH, blob, {
-        contentType: 'application/json',
-        upsert: true,
-        cacheControl: '0',
-      });
-
-    if (error) {
-      await supabase.storage.from(resolved.bucket).remove([STORAGE_PATH]);
-      const retry = await supabase.storage
-        .from(resolved.bucket)
-        .upload(STORAGE_PATH, blob, {
-          contentType: 'application/json',
-          upsert: false,
-          cacheControl: '0',
+    // 2. Mirror to Supabase Storage JSON for backwards compatibility
+    try {
+      const resolved = await resolveStorageBucket();
+      if (resolved.bucket) {
+        const blob = new Blob([payloadJson], {
+          type: 'application/json',
         });
-      error = retry.error;
+
+        let { error } = await supabase.storage
+          .from(resolved.bucket)
+          .upload(STORAGE_PATH, blob, {
+            contentType: 'application/json',
+            upsert: true,
+            cacheControl: '0',
+          });
+
+        if (error) {
+          await supabase.storage.from(resolved.bucket).remove([STORAGE_PATH]);
+          const retry = await supabase.storage
+            .from(resolved.bucket)
+            .upload(STORAGE_PATH, blob, {
+              contentType: 'application/json',
+              upsert: false,
+              cacheControl: '0',
+            });
+          error = retry.error;
+        }
+
+        if (!error) {
+          savedToStorage = true;
+        } else if (!savedToDb) {
+          lastErrorMsg = error.message;
+        }
+      } else if (!savedToDb) {
+        lastErrorMsg = resolved.error || 'Content storage is currently unavailable.';
+      }
+    } catch (err) {
+      if (!savedToDb) {
+        lastErrorMsg = err instanceof Error ? err.message : undefined;
+      }
     }
 
-    if (error) {
+    if (!savedToDb && !savedToStorage) {
       return {
         ok: false,
         store: normalized,
-        error: sanitizeErrorMessage(error.message, 'Unable to save content to server.'),
+        error: sanitizeErrorMessage(lastErrorMsg, 'Unable to save content to server.'),
       };
     }
 
@@ -316,6 +425,7 @@ export async function addTabTextBlock(params: {
   heading: string;
   content: string;
   linkUrl?: string;
+  isPublished?: boolean;
 }): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
   const latest = await fetchCustomTabStore();
   const nowIso = new Date().toISOString();
@@ -326,6 +436,7 @@ export async function addTabTextBlock(params: {
     heading: params.heading.trim(),
     content: params.content.trim(),
     ...(cleanLink ? { linkUrl: cleanLink } : {}),
+    isPublished: params.isPublished === false ? false : true,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -337,7 +448,7 @@ export async function addTabTextBlock(params: {
 
 export async function updateTabTextBlock(
   id: string,
-  params: { heading: string; content: string; linkUrl?: string }
+  params: { heading: string; content: string; linkUrl?: string; isPublished?: boolean }
 ): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
   const latest = await fetchCustomTabStore();
   const nowIso = new Date().toISOString();
@@ -350,6 +461,28 @@ export async function updateTabTextBlock(
           heading: params.heading.trim(),
           content: params.content.trim(),
           linkUrl: cleanLink !== undefined ? cleanLink || undefined : b.linkUrl,
+          ...(params.isPublished !== undefined ? { isPublished: params.isPublished } : {}),
+          updatedAt: nowIso,
+        }
+      : b
+  );
+  return persistCustomTabStore({
+    ...latest.store,
+    textBlocks,
+  });
+}
+
+export async function toggleTabTextPublish(
+  id: string,
+  isPublished: boolean
+): Promise<{ ok: boolean; store: CustomTabContentStore; error?: string }> {
+  const latest = await fetchCustomTabStore();
+  const nowIso = new Date().toISOString();
+  const textBlocks = latest.store.textBlocks.map((b) =>
+    b.id === id
+      ? {
+          ...b,
+          isPublished,
           updatedAt: nowIso,
         }
       : b
@@ -596,12 +729,13 @@ export async function deleteAllContentForTabs(tabIds: string[]): Promise<void> {
 export function subscribeCustomTabStore(onUpdate: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
 
+  let active = true;
   let debounceTimer: number | null = null;
   const trigger = () => {
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      onUpdate();
+      if (active) onUpdate();
     }, 120);
   };
 
@@ -621,10 +755,28 @@ export function subscribeCustomTabStore(onUpdate: () => void): () => void {
     }
   }
 
+  let rtChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  if (supabase) {
+    rtChannel = supabase
+      .channel(`custom-tab-contents-live-${Math.random().toString(36).slice(2)}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'exam_portions',
+          filter: `subject_id=eq.${CUSTOM_TAB_DB_SENTINEL}`,
+        },
+        trigger
+      )
+      .subscribe();
+  }
+
   window.addEventListener(CONTENT_EVENT, trigger);
   window.addEventListener('storage', handleStorage);
 
   return () => {
+    active = false;
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     window.removeEventListener(CONTENT_EVENT, trigger);
     window.removeEventListener('storage', handleStorage);
@@ -634,6 +786,9 @@ export function subscribeCustomTabStore(onUpdate: () => void): () => void {
       } catch {
         // Ignore close errors
       }
+    }
+    if (rtChannel && supabase) {
+      void supabase.removeChannel(rtChannel);
     }
   };
 }

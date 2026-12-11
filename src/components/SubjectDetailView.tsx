@@ -43,7 +43,7 @@ import {
   type SubjectDetailTabId,
   type SubjectTabsConfig,
   type SubjectTabsConfigStore,
-  clearStaleSubjectTabsCache,
+  getInstantSubjectTabsStore,
   getDefaultSubjectTabsConfig,
   getSubjectTabsConfigForContext,
   fetchSubjectTabsConfigStore,
@@ -100,10 +100,6 @@ import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 
 const PDF_PAGE_SIZE = 9;
-const EMPTY_TABS_STORE: SubjectTabsConfigStore = {
-  bySubject: {},
-  byAdminAndSubject: {},
-};
 const subjectPapersCache = new Map<
   string,
   { pyq: SubjectPaper[]; sample: SubjectPaper[] }
@@ -348,7 +344,23 @@ export default function SubjectDetailView({
   onGuidedTestModeChange,
 }: SubjectDetailViewProps) {
   const canManage = isAdmin;
-  const [activeTab, setActiveTab] = useState<SubjectDetailTabId>('pyq');
+  const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(() =>
+    getInstantSubjectTabsStore()
+  );
+  const [tabsLoading, setTabsLoading] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<SubjectDetailTabId>(() => {
+    const initialCfg = getSubjectTabsConfigForContext(
+      getInstantSubjectTabsStore(),
+      subject.id,
+      adminIdentifier
+    );
+    const initialVisible = getVisibleSubjectTabs(subject.id, initialCfg, {
+      includeHidden: canManage,
+    });
+    return initialVisible[0]?.id ?? 'pyq';
+  });
+  const userSelectedTabForSubjectRef = useRef<string | null>(null);
+  const prevSubjectIdRef = useRef<string>(subject.id);
   const [guidedTestActive, setGuidedTestActive] = useState(false);
 
   const handleGuidedTestModeChange = useCallback(
@@ -370,9 +382,7 @@ export default function SubjectDetailView({
     };
   }, [onGuidedTestModeChange]);
 
-  // Admin-managed tabs per admin + subject (DB = Single Source of Truth; shimmer until fetched)
-  const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(EMPTY_TABS_STORE);
-  const [tabsLoading, setTabsLoading] = useState<boolean>(true);
+  // Admin-managed tabs per admin + subject (Instant cache hydration + background DB sync)
   const [manageTabsOpen, setManageTabsOpen] = useState(false);
   const [draftTabsConfig, setDraftTabsConfig] = useState<SubjectTabsConfig>(() =>
     getDefaultSubjectTabsConfig(subject.id)
@@ -660,11 +670,13 @@ export default function SubjectDetailView({
       ? `portion::${activeSectionSubjectKey}`
       : '';
 
-  // Always fetch fresh tab names from Supabase (zero stale local cache flicker)
+  // Instant cache hydration + background sync of tab config from Supabase
   useEffect(() => {
     let active = true;
-    clearStaleSubjectTabsCache();
-    setTabsLoading(true);
+    const instant = getInstantSubjectTabsStore();
+    setTabsStore(instant);
+    setTabsLoading(false);
+
     const syncTabs = async () => {
       const res = await fetchSubjectTabsConfigStore();
       if (!active) return;
@@ -688,12 +700,26 @@ export default function SubjectDetailView({
     }
   }, [manageTabsOpen, subjectTabsConfig]);
 
-  // Ensure activeTab is always one of the subject's visible tabs
+  // Always open the FIRST visible tab by default on subject open/switch; preserve manual tab selection afterward
   useEffect(() => {
-    if (!tabsLoading && visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
-      setActiveTab(visibleTabs[0].id);
+    const subjectChanged = prevSubjectIdRef.current !== subject.id;
+    if (subjectChanged) {
+      prevSubjectIdRef.current = subject.id;
+      userSelectedTabForSubjectRef.current = null;
     }
-  }, [tabsLoading, visibleTabs, activeTab]);
+
+    if (tabsLoading || visibleTabs.length === 0) return;
+
+    const firstVisibleId = visibleTabs[0].id;
+    const hasExplicitUserSelection = userSelectedTabForSubjectRef.current === subject.id;
+    const activeStillVisible = visibleTabs.some((t) => t.id === activeTab);
+
+    if (subjectChanged || !hasExplicitUserSelection || !activeStillVisible) {
+      if (activeTab !== firstVisibleId) {
+        setActiveTab(firstVisibleId);
+      }
+    }
+  }, [subject.id, tabsLoading, visibleTabs, activeTab]);
 
   // Honor announcement/deep-link navigation to MCQ Test tab (built-in or custom "MCQ Test")
   const handledTabNonceRef = useRef<number | null>(null);
@@ -703,6 +729,7 @@ export default function SubjectDetailView({
     const mcqTabId = findMcqTabIdForSubject(subject.id, subjectTabsConfig);
     if (mcqTabId) {
       handledTabNonceRef.current = initialTabRequest.nonce;
+      userSelectedTabForSubjectRef.current = subject.id;
       setActiveTab(mcqTabId);
     }
   }, [tabsLoading, initialTabRequest, subject.id, subjectTabsConfig]);
@@ -2331,6 +2358,7 @@ export default function SubjectDetailView({
                           type="button"
                           onClick={() =>
                             attemptProtectedAction(() => {
+                              userSelectedTabForSubjectRef.current = subject.id;
                               setActiveTab(tab.id);
                             })
                           }
@@ -2454,6 +2482,7 @@ export default function SubjectDetailView({
                 aria-selected={isActive}
                 onClick={() =>
                   attemptProtectedAction(() => {
+                    userSelectedTabForSubjectRef.current = subject.id;
                     setActiveTab(tab.id);
                     setShowAddPdfForm(false);
                     setEditingPortionId(null);
