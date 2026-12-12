@@ -99,8 +99,41 @@ begin
 end $$;
 
 -- ============================================================================
--- 2. ENSURE PUBLIC PROFILES GRANTS & RLS POLICIES ALLOW STUDENT SIGNUP
+-- 2. ALLOW NULL NAME AT REGISTRATION & ENSURE PUBLIC PROFILES GRANTS / RLS
 -- ============================================================================
+do $$
+declare
+  v_col text;
+  v_tbl text;
+begin
+  foreach v_tbl in array array['profiles', 'students'] loop
+    if to_regclass('public.' || v_tbl) is not null then
+      foreach v_col in array array[
+        'first_name',
+        'surname',
+        'full_name',
+        'name',
+        'division',
+        'batch',
+        'roll_no',
+        'seat_no',
+        'phone'
+      ] loop
+        if exists (
+          select 1
+          from information_schema.columns c
+          where c.table_schema = 'public'
+            and c.table_name = v_tbl
+            and c.column_name = v_col
+            and c.is_nullable = 'NO'
+        ) then
+          execute format('alter table public.%I alter column %I drop not null', v_tbl, v_col);
+        end if;
+      end loop;
+    end if;
+  end loop;
+end $$;
+
 grant usage on schema public to anon, authenticated;
 grant select, insert, update on table public.profiles to authenticated;
 
@@ -360,14 +393,14 @@ as $$
 declare
   v_email text := lower(trim(coalesce(new.email, '')));
   v_full_name text := regexp_replace(trim(coalesce(new.raw_user_meta_data ->> 'full_name', '')), '\s+', ' ', 'g');
-  v_first_name text := trim(coalesce(new.raw_user_meta_data ->> 'first_name', ''));
-  v_surname text := trim(coalesce(new.raw_user_meta_data ->> 'surname', ''));
+  v_first_name text := nullif(trim(coalesce(new.raw_user_meta_data ->> 'first_name', '')), '');
+  v_surname text := nullif(trim(coalesce(new.raw_user_meta_data ->> 'surname', '')), '');
   v_key text;
 begin
-  if v_first_name = '' and v_full_name <> '' then
-    v_first_name := split_part(v_full_name, ' ', 1);
+  if v_first_name is null and v_full_name <> '' then
+    v_first_name := nullif(split_part(v_full_name, ' ', 1), '');
     if position(' ' in v_full_name) > 0 then
-      v_surname := trim(substring(v_full_name from position(' ' in v_full_name) + 1));
+      v_surname := nullif(trim(substring(v_full_name from position(' ' in v_full_name) + 1)), '');
     end if;
   end if;
 
@@ -420,8 +453,8 @@ begin
   )
   on conflict (id) do update
     set email = excluded.email,
-        first_name = case when coalesce(public.profiles.first_name, '') = '' then excluded.first_name else public.profiles.first_name end,
-        surname = case when coalesce(public.profiles.surname, '') = '' then excluded.surname else public.profiles.surname end,
+        first_name = coalesce(nullif(trim(coalesce(public.profiles.first_name, '')), ''), excluded.first_name),
+        surname = coalesce(nullif(trim(coalesce(public.profiles.surname, '')), ''), excluded.surname),
         updated_at = now();
 
   return new;
@@ -448,8 +481,8 @@ end $$;
 create or replace function public.ensure_student_profile_after_signup(
   p_user_id uuid,
   p_email text,
-  p_first_name text default '',
-  p_surname text default ''
+  p_first_name text default null,
+  p_surname text default null
 )
 returns boolean
 language plpgsql
@@ -458,8 +491,8 @@ set search_path = pg_catalog, public, auth
 as $$
 declare
   v_email text := lower(trim(coalesce(p_email, '')));
-  v_first_name text := trim(coalesce(p_first_name, ''));
-  v_surname text := trim(coalesce(p_surname, ''));
+  v_first_name text := nullif(trim(coalesce(p_first_name, '')), '');
+  v_surname text := nullif(trim(coalesce(p_surname, '')), '');
   v_auth_created timestamptz;
   v_key text;
 begin
@@ -528,8 +561,8 @@ begin
     now()
   )
   on conflict (id) do update
-    set first_name = case when coalesce(public.profiles.first_name, '') = '' then excluded.first_name else public.profiles.first_name end,
-        surname = case when coalesce(public.profiles.surname, '') = '' then excluded.surname else public.profiles.surname end,
+    set first_name = coalesce(nullif(trim(coalesce(public.profiles.first_name, '')), ''), excluded.first_name),
+        surname = coalesce(nullif(trim(coalesce(public.profiles.surname, '')), ''), excluded.surname),
         updated_at = now();
 
   return true;
@@ -538,6 +571,92 @@ exception
     return false;
 end;
 $$;
+
+create or replace function public.sync_missing_student_profiles()
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth
+as $$
+declare
+  v_inserted integer := 0;
+  rec record;
+begin
+  if auth.uid() is null or not public.is_admin() then
+    return 0;
+  end if;
+
+  perform set_config('app.internal_profile_sync', 'on', true);
+
+  for rec in
+    select
+      u.id,
+      lower(trim(coalesce(u.email, ''))) as email,
+      nullif(trim(coalesce(u.raw_user_meta_data ->> 'first_name', '')), '') as first_name,
+      nullif(trim(coalesce(u.raw_user_meta_data ->> 'surname', '')), '') as surname,
+      coalesce(u.created_at, now()) as created_at
+    from auth.users u
+    where u.deleted_at is null
+      and coalesce(u.email, '') <> ''
+      and not exists (
+        select 1 from public.profiles p where p.id = u.id
+      )
+      and lower(trim(coalesce(u.raw_app_meta_data ->> 'role', u.raw_user_meta_data ->> 'role', 'student'))) = 'student'
+  loop
+    insert into public.profiles (
+      id,
+      email,
+      first_name,
+      surname,
+      division,
+      batch,
+      roll_no,
+      seat_no,
+      phone,
+      role,
+      approval_status,
+      is_blocked,
+      license_status,
+      license_key,
+      license_validity,
+      profile_completed,
+      profile_locked,
+      is_profile_saved,
+      created_at,
+      updated_at
+    )
+    values (
+      rec.id,
+      rec.email,
+      rec.first_name,
+      rec.surname,
+      '',
+      '',
+      '',
+      '',
+      '',
+      'student',
+      'pending',
+      false,
+      'awaiting',
+      public.generate_unique_student_license_key(),
+      null,
+      false,
+      false,
+      false,
+      rec.created_at,
+      now()
+    )
+    on conflict (id) do nothing;
+    v_inserted := v_inserted + 1;
+  end loop;
+
+  return v_inserted;
+end;
+$$;
+
+revoke all on function public.sync_missing_student_profiles() from public, anon;
+grant execute on function public.sync_missing_student_profiles() to authenticated, service_role;
 
 revoke all on function public.ensure_student_profile_after_signup(uuid, text, text, text) from public;
 grant execute on function public.ensure_student_profile_after_signup(uuid, text, text, text) to anon, authenticated, service_role;

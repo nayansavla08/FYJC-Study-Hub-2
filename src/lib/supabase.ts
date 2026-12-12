@@ -591,16 +591,10 @@ export async function registerStudent(
 
   const trimmedName = (payload.fullName || '').trim().replace(/\s+/g, ' ');
   const nameParts = trimmedName.split(/\s+/).filter(Boolean);
-  const firstName = nameParts[0] || '';
-  const surname = nameParts.slice(1).join(' ');
+  const firstName = nameParts[0] || null;
+  const surname = nameParts.length > 1 ? nameParts.slice(1).join(' ') : null;
   const normalizedEmail = payload.email.trim().toLowerCase();
 
-  if (!trimmedName) {
-    return {
-      ok: false,
-      message: 'Please enter your full name.',
-    };
-  }
   if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     return {
       ok: false,
@@ -701,18 +695,12 @@ export async function registerStudent(
   };
 
   try {
-    // 2. Direct Supabase Auth signUp() call for public & anonymous visitors
+    // 2. Direct Supabase Auth signUp() with ONLY email and password (+ emailRedirectTo)
     const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
       email: normalizedEmail,
       password: payload.password,
       options: {
         emailRedirectTo,
-        data: {
-          full_name: trimmedName,
-          first_name: firstName,
-          surname,
-          role: 'student',
-        },
       },
     });
 

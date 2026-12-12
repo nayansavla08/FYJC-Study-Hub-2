@@ -10,7 +10,6 @@ import {
   Shield,
   ShieldCheck,
   Star,
-  User,
   X,
 } from 'lucide-react';
 import {
@@ -53,8 +52,7 @@ export default function AuthPanel({
   onClearExternalSuccess,
 }: AuthPanelProps) {
 
-  // Registration state (Name -> Email ID -> Password -> Confirm Password -> I Agree -> Register)
-  const [regName, setRegName] = useState('');
+  // Registration state (Email ID -> Password -> Confirm Password -> I Agree -> Register)
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
@@ -163,13 +161,8 @@ export default function AuthPanel({
     onClearExternalError?.();
     onClearExternalSuccess?.();
 
-    const trimmedName = regName.trim().replace(/\s+/g, ' ');
     const normalizedEmail = regEmail.trim().toLowerCase();
 
-    if (!trimmedName) {
-      setRegError('Please enter your full name.');
-      return;
-    }
     if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setRegError('Please enter a valid email ID.');
       return;
@@ -190,18 +183,14 @@ export default function AuthPanel({
     setIsSubmitting(true);
     try {
       const result = await registerStudent({
-        fullName: trimmedName,
         email: normalizedEmail,
         password: regPassword,
-        className: '',
-        phone: '',
       });
       if (!result.ok) {
         setRegError(result.message || 'Could not register account. Please try again.');
         return;
       }
 
-      setRegName('');
       setRegEmail('');
       setRegPassword('');
       setRegConfirmPassword('');
@@ -237,7 +226,6 @@ export default function AuthPanel({
     const emailToPrefill = pendingVerifyEmail || regEmail.trim().toLowerCase();
     setPendingVerifyEmail(null);
     setVerifyNotice('');
-    setRegName('');
     setRegEmail('');
     setRegError('');
     setLoginError('');
@@ -520,7 +508,7 @@ export default function AuthPanel({
                   </div>
                 ) : mode === 'register' ? (
                   /* REGISTRATION FORM — 24x7 Open:
-                     Name -> Email ID -> Password -> Confirm Password -> I Agree -> Register */
+                     Email ID -> Password -> Confirm Password -> I Agree -> Register */
                   <form
                     onSubmit={handleRegisterSubmit}
                     noValidate
@@ -536,27 +524,7 @@ export default function AuthPanel({
                       </div>
                     )}
 
-                    {/* 1. Full Name */}
-                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
-                      <label htmlFor="reg-name" className="block text-[10px] font-medium text-slate-300/80">
-                        Name
-                      </label>
-                      <div className="flex items-center gap-2 pb-1">
-                        <User className="w-3.5 h-3.5 text-slate-400 group-focus-within:text-cyan-300 shrink-0" />
-                        <input
-                          id="reg-name"
-                          type="text"
-                          required
-                          autoComplete="name"
-                          value={regName}
-                          onChange={(e) => setRegName(e.target.value)}
-                          placeholder="Enter your full name"
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    {/* 2. Email ID */}
+                    {/* 1. Email ID */}
                     <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-email" className="block text-[10px] font-medium text-slate-300/80">
                         Email ID
@@ -576,7 +544,7 @@ export default function AuthPanel({
                       </div>
                     </div>
 
-                    {/* 3. Password */}
+                    {/* 2. Password */}
                     <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-password" className="block text-[10px] font-medium text-slate-300/80">
                         Password
@@ -604,7 +572,7 @@ export default function AuthPanel({
                       </div>
                     </div>
 
-                    {/* 4. Confirm Password */}
+                    {/* 3. Confirm Password */}
                     <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-confirm" className="block text-[10px] font-medium text-slate-300/80">
                         Confirm Password
@@ -643,7 +611,7 @@ export default function AuthPanel({
                       </div>
                     </div>
 
-                    {/* 5. Terms and Conditions */}
+                    {/* 4. Terms and Conditions */}
                     <div className="flex items-center gap-2 pt-0.5">
                       <input
                         id="terms-checkbox"
@@ -664,7 +632,7 @@ export default function AuthPanel({
                       </label>
                     </div>
 
-                    {/* 6. Register Button */}
+                    {/* 5. Register Button */}
                     <button
                       type="submit"
                       disabled={isSubmitting}

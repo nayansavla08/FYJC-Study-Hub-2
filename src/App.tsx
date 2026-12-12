@@ -361,8 +361,17 @@ function hasLocalAuthCandidate(): boolean {
   return false;
 }
 
+function getInitialAuthMode(): AuthMode {
+  if (typeof window === 'undefined') return 'register';
+  const searchParams = new URLSearchParams(window.location.search);
+  const hash = window.location.hash.toLowerCase();
+  const modeParam = (searchParams.get('mode') || '').trim().toLowerCase();
+  if (modeParam === 'login' || hash === '#login') return 'login';
+  return 'register';
+}
+
 function MainPortalApp() {
-  const [mode, setMode] = useState<AuthMode>('register');
+  const [mode, setMode] = useState<AuthMode>(() => getInitialAuthMode());
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
   const [authErrorNotice, setAuthErrorNotice] = useState<string | null>(null);
@@ -473,7 +482,7 @@ function MainPortalApp() {
           setMode('login');
           if (verifiedOk || cb.type === 'signup' || cb.type === 'email') {
             setAuthSuccessNotice(
-              'Email verified successfully! Please enter your Email ID and Password to Login.'
+              'Your email verification is successful. Please Login now and complete your profile.'
             );
           } else {
             setAuthErrorNotice(

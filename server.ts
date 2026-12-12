@@ -4646,6 +4646,18 @@ async function startServer(): Promise<void> {
         signupUrl.searchParams.set('redirect_to', emailRedirectTo);
       }
 
+      const signUpPayload: Record<string, unknown> = {
+        email,
+        password,
+      };
+      if (fullName || firstName || surname) {
+        signUpPayload.data = {
+          full_name: fullName,
+          first_name: firstName,
+          surname,
+        };
+      }
+
       const supabaseRes = await fetch(signupUrl.toString(), {
         method: 'POST',
         headers: {
@@ -4653,15 +4665,7 @@ async function startServer(): Promise<void> {
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          email,
-          password,
-          data: {
-            full_name: fullName,
-            first_name: firstName,
-            surname,
-          },
-        }),
+        body: JSON.stringify(signUpPayload),
       });
 
       const rawText = await supabaseRes.text();
