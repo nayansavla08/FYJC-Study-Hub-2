@@ -48,7 +48,7 @@ export default defineConfig((): UserConfig => {
           },
           minify: {
             compress: {
-              dropConsole: true,
+              dropConsole: false,
               dropDebugger: true,
               unused: true,
               joinVars: true,

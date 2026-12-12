@@ -567,73 +567,321 @@ export function subscribeRulesRegulations(onUpdate: () => void): () => void {
   };
 }
 
+export interface RegistrationResult {
+  ok: boolean;
+  message: string;
+  requiresEmailVerification?: boolean;
+  autoLoggedIn?: boolean;
+  student?: StudentProfile;
+}
+
 export async function registerStudent(
   payload: RegistrationPayload
-): Promise<{ ok: boolean; message: string; student?: StudentProfile }> {
-  const { fetchAccessControlStatus } = await import('./accessControl');
-  const gate = await fetchAccessControlStatus();
-  if (gate.isFrozen) {
+): Promise<RegistrationResult> {
+  if (!supabase || !isSupabaseConfigured) {
+    console.error('[Supabase Registration] Client not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.', {
+      hasUrl: Boolean(supabaseUrl),
+      hasAnonKey: Boolean(supabaseAnonKey),
+    });
     return {
       ok: false,
-      message: 'Registration is closed',
-    };
-  }
-  if (gate.limitReached) {
-    return {
-      ok: false,
-      message: 'Registration Closed. 700 Seats Full.',
+      message: 'Registration service is not configured. Please contact Admin.',
     };
   }
 
-  const trimmedName = (payload.fullName || '').trim();
+  const trimmedName = (payload.fullName || '').trim().replace(/\s+/g, ' ');
   const nameParts = trimmedName.split(/\s+/).filter(Boolean);
   const firstName = nameParts[0] || '';
   const surname = nameParts.slice(1).join(' ');
   const normalizedEmail = payload.email.trim().toLowerCase();
+
+  if (!trimmedName) {
+    return {
+      ok: false,
+      message: 'Please enter your full name.',
+    };
+  }
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return {
+      ok: false,
+      message: 'Please enter a valid email ID.',
+    };
+  }
+  if (!payload.password || payload.password.length < 6) {
+    return {
+      ok: false,
+      message: 'Password must be at least 6 characters long.',
+    };
+  }
+
   const emailRedirectTo =
     typeof window !== 'undefined' ? window.location.origin : undefined;
 
+  // 1. Pre-check One Email = One Account Only (best-effort RPC; non-blocking if unavailable)
   try {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email: normalizedEmail,
-        password: payload.password,
-        fullName: trimmedName,
-        firstName,
-        surname,
+    const dupRes = await supabase.rpc('check_email_already_registered', {
+      p_email: normalizedEmail,
+    });
+    if (dupRes.error) {
+      console.log('[Supabase Registration] Duplicate email pre-check skipped:', dupRes.error.message);
+    } else if (dupRes.data === true) {
+      return {
+        ok: false,
+        message: 'This Email ID is already registered. Please Login.',
+      };
+    }
+  } catch (preCheckErr) {
+    console.log('[Supabase Registration] Duplicate email pre-check warning:', preCheckErr);
+  }
+
+  const ensureProfileRow = async (
+    userId: string,
+    hasActiveSession: boolean
+  ): Promise<Record<string, unknown> | null> => {
+    if (hasActiveSession) {
+      try {
+        const upsertRes = await supabase
+          .from('profiles')
+          .upsert(
+            [
+              {
+                id: userId,
+                email: normalizedEmail,
+                first_name: firstName,
+                surname,
+                division: '',
+                batch: '',
+                roll_no: '',
+                seat_no: '',
+                phone: '',
+                role: 'student',
+                approval_status: 'pending',
+                is_blocked: false,
+                license_status: 'awaiting',
+                profile_completed: false,
+                profile_locked: false,
+                is_profile_saved: false,
+              },
+            ],
+            { onConflict: 'id', ignoreDuplicates: true }
+          )
+          .select()
+          .maybeSingle();
+
+        if (!upsertRes.error && upsertRes.data) {
+          return upsertRes.data as Record<string, unknown>;
+        }
+        if (upsertRes.error) {
+          console.log('[Supabase Registration] Direct profile upsert note:', upsertRes.error.message);
+        }
+      } catch (upsertEx) {
+        console.log('[Supabase Registration] Direct profile upsert exception:', upsertEx);
+      }
+    }
+
+    try {
+      const rpcRes = await supabase.rpc('ensure_student_profile_after_signup', {
+        p_user_id: userId,
+        p_email: normalizedEmail,
+        p_first_name: firstName,
+        p_surname: surname,
+      });
+      if (rpcRes.error) {
+        console.log('[Supabase Registration] ensure_student_profile_after_signup note:', rpcRes.error.message);
+      }
+    } catch (rpcEx) {
+      console.log('[Supabase Registration] ensure_student_profile_after_signup exception:', rpcEx);
+    }
+
+    if (hasActiveSession) {
+      const retry = await fetchVerifiedProfileRow(supabase, userId, normalizedEmail);
+      return retry.row;
+    }
+    return null;
+  };
+
+  try {
+    // 2. Direct Supabase Auth signUp() call for public & anonymous visitors
+    const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+      email: normalizedEmail,
+      password: payload.password,
+      options: {
         emailRedirectTo,
-      }),
+        data: {
+          full_name: trimmedName,
+          first_name: firstName,
+          surname,
+          role: 'student',
+        },
+      },
     });
 
-    const data = (await res.json()) as {
-      ok?: boolean;
-      message?: string;
-    };
+    if (signUpError) {
+      const rawMsg = (signUpError.message || '').trim();
+      const rawCode = ((signUpError as { code?: string }).code || '').trim();
+      console.error('[Supabase Registration Error]', {
+        message: rawMsg,
+        code: rawCode,
+        status: signUpError.status,
+      });
 
-    if (!res.ok || !data.ok) {
+      if (
+        rawCode === 'user_already_exists' ||
+        /already\s*registered|already\s*exists|email.*already|duplicate/i.test(rawMsg)
+      ) {
+        return {
+          ok: false,
+          message: 'This Email ID is already registered. Please Login.',
+        };
+      }
+
+      // If confirmation email failed to send, check whether account was still created and allow login
+      const isEmailSendFailure =
+        /error sending confirmation|confirmation email|smtp|mailer|send.*email|email_send/i.test(
+          rawMsg
+        ) || rawCode === 'unexpected_failure';
+
+      if (isEmailSendFailure) {
+        try {
+          const fallbackSignIn = await supabase.auth.signInWithPassword({
+            email: normalizedEmail,
+            password: payload.password,
+          });
+          if (!fallbackSignIn.error && fallbackSignIn.data.user) {
+            const profileRow = await ensureProfileRow(fallbackSignIn.data.user.id, true);
+            const studentProfile = profileRow
+              ? normalizeStudentRow(profileRow)
+              : normalizeStudentRow({
+                  id: fallbackSignIn.data.user.id,
+                  email: normalizedEmail,
+                  first_name: firstName,
+                  surname,
+                  role: 'student',
+                  approval_status: 'pending',
+                  license_status: 'awaiting',
+                  profile_completed: false,
+                });
+            saveSession({
+              role: 'student',
+              email: studentProfile.email,
+              id: studentProfile.id,
+            });
+            return {
+              ok: true,
+              autoLoggedIn: true,
+              requiresEmailVerification: false,
+              student: studentProfile,
+              message: 'Registration successful! Redirecting to your Dashboard...',
+            };
+          }
+        } catch (fallbackErr) {
+          console.log('[Supabase Registration] Fallback login check note:', fallbackErr);
+        }
+
+        if (/error sending confirmation|confirmation email|smtp|mailer/i.test(rawMsg)) {
+          return {
+            ok: false,
+            message:
+              'Account could not be confirmed by email right now. Please try logging in or ask Admin to check email settings.',
+          };
+        }
+      }
+
+      if (rawCode === 'over_email_send_rate_limit' || /rate limit/i.test(rawMsg)) {
+        return {
+          ok: false,
+          message: 'Too many signup emails sent. Please wait a minute and try again.',
+        };
+      }
+
+      if (/password/i.test(rawMsg) && /6|short|weak|length/i.test(rawMsg)) {
+        return {
+          ok: false,
+          message: 'Password must be at least 6 characters long.',
+        };
+      }
+
+      if (/invalid.*email|unable to validate email/i.test(rawMsg)) {
+        return {
+          ok: false,
+          message: 'Please enter a valid email ID.',
+        };
+      }
+
       return {
         ok: false,
         message: sanitizeErrorMessage(
-          data.message || 'Unable to register account right now.',
-          'Unable to register account right now.'
+          rawMsg,
+          'Could not complete registration. Please check your details and try again.'
         ),
+      };
+    }
+
+    const createdUser = signUpData.user;
+    if (!createdUser) {
+      console.error('[Supabase Registration Error] signUp returned no user and no error.');
+      return {
+        ok: false,
+        message: 'Registration did not return an account. Please try again.',
+      };
+    }
+
+    // Supabase returns identities: [] when an email is already registered (enumeration protection)
+    if (Array.isArray(createdUser.identities) && createdUser.identities.length === 0) {
+      return {
+        ok: false,
+        message: 'This Email ID is already registered. Please Login.',
+      };
+    }
+
+    const hasSession = Boolean(signUpData.session);
+    const profileRow = await ensureProfileRow(createdUser.id, hasSession);
+
+    if (hasSession) {
+      const studentProfile = profileRow
+        ? normalizeStudentRow(profileRow)
+        : normalizeStudentRow({
+            id: createdUser.id,
+            email: normalizedEmail,
+            first_name: firstName,
+            surname,
+            role: 'student',
+            approval_status: 'pending',
+            license_status: 'awaiting',
+            profile_completed: false,
+          });
+
+      saveSession({
+        role: 'student',
+        email: studentProfile.email,
+        id: studentProfile.id,
+      });
+
+      return {
+        ok: true,
+        autoLoggedIn: true,
+        requiresEmailVerification: false,
+        student: studentProfile,
+        message: 'Registration successful! Redirecting to your Dashboard...',
       };
     }
 
     return {
       ok: true,
+      autoLoggedIn: false,
+      requiresEmailVerification: true,
       message:
-        data.message ||
-        'Registration successful! Verification link sent to your Email ID. Please verify your email before logging in.',
+        'Registration successful! Please check your email (including Spam folder) to verify your account.',
     };
-  } catch {
+  } catch (err) {
+    console.error('[Supabase Registration Unexpected Error]', err);
+    const errMsg = err instanceof Error ? err.message : String(err || '');
     return {
       ok: false,
-      message: 'Unable to register account right now. Please try again.',
+      message: sanitizeErrorMessage(
+        errMsg,
+        'Network error during registration. Please check your connection and try again.'
+      ),
     };
   }
 }
@@ -837,13 +1085,6 @@ export async function loginAdminOnly(
   };
 }
 
-function isUserEmailConfirmed(user: {
-  email_confirmed_at?: string | null;
-  confirmed_at?: string | null;
-}): boolean {
-  return Boolean(user.email_confirmed_at || user.confirmed_at);
-}
-
 export async function loginAccount(
   email: string,
   password: string,
@@ -876,6 +1117,7 @@ export async function loginAccount(
     if (authError) {
       const errMsg = authError.message.toLowerCase();
       const errCode = (authError as { code?: string }).code;
+      console.error('[Supabase Login Error]', { message: authError.message, code: errCode });
       if (
         errCode === 'email_not_confirmed' ||
         errMsg.includes('email not confirmed') ||
@@ -883,7 +1125,7 @@ export async function loginAccount(
       ) {
         return {
           ok: false,
-          message: 'Please verify your Email first. Check your Inbox.',
+          message: 'Please verify your Email first. Check your Inbox (including Spam folder).',
         };
       }
       return {
@@ -908,6 +1150,7 @@ export async function loginAccount(
       await fetchVerifiedProfileRow(client, authData.user.id, userEmail);
 
     if (profileError) {
+      console.error('[Supabase Profile Fetch Error]', profileError);
       await client.auth.signOut();
       clearSession();
       return {
@@ -916,8 +1159,21 @@ export async function loginAccount(
       };
     }
 
-    // Bootstrap missing student profile ONLY when auth email is already confirmed
-    if (!profileRow && isUserEmailConfirmed(authData.user)) {
+    // Bootstrap missing student profile when auth sign-in succeeded
+    if (!profileRow) {
+      const metaFullName =
+        typeof authData.user.user_metadata?.full_name === 'string'
+          ? authData.user.user_metadata.full_name.trim()
+          : '';
+      const metaFirst =
+        typeof authData.user.user_metadata?.first_name === 'string'
+          ? authData.user.user_metadata.first_name.trim()
+          : metaFullName.split(/\s+/)[0] || '';
+      const metaSurname =
+        typeof authData.user.user_metadata?.surname === 'string'
+          ? authData.user.user_metadata.surname.trim()
+          : metaFullName.split(/\s+/).slice(1).join(' ');
+
       const insertRes = await client
         .from('profiles')
         .upsert(
@@ -925,14 +1181,16 @@ export async function loginAccount(
             {
               id: authData.user.id,
               email: userEmail,
-              first_name: '',
-              surname: '',
+              first_name: metaFirst,
+              surname: metaSurname,
               division: '',
               roll_no: '',
               phone: '',
               role: 'student',
               profile_completed: false,
               approval_status: 'pending',
+              license_status: 'awaiting',
+              is_blocked: false,
             },
           ],
           { onConflict: 'id', ignoreDuplicates: true }
@@ -943,6 +1201,19 @@ export async function loginAccount(
       if (!insertRes.error && insertRes.data) {
         profileRow = insertRes.data as Record<string, unknown>;
       } else {
+        if (insertRes.error) {
+          console.log('[Supabase Login] Profile upsert fallback to RPC:', insertRes.error.message);
+        }
+        try {
+          await client.rpc('ensure_student_profile_after_signup', {
+            p_user_id: authData.user.id,
+            p_email: userEmail,
+            p_first_name: metaFirst,
+            p_surname: metaSurname,
+          });
+        } catch {
+          // Ignore RPC unavailability
+        }
         const retry = await fetchVerifiedProfileRow(
           client,
           authData.user.id,
@@ -993,7 +1264,7 @@ export async function loginAccount(
       };
     }
 
-    // 4. Student check: require confirmed email first before entering Dashboard
+    // 4. Student check
     if (profileRole !== 'student') {
       await client.auth.signOut();
       clearSession();
@@ -1003,72 +1274,7 @@ export async function loginAccount(
       };
     }
 
-    if (!isUserEmailConfirmed(authData.user)) {
-      await client.auth.signOut();
-      clearSession();
-      return {
-        ok: false,
-        message: 'Please verify your Email first. Check your Inbox.',
-      };
-    }
-
     const studentProfile = normalizeStudentRow(profileRow);
-
-    // 4b. Freeze-period login gate: during freeze, allow ONLY existing pre-freeze registered student (+ Admin above)
-    const { fetchAccessControlStatus, FREEZE_STARTED_ISO } = await import('./accessControl');
-    const gateStatus = await fetchAccessControlStatus();
-    if (gateStatus.isFrozen) {
-      const accessToken = authData.session?.access_token || '';
-      const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
-      const profileCreatedMs = Date.parse(toSafeString(profileRow.created_at));
-      const authCreatedMs = Date.parse(toSafeString(authData.user.created_at));
-      const earliestCreatedMs =
-        Number.isFinite(profileCreatedMs) && Number.isFinite(authCreatedMs)
-          ? Math.min(profileCreatedMs, authCreatedMs)
-          : Number.isFinite(profileCreatedMs)
-          ? profileCreatedMs
-          : authCreatedMs;
-
-      if (
-        !Number.isFinite(earliestCreatedMs) ||
-        earliestCreatedMs > freezeStartedMs
-      ) {
-        await client.auth.signOut();
-        clearSession();
-        return {
-          ok: false,
-          message:
-            'Login is temporarily restricted to the existing registered student and Admin.',
-        };
-      }
-
-      if (accessToken) {
-        try {
-          const eligRes = await fetch('/api/auth/login-eligibility', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-            },
-          });
-          const eligData = (await eligRes.json()) as {
-            allowed?: boolean;
-            message?: string;
-          };
-          if (!eligRes.ok || eligData.allowed === false) {
-            await client.auth.signOut();
-            clearSession();
-            return {
-              ok: false,
-              message:
-                eligData.message ||
-                'Login is temporarily restricted to the existing registered student and Admin.',
-            };
-          }
-        } catch {
-          // If network check fails transiently, client created_at cutoff still applied above
-        }
-      }
-    }
 
     // Always clear stale local/portal caches before evaluating authoritative DB license status
     clearAllPortalCaches();
@@ -1162,7 +1368,7 @@ export async function fetchStudentProfile(
   if (!client) return null;
 
   const { data: authData, error: authError } = await client.auth.getUser();
-  if (authError || !authData.user || !isUserEmailConfirmed(authData.user)) {
+  if (authError || !authData.user) {
     return null;
   }
 
@@ -1181,23 +1387,6 @@ export async function fetchStudentProfile(
   const role = toSafeString(profileRow.role).toLowerCase();
   if (role !== 'student') {
     return null;
-  }
-
-  const { fetchAccessControlStatus, FREEZE_STARTED_ISO } = await import('./accessControl');
-  const gateStatus = await fetchAccessControlStatus();
-  if (gateStatus.isFrozen) {
-    const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
-    const profileCreatedMs = Date.parse(toSafeString(profileRow.created_at));
-    const authCreatedMs = Date.parse(toSafeString(authData.user.created_at));
-    const earliestCreatedMs =
-      Number.isFinite(profileCreatedMs) && Number.isFinite(authCreatedMs)
-        ? Math.min(profileCreatedMs, authCreatedMs)
-        : Number.isFinite(profileCreatedMs)
-        ? profileCreatedMs
-        : authCreatedMs;
-    if (!Number.isFinite(earliestCreatedMs) || earliestCreatedMs > freezeStartedMs) {
-      return null;
-    }
   }
 
   return normalizeStudentRow(profileRow);

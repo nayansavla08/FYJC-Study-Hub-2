@@ -149,20 +149,8 @@ const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
 const REGISTRATION_BANNERS_FILE = path.resolve(DATA_DIR, 'registration-banners.json');
 const REGISTRATION_GATE_FILE = path.resolve(DATA_DIR, 'registration-gate.json');
 
-const FREEZE_UNTIL_ISO = '2026-12-10T00:00:00+05:30';
-const FREEZE_STARTED_ISO = '2026-12-09T14:40:00+05:30';
 const MAX_STUDENT_REGISTRATIONS = 700;
 const DEFAULT_FREEZE_POPUP_ID = 'ad_freeze_registration_notice';
-const LEGACY_200_FREEZE_POPUP_TEXT = [
-  'Registration will start on 12 December 2026 at 9 PM',
-  'Strictly use your Gmail ID, NOT Somaiya Email ID.',
-  'Only 200 entries will be accepted. First 200 registrations will be accepted only.',
-].join('\n');
-const DEFAULT_FREEZE_POPUP_TEXT = [
-  'Registration will start on 12 December 2026 at 9 PM',
-  'Strictly use your Gmail ID, NOT Somaiya Email ID.',
-  'Only 700 entries will be accepted. First 700 registrations will be accepted only.',
-].join('\n');
 
 interface SiteAdvertisementRecord {
   id: string;
@@ -333,22 +321,19 @@ function readAdvertisementStore(): AdvertisementStoreFile {
     ADVERTISEMENTS_FILE,
     null
   );
-  if (existing && existing.initializedDefault && Array.isArray(existing.advertisements)) {
-    let migratedLegacyDefault = false;
+  if (existing && Array.isArray(existing.advertisements)) {
+    let changed = false;
     const cleaned = existing.advertisements
       .filter(
         (item): item is SiteAdvertisementRecord =>
           Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')
       )
       .map((item) => {
-        if (
-          item.id === DEFAULT_FREEZE_POPUP_ID &&
-          item.text.trim() === LEGACY_200_FREEZE_POPUP_TEXT
-        ) {
-          migratedLegacyDefault = true;
+        if (item.id === DEFAULT_FREEZE_POPUP_ID && item.isPublished) {
+          changed = true;
           return {
             ...item,
-            text: DEFAULT_FREEZE_POPUP_TEXT,
+            isPublished: false,
             updatedAt: new Date().toISOString(),
           };
         }
@@ -358,25 +343,15 @@ function readAdvertisementStore(): AdvertisementStoreFile {
       initializedDefault: true,
       advertisements: cleaned,
     };
-    if (migratedLegacyDefault) {
+    if (changed) {
       writeJsonFile(ADVERTISEMENTS_FILE, nextStore);
     }
     return nextStore;
   }
 
-  const nowIso = new Date().toISOString();
   const seeded: AdvertisementStoreFile = {
     initializedDefault: true,
-    advertisements: [
-      {
-        id: DEFAULT_FREEZE_POPUP_ID,
-        text: DEFAULT_FREEZE_POPUP_TEXT,
-        isPublished: true,
-        expiresAt: FREEZE_UNTIL_ISO,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-    ],
+    advertisements: [],
   };
   writeJsonFile(ADVERTISEMENTS_FILE, seeded);
   return seeded;
@@ -435,34 +410,25 @@ function getActiveAdvertisementFromStore(): SiteAdvertisementRecord | null {
 }
 
 const DEFAULT_REG_BANNER_ID = 'banner_registration_closed_default';
-const DEFAULT_REG_BANNER_TEXT =
-  'Registration will start on 12 December 2026 at 9 PM';
-const LEGACY_CLOSED_REG_BANNER_TEXT =
-  'Registration is closed until 12 December 2026, 8:00 PM';
 
 function readRegistrationBannerStore(): RegistrationBannerStoreFile {
   const existing = readJsonFile<Partial<RegistrationBannerStoreFile> | null>(
     REGISTRATION_BANNERS_FILE,
     null
   );
-  if (existing && existing.initializedDefault && Array.isArray(existing.banners)) {
-    let migrated = false;
+  if (existing && Array.isArray(existing.banners)) {
+    let changed = false;
     const cleaned = existing.banners
       .filter(
         (item): item is RegistrationClosedBannerRecord =>
           Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')
       )
       .map((item) => {
-        if (
-          item.id === DEFAULT_REG_BANNER_ID &&
-          item.text.trim() === LEGACY_CLOSED_REG_BANNER_TEXT
-        ) {
-          migrated = true;
+        if (item.id === DEFAULT_REG_BANNER_ID && item.isPublished) {
+          changed = true;
           return {
             ...item,
-            text: DEFAULT_REG_BANNER_TEXT,
-            bannerDate: '2026-12-12',
-            bannerTime: '21:00',
+            isPublished: false,
             updatedAt: new Date().toISOString(),
           };
         }
@@ -472,26 +438,15 @@ function readRegistrationBannerStore(): RegistrationBannerStoreFile {
       initializedDefault: true,
       banners: cleaned,
     };
-    if (migrated) {
+    if (changed) {
       writeJsonFile(REGISTRATION_BANNERS_FILE, nextStore);
     }
     return nextStore;
   }
 
-  const nowIso = new Date().toISOString();
   const seeded: RegistrationBannerStoreFile = {
     initializedDefault: true,
-    banners: [
-      {
-        id: DEFAULT_REG_BANNER_ID,
-        text: DEFAULT_REG_BANNER_TEXT,
-        bannerDate: '2026-12-12',
-        bannerTime: '21:00',
-        isPublished: true,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-    ],
+    banners: [],
   };
   writeJsonFile(REGISTRATION_BANNERS_FILE, seeded);
   return seeded;
@@ -616,8 +571,6 @@ async function fetchSupabaseRegistrationGate(bypassCache = false): Promise<{
 
 async function computeAuthoritativeAccessStatus(bypassCache = false): Promise<{
   serverNow: string;
-  freezeUntil: string;
-  freezeStartedCutoff: string;
   isFrozen: boolean;
   registeredCount: number;
   maxStudents: number;
@@ -626,36 +579,22 @@ async function computeAuthoritativeAccessStatus(bypassCache = false): Promise<{
   message: string;
 }> {
   const nowMs = Date.now();
-  const freezeUntilMs = Date.parse(FREEZE_UNTIL_ISO);
-  const isFrozenByServerClock = nowMs < freezeUntilMs;
   const localLedger = readRegistrationGateLedger();
   const remoteGate = await fetchSupabaseRegistrationGate(bypassCache);
 
   const registeredCount =
     typeof remoteGate?.registeredCount === 'number'
       ? remoteGate.registeredCount
-      : 1 + localLedger.trackedEmails.length;
-  const limitReached = registeredCount >= MAX_STUDENT_REGISTRATIONS;
-  const isFrozen = isFrozenByServerClock;
-  const canRegister = !isFrozen && !limitReached;
-
-  let message = 'Registration is open';
-  if (isFrozen) {
-    message = 'Registration is closed';
-  } else if (limitReached) {
-    message = 'Registration Closed. 700 Seats Full.';
-  }
+      : localLedger.trackedEmails.length;
 
   return {
     serverNow: new Date(nowMs).toISOString(),
-    freezeUntil: FREEZE_UNTIL_ISO,
-    freezeStartedCutoff: FREEZE_STARTED_ISO,
-    isFrozen,
+    isFrozen: false,
     registeredCount,
     maxStudents: MAX_STUDENT_REGISTRATIONS,
-    limitReached,
-    canRegister,
-    message,
+    limitReached: false,
+    canRegister: true,
+    message: 'Registration is open',
   };
 }
 
@@ -4618,29 +4557,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/register', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!checkAuthRateLimit(req, 'auth_register', 20)) {
+    if (!checkAuthRateLimit(req, 'auth_register', 30)) {
       res.status(429).json({
         ok: false,
         message: 'Too many registration attempts. Please try again later.',
-      });
-      return;
-    }
-
-    const status = await computeAuthoritativeAccessStatus(true);
-    if (status.isFrozen) {
-      res.status(403).json({
-        ok: false,
-        frozen: true,
-        message: 'Registration is closed',
-      });
-      return;
-    }
-
-    if (status.limitReached) {
-      res.status(403).json({
-        ok: false,
-        limitReached: true,
-        message: 'Registration Closed. 700 Seats Full.',
       });
       return;
     }
@@ -4802,14 +4722,18 @@ async function startServer(): Promise<void> {
 
       recordTrackedStudentRegistration(email);
       cachedRemoteGate = null;
+      const hasSession = Boolean(parsed.session);
       res.json({
         ok: true,
         user: parsed.user ?? null,
         session: parsed.session ?? null,
-        message:
-          'Verification link sent to your Email ID. Check your inbox (Subject: "Verify Your Email to Get Started") and click the verification link before logging in.',
+        requiresEmailVerification: !hasSession,
+        message: hasSession
+          ? 'Registration successful! Redirecting to your Dashboard...'
+          : 'Registration successful! Please check your email (including Spam folder) to verify your account.',
       });
-    } catch {
+    } catch (err) {
+      console.error('[Server][Register Error]', err);
       res.status(502).json({
         ok: false,
         message: 'Unable to reach account registration service.',
@@ -4824,119 +4748,7 @@ async function startServer(): Promise<void> {
       res.status(401).json({ ok: false, allowed: false, message: 'Unauthorized' });
       return;
     }
-
-    const status = await computeAuthoritativeAccessStatus();
-    if (!status.isFrozen) {
-      res.json({ ok: true, allowed: true, isFrozen: false });
-      return;
-    }
-
-    if (
-      !SUPABASE_URL ||
-      !SUPABASE_ANON_KEY ||
-      SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
-      SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
-    ) {
-      res.status(403).json({
-        ok: false,
-        allowed: false,
-        isFrozen: status.isFrozen,
-        message: 'Login verification service unavailable during freeze.',
-      });
-      return;
-    }
-
-    try {
-      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
-      const authRes = await fetch(`${baseUrl}/auth/v1/user`, {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!authRes.ok) {
-        res.status(401).json({
-          ok: false,
-          allowed: false,
-          message: 'Invalid Login Details',
-        });
-        return;
-      }
-
-      const authUser = (await authRes.json()) as {
-        id?: string;
-        email?: string;
-        created_at?: string;
-      };
-      const userId = authUser?.id || '';
-      const userEmail = (authUser?.email || '').trim().toLowerCase();
-      const effectiveAdminEmail = getEffectiveAdminEmail();
-
-      if (effectiveAdminEmail && userEmail === effectiveAdminEmail) {
-        res.json({ ok: true, allowed: true, role: 'super_admin' });
-        return;
-      }
-
-      let profileRole = 'student';
-      let profileCreatedAt = authUser.created_at || '';
-
-      if (userId) {
-        const profRes = await fetch(
-          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=role,created_at&limit=1`,
-          {
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
-        if (profRes.ok) {
-          const rows = (await profRes.json()) as Array<{
-            role?: string;
-            created_at?: string;
-          }>;
-          if (rows[0]) {
-            profileRole = (rows[0].role || 'student').trim().toLowerCase();
-            if (rows[0].created_at) {
-              profileCreatedAt = rows[0].created_at;
-            }
-          }
-        }
-      }
-
-      if (profileRole === 'admin' || profileRole === 'super_admin') {
-        res.json({ ok: true, allowed: true, role: profileRole });
-        return;
-      }
-
-      const freezeStartedMs = Date.parse(FREEZE_STARTED_ISO);
-      const accountCreatedMs = Date.parse(profileCreatedAt || '');
-      const authCreatedMs = Date.parse(authUser.created_at || '');
-      const effectiveCreatedMs =
-        Number.isFinite(authCreatedMs) && Number.isFinite(accountCreatedMs)
-          ? Math.min(authCreatedMs, accountCreatedMs)
-          : Number.isFinite(accountCreatedMs)
-          ? accountCreatedMs
-          : authCreatedMs;
-
-      if (!Number.isFinite(effectiveCreatedMs) || effectiveCreatedMs > freezeStartedMs) {
-        res.status(403).json({
-          ok: false,
-          allowed: false,
-          message:
-            'Login is temporarily restricted to the existing registered student and Admin.',
-        });
-        return;
-      }
-
-      res.json({ ok: true, allowed: true, role: 'student' });
-    } catch {
-      res.status(403).json({
-        ok: false,
-        allowed: false,
-        message: 'Unable to verify login access right now.',
-      });
-    }
+    res.json({ ok: true, allowed: true, isFrozen: false });
   });
 
   app.get('/api/advertisement/active', (_req: Request, res: Response) => {

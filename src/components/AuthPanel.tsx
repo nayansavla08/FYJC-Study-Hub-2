@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Shield,
   ShieldCheck,
   Star,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -20,24 +21,10 @@ import {
   type AuthActionResult,
 } from '../lib/supabase';
 import {
-  fetchAccessControlStatus,
-  getInitialAccessControlStatus,
-  getMillisecondsUntilAutoUnfreeze,
-  type AccessControlStatus,
-} from '../lib/accessControl';
-import {
   fetchActiveAdvertisement,
-  getFallbackFreezeAdvertisement,
   subscribeAdvertisementUpdates,
   type SiteAdvertisement,
 } from '../lib/advertisements';
-import {
-  DEFAULT_REGISTRATION_BANNER_ID,
-  fetchActiveRegistrationBanner,
-  getFallbackRegistrationBanner,
-  subscribeRegistrationBannerUpdates,
-  type RegistrationClosedBanner,
-} from '../lib/registrationBanners';
 import AdvertisementPopupModal from './AdvertisementPopupModal';
 
 export type AuthMode = 'register' | 'login';
@@ -66,7 +53,8 @@ export default function AuthPanel({
   onClearExternalSuccess,
 }: AuthPanelProps) {
 
-  // Registration state (Strict Order: Email ID -> Password -> Confirm Password -> Terms -> Register Now -> Email Verification Notice)
+  // Registration state (Name -> Email ID -> Password -> Confirm Password -> I Agree -> Register)
+  const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
@@ -105,26 +93,13 @@ export default function AuthPanel({
   const [adminError, setAdminError] = useState('');
   const [adminSubmitting, setAdminSubmitting] = useState(false);
 
-  // Temporary access control & popup advertisement state
-  const [accessStatus, setAccessStatus] = useState<AccessControlStatus>(() =>
-    getInitialAccessControlStatus()
-  );
-  const [activeAd, setActiveAd] = useState<SiteAdvertisement | null>(() =>
-    getFallbackFreezeAdvertisement()
-  );
-  const [activeBanner, setActiveBanner] = useState<RegistrationClosedBanner | null>(() =>
-    getFallbackRegistrationBanner()
-  );
+  // Optional Admin-published popup advertisement state (no registration freeze)
+  const [activeAd, setActiveAd] = useState<SiteAdvertisement | null>(null);
   const [popupDismissed, setPopupDismissed] = useState(false);
   const [showPopup, setShowPopup] = useState(false);
-  const registerFormRef = useRef<HTMLFormElement | null>(null);
-
-  const isRegistrationLocked =
-    accessStatus.isFrozen || accessStatus.limitReached;
 
   useEffect(() => {
     let active = true;
-    let unfreezeTimerId: number | null = null;
     let adExpireTimerId: number | null = null;
     const popupDelayTimerId = window.setTimeout(() => {
       if (active) {
@@ -132,30 +107,15 @@ export default function AuthPanel({
       }
     }, 6000);
 
-    const loadGateAndAd = async () => {
-      const [status, adRes, banner] = await Promise.all([
-        fetchAccessControlStatus(),
-        fetchActiveAdvertisement(),
-        fetchActiveRegistrationBanner(),
-      ]);
+    const loadAd = async () => {
+      const adRes = await fetchActiveAdvertisement();
       if (!active) return;
 
-      setAccessStatus(status);
       setActiveAd(adRes.advertisement);
-      setActiveBanner(banner);
-
-      const remainingMs = getMillisecondsUntilAutoUnfreeze(status.clockOffsetMs);
-      if (remainingMs !== null && remainingMs > 0) {
-        const cappedDelay = Math.min(remainingMs + 250, 2_147_483_000);
-        unfreezeTimerId = window.setTimeout(() => {
-          void loadGateAndAd();
-        }, cappedDelay);
-      }
 
       if (adRes.advertisement?.expiresAt) {
         const expMs = Date.parse(adRes.advertisement.expiresAt);
-        const nowAdjusted = Date.now() + status.clockOffsetMs;
-        const adRemaining = expMs - nowAdjusted;
+        const adRemaining = expMs - adRes.serverNowMs;
         if (Number.isFinite(adRemaining) && adRemaining > 0) {
           const cappedAdDelay = Math.min(adRemaining + 250, 2_147_483_000);
           adExpireTimerId = window.setTimeout(() => {
@@ -167,7 +127,7 @@ export default function AuthPanel({
       }
     };
 
-    void loadGateAndAd();
+    void loadAd();
     const unsubAd = subscribeAdvertisementUpdates(() => {
       void fetchActiveAdvertisement().then((fresh) => {
         if (!active) return;
@@ -178,100 +138,13 @@ export default function AuthPanel({
       });
     });
 
-    const refreshLiveBanner = () => {
-      void fetchActiveRegistrationBanner().then((freshBanner) => {
-        if (active) {
-          setActiveBanner(freshBanner);
-        }
-      });
-    };
-
-    const unsubBanner = subscribeRegistrationBannerUpdates(refreshLiveBanner);
-    const pollBannerId = window.setInterval(refreshLiveBanner, 8000);
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        refreshLiveBanner();
-      }
-    };
-    window.addEventListener('focus', refreshLiveBanner);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-
     return () => {
       active = false;
       window.clearTimeout(popupDelayTimerId);
-      window.clearInterval(pollBannerId);
-      window.removeEventListener('focus', refreshLiveBanner);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-      if (unfreezeTimerId !== null) window.clearTimeout(unfreezeTimerId);
       if (adExpireTimerId !== null) window.clearTimeout(adExpireTimerId);
       unsubAd();
-      unsubBanner();
     };
   }, []);
-
-  // Anti-Inspect-Element DOM Lock: immediately revert any attribute/value tampering on frozen registration form
-  useEffect(() => {
-    if (!isRegistrationLocked || mode !== 'register') return;
-    const formEl = registerFormRef.current;
-    if (!formEl) return;
-
-    const enforceLockedDom = () => {
-      const targetIds = ['reg-email', 'reg-password', 'reg-confirm'];
-      for (const id of targetIds) {
-        const el = formEl.querySelector(`#${id}`) as HTMLInputElement | null;
-        if (!el) continue;
-        if (!el.disabled) el.disabled = true;
-        if (!el.readOnly) el.readOnly = true;
-        if (el.value !== '') el.value = '';
-      }
-      const termsEl = formEl.querySelector('#terms-checkbox') as HTMLInputElement | null;
-      if (termsEl) {
-        if (!termsEl.disabled) termsEl.disabled = true;
-        if (termsEl.checked) termsEl.checked = false;
-      }
-      const submitEl = formEl.querySelector('button[type="submit"]') as HTMLButtonElement | null;
-      if (submitEl && !submitEl.disabled) {
-        submitEl.disabled = true;
-      }
-    };
-
-    enforceLockedDom();
-
-    const observer = new MutationObserver(() => {
-      enforceLockedDom();
-      setRegEmail('');
-      setRegPassword('');
-      setRegConfirmPassword('');
-      setAgreedTerms(false);
-    });
-
-    observer.observe(formEl, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['disabled', 'readonly', 'value', 'checked'],
-    });
-
-    const onTamperInput = (ev: Event) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      enforceLockedDom();
-      setRegEmail('');
-      setRegPassword('');
-      setRegConfirmPassword('');
-      setAgreedTerms(false);
-      setRegError(
-        accessStatus.isFrozen
-          ? 'Registration is closed'
-          : 'Registration Closed. 700 Seats Full.'
-      );
-    };
-
-    formEl.addEventListener('input', onTamperInput, true);
-    return () => {
-      observer.disconnect();
-      formEl.removeEventListener('input', onTamperInput, true);
-    };
-  }, [isRegistrationLocked, accessStatus.isFrozen, mode]);
 
   const switchMode = (target: AuthMode) => {
     setRegError('');
@@ -287,28 +160,17 @@ export default function AuthPanel({
   const handleRegisterSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setRegError('');
+    onClearExternalError?.();
+    onClearExternalSuccess?.();
 
-    const liveStatus = await fetchAccessControlStatus();
-    setAccessStatus(liveStatus);
-    if (liveStatus.isFrozen) {
-      setRegEmail('');
-      setRegPassword('');
-      setRegConfirmPassword('');
-      setAgreedTerms(false);
-      setRegError('Registration is closed');
-      return;
-    }
-    if (liveStatus.limitReached) {
-      setRegEmail('');
-      setRegPassword('');
-      setRegConfirmPassword('');
-      setAgreedTerms(false);
-      setRegError('Registration Closed. 700 Seats Full.');
-      return;
-    }
-
+    const trimmedName = regName.trim().replace(/\s+/g, ' ');
     const normalizedEmail = regEmail.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+
+    if (!trimmedName) {
+      setRegError('Please enter your full name.');
+      return;
+    }
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setRegError('Please enter a valid email ID.');
       return;
     }
@@ -328,24 +190,44 @@ export default function AuthPanel({
     setIsSubmitting(true);
     try {
       const result = await registerStudent({
+        fullName: trimmedName,
         email: normalizedEmail,
         password: regPassword,
         className: '',
         phone: '',
       });
       if (!result.ok) {
-        setRegError(result.message || 'Unable to register account right now.');
+        setRegError(result.message || 'Could not register account. Please try again.');
         return;
       }
 
-      setPendingVerifyEmail(normalizedEmail);
-      setVerifyNotice(
-        result.message ||
-          'Verification link sent to your Email ID. Please verify your email before logging in.'
-      );
+      setRegName('');
+      setRegEmail('');
       setRegPassword('');
       setRegConfirmPassword('');
       setAgreedTerms(false);
+
+      // If email confirmation is disabled / auto-confirmed, open Dashboard smoothly
+      if (result.autoLoggedIn && result.student && onLoginSuccess) {
+        onLoginSuccess({
+          ok: true,
+          role: 'student',
+          message: result.message,
+          student: result.student,
+        });
+        return;
+      }
+
+      // Smoothly redirect to Login page with clear verification guidance
+      setPendingVerifyEmail(null);
+      setVerifyNotice('');
+      setLoginEmail(normalizedEmail);
+      setLoginError('');
+      setLoginSuccessMsg(
+        result.message ||
+          'Registration successful! Please check your email (including Spam folder) to verify your account.'
+      );
+      onToggleMode('login');
     } finally {
       setIsSubmitting(false);
     }
@@ -355,6 +237,7 @@ export default function AuthPanel({
     const emailToPrefill = pendingVerifyEmail || regEmail.trim().toLowerCase();
     setPendingVerifyEmail(null);
     setVerifyNotice('');
+    setRegName('');
     setRegEmail('');
     setRegError('');
     setLoginError('');
@@ -362,7 +245,7 @@ export default function AuthPanel({
       setLoginEmail(emailToPrefill);
     }
     setLoginSuccessMsg(
-      'Once you click the verification link in your inbox, enter your password below to log in.'
+      'Registration successful! Please check your email (including Spam folder) to verify your account.'
     );
     onToggleMode('login');
   };
@@ -636,37 +519,13 @@ export default function AuthPanel({
                     </button>
                   </div>
                 ) : mode === 'register' ? (
-                  /* REGISTRATION FORM — STRICT ORDER:
-                     1. Email ID -> 2. Password (+ Confirm) -> 3. Terms -> 4. Register Now -> 5. Verify Email */
+                  /* REGISTRATION FORM — 24x7 Open:
+                     Name -> Email ID -> Password -> Confirm Password -> I Agree -> Register */
                   <form
-                    ref={registerFormRef}
                     onSubmit={handleRegisterSubmit}
                     noValidate
                     className="space-y-2 lg:space-y-2.5"
                   >
-                    {accessStatus.limitReached ? (
-                      <div
-                        role="status"
-                        className="flex items-center gap-2 text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-lg px-3 py-1.5"
-                      >
-                        <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                        <span>Registration Closed. 700 Seats Full.</span>
-                      </div>
-                    ) : (
-                      activeBanner &&
-                      activeBanner.text.trim() &&
-                      (accessStatus.isFrozen ||
-                        activeBanner.id !== DEFAULT_REGISTRATION_BANNER_ID) && (
-                        <div
-                          role="status"
-                          className="flex items-center gap-2 text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-lg px-3 py-1.5"
-                        >
-                          <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                          <span>{activeBanner.text}</span>
-                        </div>
-                      )
-                    )}
-
                     {regError && (
                       <div
                         role="status"
@@ -677,14 +536,28 @@ export default function AuthPanel({
                       </div>
                     )}
 
-                    {/* 1. Email ID */}
-                    <div
-                      className={`group border-b border-white/25 transition-colors ${
-                        isRegistrationLocked
-                          ? 'opacity-55 cursor-not-allowed'
-                          : 'focus-within:border-cyan-400'
-                      }`}
-                    >
+                    {/* 1. Full Name */}
+                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
+                      <label htmlFor="reg-name" className="block text-[10px] font-medium text-slate-300/80">
+                        Name
+                      </label>
+                      <div className="flex items-center gap-2 pb-1">
+                        <User className="w-3.5 h-3.5 text-slate-400 group-focus-within:text-cyan-300 shrink-0" />
+                        <input
+                          id="reg-name"
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={regName}
+                          onChange={(e) => setRegName(e.target.value)}
+                          placeholder="Enter your full name"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* 2. Email ID */}
+                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-email" className="block text-[10px] font-medium text-slate-300/80">
                         Email ID
                       </label>
@@ -695,31 +568,16 @@ export default function AuthPanel({
                           type="email"
                           required
                           autoComplete="email"
-                          disabled={isRegistrationLocked}
-                          readOnly={isRegistrationLocked}
-                          tabIndex={isRegistrationLocked ? -1 : undefined}
-                          value={isRegistrationLocked ? '' : regEmail}
-                          onChange={(e) => {
-                            if (!isRegistrationLocked) setRegEmail(e.target.value);
-                          }}
-                          placeholder={
-                            isRegistrationLocked
-                              ? 'Registration frozen'
-                              : 'Enter your email ID'
-                          }
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none disabled:cursor-not-allowed"
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          placeholder="Enter your email ID"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
                         />
                       </div>
                     </div>
 
-                    {/* 2. Password */}
-                    <div
-                      className={`group border-b border-white/25 transition-colors ${
-                        isRegistrationLocked
-                          ? 'opacity-55 cursor-not-allowed'
-                          : 'focus-within:border-cyan-400'
-                      }`}
-                    >
+                    {/* 3. Password */}
+                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-password" className="block text-[10px] font-medium text-slate-300/80">
                         Password
                       </label>
@@ -730,42 +588,24 @@ export default function AuthPanel({
                           type={showRegPassword ? 'text' : 'password'}
                           required
                           autoComplete="new-password"
-                          disabled={isRegistrationLocked}
-                          readOnly={isRegistrationLocked}
-                          tabIndex={isRegistrationLocked ? -1 : undefined}
-                          value={isRegistrationLocked ? '' : regPassword}
-                          onChange={(e) => {
-                            if (!isRegistrationLocked) setRegPassword(e.target.value);
-                          }}
-                          placeholder={
-                            isRegistrationLocked
-                              ? 'Registration frozen'
-                              : 'Create a strong password'
-                          }
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none disabled:cursor-not-allowed"
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="Create a strong password (min 6 chars)"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
                         />
                         <button
                           type="button"
-                          disabled={isRegistrationLocked}
-                          onClick={() => {
-                            if (!isRegistrationLocked) setShowRegPassword((v) => !v);
-                          }}
+                          onClick={() => setShowRegPassword((v) => !v)}
                           aria-label={showRegPassword ? 'Hide password' : 'Show password'}
-                          className="text-slate-400 hover:text-white p-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
                         >
                           {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     </div>
 
-                    {/* Confirm Password */}
-                    <div
-                      className={`group border-b border-white/25 transition-colors ${
-                        isRegistrationLocked
-                          ? 'opacity-55 cursor-not-allowed'
-                          : 'focus-within:border-cyan-400'
-                      }`}
-                    >
+                    {/* 4. Confirm Password */}
+                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
                       <label htmlFor="reg-confirm" className="block text-[10px] font-medium text-slate-300/80">
                         Confirm Password
                       </label>
@@ -776,28 +616,16 @@ export default function AuthPanel({
                           type={showRegConfirm ? 'text' : 'password'}
                           required
                           autoComplete="new-password"
-                          disabled={isRegistrationLocked}
-                          readOnly={isRegistrationLocked}
-                          tabIndex={isRegistrationLocked ? -1 : undefined}
-                          value={isRegistrationLocked ? '' : regConfirmPassword}
-                          onChange={(e) => {
-                            if (!isRegistrationLocked) setRegConfirmPassword(e.target.value);
-                          }}
-                          placeholder={
-                            isRegistrationLocked
-                              ? 'Registration frozen'
-                              : 'Confirm your password'
-                          }
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none disabled:cursor-not-allowed"
+                          value={regConfirmPassword}
+                          onChange={(e) => setRegConfirmPassword(e.target.value)}
+                          placeholder="Confirm your password"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
                         />
                         <button
                           type="button"
-                          disabled={isRegistrationLocked}
-                          onClick={() => {
-                            if (!isRegistrationLocked) setShowRegConfirm((v) => !v);
-                          }}
+                          onClick={() => setShowRegConfirm((v) => !v)}
                           aria-label={showRegConfirm ? 'Hide confirm password' : 'Show confirm password'}
-                          className="text-slate-400 hover:text-white p-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
                         >
                           {showRegConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                         </button>
@@ -815,17 +643,14 @@ export default function AuthPanel({
                       </div>
                     </div>
 
-                    {/* 3. Terms and Conditions */}
+                    {/* 5. Terms and Conditions */}
                     <div className="flex items-center gap-2 pt-0.5">
                       <input
                         id="terms-checkbox"
                         type="checkbox"
-                        disabled={isRegistrationLocked}
-                        checked={isRegistrationLocked ? false : agreedTerms}
-                        onChange={(e) => {
-                          if (!isRegistrationLocked) setAgreedTerms(e.target.checked);
-                        }}
-                        className="w-3.5 h-3.5 rounded border-white/30 bg-white/10 accent-cyan-400 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                        checked={agreedTerms}
+                        onChange={(e) => setAgreedTerms(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-white/30 bg-white/10 accent-cyan-400 cursor-pointer shrink-0"
                       />
                       <label htmlFor="terms-checkbox" className="text-[11px] sm:text-xs text-slate-200 select-none">
                         I agree to{' '}
@@ -839,26 +664,14 @@ export default function AuthPanel({
                       </label>
                     </div>
 
-                    {/* 4. Register Now */}
+                    {/* 6. Register Button */}
                     <button
                       type="submit"
-                      disabled={isSubmitting || isRegistrationLocked}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed whitespace-nowrap"
+                      disabled={isSubmitting}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-65 whitespace-nowrap"
                     >
-                      <span>
-                        {accessStatus.isFrozen
-                          ? 'Registration will begin soon'
-                          : accessStatus.limitReached
-                          ? 'Registration Closed. 700 Seats Full.'
-                          : isSubmitting
-                          ? 'Registering...'
-                          : 'Register Now'}
-                      </span>
-                      {isRegistrationLocked ? (
-                        <Lock className="w-4 h-4" />
-                      ) : (
-                        <ArrowRight className="w-4 h-4" />
-                      )}
+                      <span>{isSubmitting ? 'Registering...' : 'Register'}</span>
+                      <ArrowRight className="w-4 h-4" />
                     </button>
 
                     {/* 5. Verify email hint & Login Switch */}
@@ -1226,9 +1039,7 @@ export default function AuthPanel({
             <button
               type="button"
               onClick={() => {
-                if (!isRegistrationLocked) {
-                  setAgreedTerms(true);
-                }
+                setAgreedTerms(true);
                 setShowTermsModal(false);
               }}
               className="mt-6 w-full rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-sm font-semibold text-white btn-3d-glow cursor-pointer whitespace-nowrap"

@@ -1,11 +1,7 @@
-export const FREEZE_UNTIL_ISO = '2026-12-10T00:00:00+05:30';
-export const FREEZE_STARTED_ISO = '2026-12-09T14:40:00+05:30';
 export const MAX_STUDENT_REGISTRATIONS = 700;
 
 export interface AccessControlStatus {
   serverNow: string;
-  freezeUntil: string;
-  freezeStartedCutoff: string;
   isFrozen: boolean;
   registeredCount: number;
   maxStudents: number;
@@ -15,24 +11,19 @@ export interface AccessControlStatus {
   clockOffsetMs: number;
 }
 
-export function isFrozenAtTimestamp(nowMs = Date.now()): boolean {
-  const freezeUntilMs = Date.parse(FREEZE_UNTIL_ISO);
-  return Number.isFinite(freezeUntilMs) ? nowMs < freezeUntilMs : false;
+export function isFrozenAtTimestamp(): boolean {
+  return false;
 }
 
 export function getInitialAccessControlStatus(): AccessControlStatus {
-  const nowMs = Date.now();
-  const isFrozen = isFrozenAtTimestamp(nowMs);
   return {
-    serverNow: new Date(nowMs).toISOString(),
-    freezeUntil: FREEZE_UNTIL_ISO,
-    freezeStartedCutoff: FREEZE_STARTED_ISO,
-    isFrozen,
-    registeredCount: 1,
+    serverNow: new Date().toISOString(),
+    isFrozen: false,
+    registeredCount: 0,
     maxStudents: MAX_STUDENT_REGISTRATIONS,
     limitReached: false,
-    canRegister: !isFrozen,
-    message: isFrozen ? 'Registration is closed' : 'Registration is open',
+    canRegister: true,
+    message: 'Registration is open',
     clockOffsetMs: 0,
   };
 }
@@ -52,7 +43,7 @@ export async function fetchAccessControlStatus(): Promise<AccessControlStatus> {
       return fallback;
     }
     const data = (await res.json()) as Partial<AccessControlStatus> & { ok?: boolean };
-    if (!data || typeof data.isFrozen !== 'boolean') {
+    if (!data || typeof data.canRegister !== 'boolean') {
       return fallback;
     }
 
@@ -64,23 +55,16 @@ export async function fetchAccessControlStatus(): Promise<AccessControlStatus> {
 
     return {
       serverNow: data.serverNow || new Date(serverNowMs).toISOString(),
-      freezeUntil: data.freezeUntil || FREEZE_UNTIL_ISO,
-      freezeStartedCutoff: data.freezeStartedCutoff || FREEZE_STARTED_ISO,
-      isFrozen: data.isFrozen,
+      isFrozen: false,
       registeredCount:
-        typeof data.registeredCount === 'number' ? data.registeredCount : 1,
+        typeof data.registeredCount === 'number' ? data.registeredCount : 0,
       maxStudents:
         typeof data.maxStudents === 'number'
           ? data.maxStudents
           : MAX_STUDENT_REGISTRATIONS,
-      limitReached: Boolean(data.limitReached),
-      canRegister: Boolean(data.canRegister),
-      message:
-        typeof data.message === 'string' && data.message.trim()
-          ? data.message
-          : data.isFrozen
-          ? 'Registration is closed'
-          : 'Registration is open',
+      limitReached: false,
+      canRegister: true,
+      message: 'Registration is open',
       clockOffsetMs,
     };
   } catch {
@@ -88,10 +72,6 @@ export async function fetchAccessControlStatus(): Promise<AccessControlStatus> {
   }
 }
 
-export function getMillisecondsUntilAutoUnfreeze(clockOffsetMs = 0): number | null {
-  const freezeUntilMs = Date.parse(FREEZE_UNTIL_ISO);
-  if (!Number.isFinite(freezeUntilMs)) return null;
-  const effectiveNowMs = Date.now() + clockOffsetMs;
-  const remaining = freezeUntilMs - effectiveNowMs;
-  return remaining > 0 ? remaining : 0;
+export function getMillisecondsUntilAutoUnfreeze(): number | null {
+  return null;
 }

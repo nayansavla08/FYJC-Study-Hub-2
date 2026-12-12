@@ -1,4 +1,3 @@
-import { FREEZE_UNTIL_ISO, isFrozenAtTimestamp } from './accessControl';
 import { supabase } from './supabase';
 
 export interface SiteAdvertisement {
@@ -9,12 +8,6 @@ export interface SiteAdvertisement {
   createdAt: string;
   updatedAt: string;
 }
-
-export const DEFAULT_FREEZE_ADVERTISEMENT_TEXT = [
-  'Registration will start on 12 December 2026 at 9 PM',
-  'Strictly use your Gmail ID, NOT Somaiya Email ID.',
-  'Only 700 entries will be accepted. First 700 registrations will be accepted only.',
-].join('\n');
 
 const ADVERTISEMENT_SYNC_EVENT = 'fyjc-advertisement-updated';
 const ADVERTISEMENT_CHANNEL = 'fyjc-advertisement-sync-channel';
@@ -43,20 +36,8 @@ async function getAdminBearerToken(): Promise<string> {
   }
 }
 
-export function getFallbackFreezeAdvertisement(
-  nowMs = Date.now()
-): SiteAdvertisement | null {
-  if (!isFrozenAtTimestamp(nowMs)) {
-    return null;
-  }
-  return {
-    id: 'ad_freeze_registration_notice',
-    text: DEFAULT_FREEZE_ADVERTISEMENT_TEXT,
-    isPublished: true,
-    expiresAt: FREEZE_UNTIL_ISO,
-    createdAt: '2026-12-09T09:10:00.000Z',
-    updatedAt: '2026-12-09T09:10:00.000Z',
-  };
+export function getFallbackFreezeAdvertisement(): SiteAdvertisement | null {
+  return null;
 }
 
 export async function fetchActiveAdvertisement(): Promise<{
@@ -65,7 +46,7 @@ export async function fetchActiveAdvertisement(): Promise<{
 }> {
   if (typeof window === 'undefined') {
     return {
-      advertisement: getFallbackFreezeAdvertisement(),
+      advertisement: null,
       serverNowMs: Date.now(),
     };
   }
@@ -109,7 +90,7 @@ export async function fetchActiveAdvertisement(): Promise<{
   }
 
   return {
-    advertisement: getFallbackFreezeAdvertisement(),
+    advertisement: null,
     serverNowMs: Date.now(),
   };
 }

@@ -1,4 +1,3 @@
-import { isFrozenAtTimestamp } from './accessControl';
 import { supabase } from './supabase';
 
 export interface RegistrationClosedBanner {
@@ -12,8 +11,7 @@ export interface RegistrationClosedBanner {
 }
 
 export const DEFAULT_REGISTRATION_BANNER_ID = 'banner_registration_closed_default';
-export const DEFAULT_REGISTRATION_BANNER_TEXT =
-  'Registration will start on 12 December 2026 at 9 PM';
+export const DEFAULT_REGISTRATION_BANNER_TEXT = '';
 
 const REG_BANNER_SYNC_EVENT = 'fyjc-registration-banner-updated';
 const REG_BANNER_CHANNEL = 'fyjc-registration-banner-sync-channel';
@@ -49,7 +47,7 @@ export function formatBannerDateTimeSentence(dateStr: string, timeStr: string): 
     return DEFAULT_REGISTRATION_BANNER_TEXT;
   }
 
-  let formattedDate = '12 December 2026';
+  let formattedDate = '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
     const [y, m, d] = cleanDate.split('-').map(Number);
     const months = [
@@ -71,7 +69,7 @@ export function formatBannerDateTimeSentence(dateStr: string, timeStr: string): 
     }
   }
 
-  let formattedTime = '9 PM';
+  let formattedTime = '';
   if (/^\d{2}:\d{2}$/.test(cleanTime)) {
     const [hh, mm] = cleanTime.split(':').map(Number);
     if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
@@ -81,29 +79,17 @@ export function formatBannerDateTimeSentence(dateStr: string, timeStr: string): 
     }
   }
 
-  return `Registration will start on ${formattedDate} at ${formattedTime}`;
+  if (!formattedDate && !formattedTime) return '';
+  return `Registration notice: ${[formattedDate, formattedTime].filter(Boolean).join(' at ')}`;
 }
 
-export function getFallbackRegistrationBanner(
-  nowMs = Date.now()
-): RegistrationClosedBanner | null {
-  if (!isFrozenAtTimestamp(nowMs)) {
-    return null;
-  }
-  return {
-    id: DEFAULT_REGISTRATION_BANNER_ID,
-    text: DEFAULT_REGISTRATION_BANNER_TEXT,
-    bannerDate: '2026-12-12',
-    bannerTime: '21:00',
-    isPublished: true,
-    createdAt: '2026-12-09T09:10:00.000Z',
-    updatedAt: '2026-12-09T09:10:00.000Z',
-  };
+export function getFallbackRegistrationBanner(): RegistrationClosedBanner | null {
+  return null;
 }
 
 export async function fetchActiveRegistrationBanner(): Promise<RegistrationClosedBanner | null> {
   if (typeof window === 'undefined') {
-    return getFallbackRegistrationBanner();
+    return null;
   }
 
   try {
@@ -122,7 +108,7 @@ export async function fetchActiveRegistrationBanner(): Promise<RegistrationClose
     // Fall back safely
   }
 
-  return getFallbackRegistrationBanner();
+  return null;
 }
 
 export async function fetchAdminRegistrationBanners(): Promise<{
