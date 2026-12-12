@@ -797,7 +797,9 @@ export async function registerStudent(
       const isEmailSendFailure =
         /error sending confirmation|confirmation email|smtp|mailer|send.*email|email_send/i.test(
           rawMsg
-        ) || rawCode === 'unexpected_failure';
+        ) ||
+        rawCode === 'unexpected_failure' ||
+        rawCode === 'over_email_send_rate_limit';
 
       if (isEmailSendFailure) {
         try {

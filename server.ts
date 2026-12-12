@@ -147,9 +147,7 @@ const RESULT_NOTIFICATIONS_FILE = path.resolve(
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
 const REGISTRATION_BANNERS_FILE = path.resolve(DATA_DIR, 'registration-banners.json');
-const REGISTRATION_GATE_FILE = path.resolve(DATA_DIR, 'registration-gate.json');
 
-const MAX_STUDENT_REGISTRATIONS = 700;
 const DEFAULT_FREEZE_POPUP_ID = 'ad_freeze_registration_notice';
 
 interface SiteAdvertisementRecord {
@@ -179,10 +177,6 @@ interface RegistrationClosedBannerRecord {
 interface RegistrationBannerStoreFile {
   initializedDefault: boolean;
   banners: RegistrationClosedBannerRecord[];
-}
-
-interface RegistrationGateLedgerFile {
-  trackedEmails: string[];
 }
 
 const EXAM_DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -359,16 +353,6 @@ function readAdvertisementStore(): AdvertisementStoreFile {
 
 let cachedAdStore: { expiresAtMs: number; value: AdvertisementStoreFile } | null = null;
 let cachedBannerStore: { expiresAtMs: number; value: RegistrationBannerStoreFile } | null = null;
-let cachedRemoteGate: {
-  expiresAtMs: number;
-  value: {
-    isFrozen?: boolean;
-    registeredCount?: number;
-    maxStudents?: number;
-    canRegister?: boolean;
-    message?: string;
-  } | null;
-} | null = null;
 
 function writeAdvertisementStore(store: AdvertisementStoreFile): void {
   const normalized = {
@@ -481,117 +465,20 @@ function getActiveRegistrationBannerFromStore(): RegistrationClosedBannerRecord 
   return published[0] ?? null;
 }
 
-function readRegistrationGateLedger(): RegistrationGateLedgerFile {
-  const existing = readJsonFile<Partial<RegistrationGateLedgerFile> | null>(
-    REGISTRATION_GATE_FILE,
-    null
-  );
-  if (existing && Array.isArray(existing.trackedEmails)) {
-    return {
-      trackedEmails: Array.from(
-        new Set(
-          existing.trackedEmails
-            .map((e) => (typeof e === 'string' ? e.trim().toLowerCase() : ''))
-            .filter(Boolean)
-        )
-      ),
-    };
-  }
-  return { trackedEmails: [] };
-}
-
-function recordTrackedStudentRegistration(email: string): number {
-  const normalized = email.trim().toLowerCase();
-  const ledger = readRegistrationGateLedger();
-  if (normalized && !ledger.trackedEmails.includes(normalized)) {
-    ledger.trackedEmails.push(normalized);
-    writeJsonFile(REGISTRATION_GATE_FILE, ledger);
-  }
-  return ledger.trackedEmails.length;
-}
-
-async function fetchSupabaseRegistrationGate(bypassCache = false): Promise<{
-  isFrozen?: boolean;
-  registeredCount?: number;
-  maxStudents?: number;
-  canRegister?: boolean;
-  message?: string;
-} | null> {
-  if (
-    !SUPABASE_URL ||
-    !SUPABASE_ANON_KEY ||
-    SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
-    SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
-  ) {
-    return null;
-  }
-
-  const nowMs = Date.now();
-  if (!bypassCache && cachedRemoteGate && cachedRemoteGate.expiresAtMs > nowMs) {
-    return cachedRemoteGate.value;
-  }
-
-  try {
-    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
-    const res = await fetch(`${baseUrl}/rest/v1/rpc/get_registration_gate_status`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(2500),
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: '{}',
-    });
-    if (!res.ok) return null;
-    const payload = (await res.json()) as {
-      is_frozen?: boolean;
-      registered_count?: number;
-      max_students?: number;
-      can_register?: boolean;
-      message?: string;
-    } | null;
-    if (!payload || typeof payload !== 'object') return null;
-    const parsedGate = {
-      isFrozen: typeof payload.is_frozen === 'boolean' ? payload.is_frozen : undefined,
-      registeredCount:
-        typeof payload.registered_count === 'number' ? payload.registered_count : undefined,
-      maxStudents:
-        typeof payload.max_students === 'number' ? payload.max_students : undefined,
-      canRegister:
-        typeof payload.can_register === 'boolean' ? payload.can_register : undefined,
-      message: typeof payload.message === 'string' ? payload.message : undefined,
-    };
-    cachedRemoteGate = { expiresAtMs: Date.now() + 3000, value: parsedGate };
-    return parsedGate;
-  } catch {
-    return null;
-  }
-}
-
-async function computeAuthoritativeAccessStatus(bypassCache = false): Promise<{
+async function computeAuthoritativeAccessStatus(): Promise<{
   serverNow: string;
   isFrozen: boolean;
   registeredCount: number;
-  maxStudents: number;
+  maxStudents: number | null;
   limitReached: boolean;
   canRegister: boolean;
   message: string;
 }> {
-  const nowMs = Date.now();
-  const localLedger = readRegistrationGateLedger();
-  const remoteGate = await fetchSupabaseRegistrationGate(bypassCache);
-
-  const registeredCount =
-    typeof remoteGate?.registeredCount === 'number'
-      ? remoteGate.registeredCount
-      : localLedger.trackedEmails.length;
-
   return {
-    serverNow: new Date(nowMs).toISOString(),
+    serverNow: new Date().toISOString(),
     isFrozen: false,
-    registeredCount,
-    maxStudents: MAX_STUDENT_REGISTRATIONS,
+    registeredCount: 0,
+    maxStudents: null,
     limitReached: false,
     canRegister: true,
     message: 'Registration is open',
@@ -4544,7 +4431,7 @@ async function startServer(): Promise<void> {
   });
 
   // --------------------------------------------------------------------------
-  // ACCESS CONTROL, REGISTRATION FREEZE & 700-STUDENT CAP, AND ADVERTISEMENTS
+  // ACCESS CONTROL (UNLIMITED OPEN REGISTRATION) & ADVERTISEMENTS
   // --------------------------------------------------------------------------
   app.get('/api/access-control/status', async (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -4557,13 +4444,6 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/register', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!checkAuthRateLimit(req, 'auth_register', 30)) {
-      res.status(429).json({
-        ok: false,
-        message: 'Too many registration attempts. Please try again later.',
-      });
-      return;
-    }
 
     const body = (req.body || {}) as {
       email?: unknown;
@@ -4691,17 +4571,6 @@ async function startServer(): Promise<void> {
           });
           return;
         }
-        if (/registration is closed/i.test(rawMsg)) {
-          res.status(403).json({ ok: false, message: 'Registration is closed' });
-          return;
-        }
-        if (/700\s*seats\s*full|700\s*entries|200\s*entries/i.test(rawMsg)) {
-          res.status(403).json({
-            ok: false,
-            message: 'Registration Closed. 700 Seats Full.',
-          });
-          return;
-        }
         res.status(supabaseRes.status >= 400 ? supabaseRes.status : 400).json({
           ok: false,
           message: rawMsg || 'Unable to register account right now.',
@@ -4724,8 +4593,6 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      recordTrackedStudentRegistration(email);
-      cachedRemoteGate = null;
       const hasSession = Boolean(parsed.session);
       res.json({
         ok: true,

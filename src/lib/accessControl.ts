@@ -1,10 +1,8 @@
-export const MAX_STUDENT_REGISTRATIONS = 700;
-
 export interface AccessControlStatus {
   serverNow: string;
   isFrozen: boolean;
   registeredCount: number;
-  maxStudents: number;
+  maxStudents: number | null;
   limitReached: boolean;
   canRegister: boolean;
   message: string;
@@ -20,7 +18,7 @@ export function getInitialAccessControlStatus(): AccessControlStatus {
     serverNow: new Date().toISOString(),
     isFrozen: false,
     registeredCount: 0,
-    maxStudents: MAX_STUDENT_REGISTRATIONS,
+    maxStudents: null,
     limitReached: false,
     canRegister: true,
     message: 'Registration is open',
@@ -43,7 +41,7 @@ export async function fetchAccessControlStatus(): Promise<AccessControlStatus> {
       return fallback;
     }
     const data = (await res.json()) as Partial<AccessControlStatus> & { ok?: boolean };
-    if (!data || typeof data.canRegister !== 'boolean') {
+    if (!data || typeof data !== 'object') {
       return fallback;
     }
 
@@ -58,10 +56,7 @@ export async function fetchAccessControlStatus(): Promise<AccessControlStatus> {
       isFrozen: false,
       registeredCount:
         typeof data.registeredCount === 'number' ? data.registeredCount : 0,
-      maxStudents:
-        typeof data.maxStudents === 'number'
-          ? data.maxStudents
-          : MAX_STUDENT_REGISTRATIONS,
+      maxStudents: null,
       limitReached: false,
       canRegister: true,
       message: 'Registration is open',
