@@ -62,6 +62,8 @@ const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
 const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
 const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
 const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
+const AdminDashboardAnnouncementSection = lazyWithRetry(() => import('./AdminDashboardAnnouncementSection'));
+const AdminProfileInstructionEditor = lazyWithRetry(() => import('./AdminProfileInstructionEditor'));
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
@@ -299,12 +301,26 @@ import {
   type LiveTickerConfig,
 } from '../lib/liveTicker';
 import LiveTickerBar from './LiveTickerBar';
+import {
+  fetchDashboardAnnouncementConfig,
+  getPublishedDashboardAnnouncements,
+  readLocalDashboardAnnouncementConfig,
+  subscribeDashboardAnnouncementConfig,
+  type DashboardAnnouncementConfig,
+} from '../lib/dashboardAnnouncement';
+import {
+  fetchProfileInstructionConfig,
+  readLocalProfileInstructionConfig,
+  subscribeProfileInstructionConfig,
+  type ProfileInstructionConfig,
+} from '../lib/profileInstruction';
 
 type NavTab =
   | SidebarMenuTabId
   | 'founders_signature'
   | 'evs_project'
   | 'rules'
+  | 'dashboard_announcement'
   | 'live_announcement'
   | 'advertisement'
   | 'mcq_instructions';
@@ -568,6 +584,24 @@ export default function Dashboard(props: DashboardProps) {
     () => getPublishedTickerLinesForDisplay(liveTickerConfig),
     [liveTickerConfig]
   );
+
+  // Admin-controlled Dashboard Announcement (between Your Subjects & Latest Announcements)
+  const [dashboardAnnouncementConfig, setDashboardAnnouncementConfig] =
+    useState<DashboardAnnouncementConfig>(() =>
+      readLocalDashboardAnnouncementConfig()
+    );
+  const publishedDashboardAnnouncements = useMemo(
+    () => getPublishedDashboardAnnouncements(dashboardAnnouncementConfig),
+    [dashboardAnnouncementConfig]
+  );
+
+  // Admin-controlled Student My Profile Important Instruction box
+  const [profileInstructionConfig, setProfileInstructionConfig] =
+    useState<ProfileInstructionConfig>(() =>
+      readLocalProfileInstructionConfig()
+    );
+  const [profileInstructionModalOpen, setProfileInstructionModalOpen] =
+    useState(false);
 
   // Admin-managed Left Sidebar Menu Order, Visibility, Labels & Custom Tabs
   const [menuConfig, setMenuConfig] = useState<SidebarMenuConfig>(() =>
@@ -1883,6 +1917,48 @@ export default function Dashboard(props: DashboardProps) {
     const unsubscribe = subscribeLiveTickerConfig((nextCfg) => {
       if (active) {
         setLiveTickerConfig(nextCfg);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hasLiveAccount, student?.id, isAdmin]);
+
+  // Live subscription for Admin-controlled Student Dashboard Announcement
+  useEffect(() => {
+    let active = true;
+    void fetchDashboardAnnouncementConfig().then((res) => {
+      if (active && res.ok) {
+        setDashboardAnnouncementConfig(res.config);
+      }
+    });
+
+    const unsubscribe = subscribeDashboardAnnouncementConfig((nextCfg) => {
+      if (active) {
+        setDashboardAnnouncementConfig(nextCfg);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hasLiveAccount, student?.id, isAdmin]);
+
+  // Live subscription for Admin-controlled Student My Profile Important Instruction
+  useEffect(() => {
+    let active = true;
+    void fetchProfileInstructionConfig().then((res) => {
+      if (active && res.ok) {
+        setProfileInstructionConfig(res.config);
+      }
+    });
+
+    const unsubscribe = subscribeProfileInstructionConfig((nextCfg) => {
+      if (active) {
+        setProfileInstructionConfig(nextCfg);
       }
     });
 
@@ -4552,6 +4628,11 @@ export default function Dashboard(props: DashboardProps) {
 
     if (isAdmin) {
       const dashboardIdx = orderedItems.findIndex((item) => item.id === 'dashboard');
+      const dashboardAnnouncementItem = {
+        id: 'dashboard_announcement' as NavTab,
+        label: 'Dashboard Announcement',
+        icon: Megaphone,
+      };
       const liveItem = {
         id: 'live_announcement' as NavTab,
         label: 'Live Announcement',
@@ -4568,9 +4649,21 @@ export default function Dashboard(props: DashboardProps) {
         icon: ClipboardList,
       };
       if (dashboardIdx >= 0) {
-        orderedItems.splice(dashboardIdx + 1, 0, liveItem, adItem, mcqInstItem);
+        orderedItems.splice(
+          dashboardIdx + 1,
+          0,
+          dashboardAnnouncementItem,
+          liveItem,
+          adItem,
+          mcqInstItem
+        );
       } else {
-        orderedItems.unshift(liveItem, adItem, mcqInstItem);
+        orderedItems.unshift(
+          dashboardAnnouncementItem,
+          liveItem,
+          adItem,
+          mcqInstItem
+        );
       }
     }
 
@@ -4595,7 +4688,8 @@ export default function Dashboard(props: DashboardProps) {
     }
     if (
       !isAdmin &&
-      (activeTab === 'live_announcement' ||
+      (activeTab === 'dashboard_announcement' ||
+        activeTab === 'live_announcement' ||
         activeTab === 'advertisement' ||
         activeTab === 'mcq_instructions')
     ) {
@@ -5422,6 +5516,15 @@ export default function Dashboard(props: DashboardProps) {
 
                       <button
                         type="button"
+                        onClick={() => setProfileInstructionModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#EA580C]/60 cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 text-[#EA580C]" />
+                        <span>Profile Instruction</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => {
                           const next = !auditLogsOpen;
                           setAuditLogsOpen(next);
@@ -6166,6 +6269,44 @@ export default function Dashboard(props: DashboardProps) {
                     })}
                   </div>
                 </section>
+
+                {/* Admin-Published Dashboard Announcement (Only in empty blue zone between Your Subjects and Latest Announcements) */}
+                {!isAdmin && publishedDashboardAnnouncements.length > 0 && (
+                  <section
+                    aria-label="Dashboard Announcement"
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onCopy={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onCut={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDragStart={(e) => e.preventDefault()}
+                    style={{
+                      WebkitUserSelect: 'none',
+                      userSelect: 'none',
+                      WebkitTouchCallout: 'none',
+                    }}
+                    className="w-full my-auto py-3 shrink-0 space-y-2.5 student-pdf-protected select-none"
+                  >
+                    {publishedDashboardAnnouncements.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-[#0E1438]/90 border border-indigo-400/35 px-4 py-3 text-white shadow-sm"
+                      >
+                        <RichTextDisplay
+                          value={item.content}
+                          className="text-[13.5px] text-white"
+                        />
+                      </div>
+                    ))}
+                  </section>
+                )}
 
                 {/* 4. LATEST ANNOUNCEMENTS AT VERY BOTTOM */}
                 <div className="w-full mt-auto pt-4 shrink-0">
@@ -7549,6 +7690,15 @@ export default function Dashboard(props: DashboardProps) {
                   onOpenPdf={(filePath, title, bucket) =>
                     handleOpenHubFile(filePath, title, bucket)
                   }
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'dashboard_announcement' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminDashboardAnnouncementSection
+                  config={dashboardAnnouncementConfig}
+                  isAdmin={isAdmin}
+                  onConfigChange={setDashboardAnnouncementConfig}
+                  onBack={() => handleSelectNav('dashboard')}
                 />
               </Suspense>
             ) : isAdmin && activeTab === 'live_announcement' ? (
@@ -9792,17 +9942,39 @@ export default function Dashboard(props: DashboardProps) {
 
                 {student && (
                   <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5">
-                    {/* Always-Visible Red / Orange Bold Instruction Box */}
-                    <div
-                      role="note"
-                      aria-label="Important Profile Instruction"
-                      className="rounded-xl bg-red-50 dark:bg-red-950/35 border-2 border-[#EA580C]/70 dark:border-[#F97316]/60 px-3.5 py-2.5 text-[12px] xl:text-[12.5px] font-bold text-[#B91C1C] dark:text-[#FDBA74] leading-snug flex items-start gap-2.5 shrink-0"
-                    >
-                      <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-[#FB923C] shrink-0 mt-0.5" />
-                      <p>
-                        IMPORTANT INSTRUCTION: Please Fill All Details Carefully And Correctly. Check Your Name, Surname, Division, Roll Number, And Mobile Number Properly Before Saving. Once You Click Save, You Will NOT Be Able To Change It Again. This Data Will Be Used For Your Result, Attendance, And All Official Records.
-                      </p>
-                    </div>
+                    {/* Admin-Controlled Red / Orange Bold Instruction Box (Student View-Only, No Copy/Select) */}
+                    {!profileInstructionConfig.isDeleted &&
+                      profileInstructionConfig.isPublished &&
+                      stripRichText(profileInstructionConfig.text).length > 0 && (
+                        <div
+                          role="note"
+                          aria-label="Important Profile Instruction"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onCopy={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onCut={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onDragStart={(e) => e.preventDefault()}
+                          style={{
+                            WebkitUserSelect: 'none',
+                            userSelect: 'none',
+                            WebkitTouchCallout: 'none',
+                          }}
+                          className="rounded-xl bg-red-50 dark:bg-red-950/35 border-2 border-[#EA580C]/70 dark:border-[#F97316]/60 px-3.5 py-2.5 text-[12px] xl:text-[12.5px] font-bold text-[#B91C1C] dark:text-[#FDBA74] leading-snug flex items-start gap-2.5 shrink-0 student-pdf-protected select-none"
+                        >
+                          <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-[#FB923C] shrink-0 mt-0.5" />
+                          <div className="min-w-0 flex-1">
+                            <RichTextDisplay value={profileInstructionConfig.text} />
+                          </div>
+                        </div>
+                      )}
 
                     {/* Mandatory 5-Field Profile Form */}
                     <form
@@ -10064,8 +10236,8 @@ export default function Dashboard(props: DashboardProps) {
                 )}
 
                 {isAdmin && admin && (
-                  <div className="flex-1 min-h-0 flex flex-col gap-3">
-                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-2">
+                  <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto">
+                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-2 shrink-0">
                       <div className="text-[15px] font-bold text-[#0F172A] dark:text-white">
                         {admin.name}
                       </div>
@@ -10076,10 +10248,19 @@ export default function Dashboard(props: DashboardProps) {
                         {isSuperAdmin ? 'Super Admin' : 'Admin'}
                       </div>
                     </div>
+
+                    <Suspense fallback={<DashboardSubViewFallback />}>
+                      <AdminProfileInstructionEditor
+                        config={profileInstructionConfig}
+                        isAdmin={isAdmin}
+                        onConfigChange={setProfileInstructionConfig}
+                      />
+                    </Suspense>
+
                     <button
                       type="button"
                       onClick={() => handleSelectNav('rules')}
-                      className="self-start inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+                      className="self-start inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-bold text-white cursor-pointer shrink-0"
                       style={{
                         background:
                           'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
@@ -11255,6 +11436,26 @@ export default function Dashboard(props: DashboardProps) {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {isAdmin && profileInstructionModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Student Profile Important Instruction"
+          className="fixed inset-0 z-[9992] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-5"
+        >
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl shadow-2xl">
+            <Suspense fallback={<DashboardSubViewFallback />}>
+              <AdminProfileInstructionEditor
+                config={profileInstructionConfig}
+                isAdmin={isAdmin}
+                onConfigChange={setProfileInstructionConfig}
+                onClose={() => setProfileInstructionModalOpen(false)}
+              />
+            </Suspense>
           </div>
         </div>
       )}

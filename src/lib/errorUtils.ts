@@ -14,30 +14,34 @@ export function sanitizeErrorMessage(
   const raw = (rawMessage || '').trim();
   if (!raw) return fallback;
 
+  if (/aborterror|signal is aborted|the user aborted a request/i.test(raw)) {
+    return fallback;
+  }
+
   if (PERMISSION_ERROR_PATTERN.test(raw)) {
     if (import.meta.env.DEV) {
-      console.error('[PortalError][Permission]', raw);
+      console.warn('[PortalError][Permission]', raw);
     }
     return 'You do not have permission to perform this action.';
   }
 
   if (AUTH_SESSION_PATTERN.test(raw)) {
     if (import.meta.env.DEV) {
-      console.error('[PortalError][Auth]', raw);
+      console.warn('[PortalError][Auth]', raw);
     }
     return 'Your session has expired. Please log out and sign in again.';
   }
 
   if (TECHNICAL_ERROR_PATTERN.test(raw)) {
     if (import.meta.env.DEV) {
-      console.error('[PortalError][Database]', raw);
+      console.warn('[PortalError][Database]', raw);
     }
     return fallback;
   }
 
   if (/failed to fetch|networkerror|network request failed|load failed/i.test(raw)) {
     if (import.meta.env.DEV) {
-      console.error('[PortalError][Network]', raw);
+      console.warn('[PortalError][Network]', raw);
     }
     return 'Network error. Please check your internet connection and try again.';
   }

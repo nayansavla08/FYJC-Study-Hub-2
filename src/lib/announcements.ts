@@ -771,7 +771,7 @@ export async function markAnnouncementRead(
     );
     if (error && !isMissingTableOrColumnError(error.message, (error as { code?: string }).code)) {
       if (import.meta.env.DEV) {
-        console.error('[Announcements] mark read error:', error.message);
+        console.warn('[Announcements] mark read error:', error.message);
       }
     }
   }
@@ -806,7 +806,7 @@ export async function markAllAnnouncementsRead(
     );
     if (error && !isMissingTableOrColumnError(error.message, (error as { code?: string }).code)) {
       if (import.meta.env.DEV) {
-        console.error('[Announcements] mark all read error:', error.message);
+        console.warn('[Announcements] mark all read error:', error.message);
       }
     }
   }

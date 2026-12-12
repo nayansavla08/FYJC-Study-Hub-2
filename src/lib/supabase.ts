@@ -29,8 +29,78 @@ export const isSupabaseConfigured: boolean =
   supabaseAnonKey !== SUPABASE_ANON_KEY_PLACEHOLDER &&
   isValidHttpUrl(supabaseUrl);
 
+function isTransientFetchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /failed to fetch|networkerror|network request failed|load failed/i.test(msg);
+}
+
+function isRetrySafeSupabaseRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
+  const method = (
+    init?.method ||
+    (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET') ||
+    'GET'
+  )
+    .trim()
+    .toUpperCase();
+
+  if (method === 'GET' || method === 'HEAD') {
+    return true;
+  }
+
+  const rawUrl =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+  return (
+    rawUrl.includes('/auth/v1/token?grant_type=refresh_token') ||
+    rawUrl.includes('/rest/v1/rpc/check_email_already_registered') ||
+    rawUrl.includes('/rest/v1/rpc/get_') ||
+    rawUrl.includes('/rest/v1/rpc/sync_missing_student_profiles')
+  );
+}
+
+const resilientSupabaseFetch: typeof fetch = async (input, init) => {
+  const canRetry = isRetrySafeSupabaseRequest(input, init);
+  const maxAttempts = canRetry ? 3 : 1;
+  const retryDelaysMs = [250, 650];
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (init?.signal?.aborted) {
+      break;
+    }
+    try {
+      const response = await globalThis.fetch(input, init);
+      if (
+        canRetry &&
+        attempt < maxAttempts - 1 &&
+        (response.status === 502 || response.status === 503 || response.status === 504)
+      ) {
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt] ?? 500));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (init?.signal?.aborted || !canRetry || !isTransientFetchError(err) || attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt] ?? 500));
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new TypeError('Failed to fetch');
+};
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      global: {
+        fetch: resilientSupabaseFetch,
+      },
+    })
   : null;
 
 export interface RegistrationPayload {
