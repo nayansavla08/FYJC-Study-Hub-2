@@ -70,7 +70,9 @@ const AdminProfileInstructionEditor = lazyWithRetry(() => import('./AdminProfile
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
-import StudentDashboardAudioButton from './StudentDashboardAudioButton';
+import StudentDashboardAudioButton, {
+  DASHBOARD_CLIP_TRACK_KEY,
+} from './StudentDashboardAudioButton';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
   import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
@@ -329,11 +331,17 @@ import {
 } from '../lib/profileInstruction';
 import {
   fetchAudioClipConfig,
+  isStudentAudioPlayable,
   readLocalAudioClipConfig,
   revokeCachedAudioClipBlobUrls,
   subscribeAudioClipConfig,
   type AudioClipConfig,
 } from '../lib/audioClip';
+import { revokeSubjectAudioBlobUrls } from '../lib/subjectAudioMessages';
+import {
+  stopAllBackgroundAudio,
+  stopBackgroundAudioIfMatches,
+} from '../lib/backgroundAudioManager';
 
 type NavTab =
   | SidebarMenuTabId
@@ -2072,9 +2080,30 @@ export default function Dashboard(props: DashboardProps) {
     return () => {
       active = false;
       unsubscribe();
-      revokeCachedAudioClipBlobUrls();
     };
   }, [hasLiveAccount, student?.id, isAdmin]);
+
+  // Stop & clear all background audio strictly when leaving Dashboard (logout / session end)
+  useEffect(() => {
+    return () => {
+      stopAllBackgroundAudio();
+      revokeCachedAudioClipBlobUrls();
+      revokeSubjectAudioBlobUrls();
+    };
+  }, []);
+
+  // Immediately stop active Dashboard background audio if Admin deletes, hides, or replaces it
+  useEffect(() => {
+    if (!isStudentAudioPlayable(audioClipConfig)) {
+      stopBackgroundAudioIfMatches((s) => s.trackKey === DASHBOARD_CLIP_TRACK_KEY);
+      return;
+    }
+    stopBackgroundAudioIfMatches(
+      (s) =>
+        s.trackKey === DASHBOARD_CLIP_TRACK_KEY &&
+        s.sourceVersion !== audioClipConfig.version
+    );
+  }, [audioClipConfig]);
 
   const handleSaveGlobalTheme = async () => {
     if (!isAdmin || themeSaving) return;

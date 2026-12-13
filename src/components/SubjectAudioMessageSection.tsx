@@ -34,12 +34,20 @@ import {
   validateAudioClipFile,
 } from '../lib/audioClip';
 import {
+  seekBackgroundAudio,
+  setBackgroundAudioVolume,
+  stopBackgroundAudioIfMatches,
+  toggleBackgroundAudioMute,
+  toggleBackgroundAudioTrack,
+  useBackgroundAudio,
+} from '../lib/backgroundAudioManager';
+import {
   type SubjectAudioMessageItem,
   deleteSubjectAudioMessage,
   fetchSubjectAudioMessages,
+  peekCachedSubjectAudioBlobUrl,
   resolveSubjectAudioStreamBlobUrl,
   restoreSampleSubjectAudioMessage,
-  revokeSubjectAudioBlobUrls,
   subscribeSubjectAudioMessages,
   updateSubjectAudioMessage,
   uploadSubjectAudioMessage,
@@ -93,8 +101,6 @@ interface AudioMessagePlayerCardProps {
   item: SubjectAudioMessageItem;
   subjectName: string;
   isAdmin: boolean;
-  isActiveTrack: boolean;
-  onActivateTrack: (id: string) => void;
   onUpdated: (items: SubjectAudioMessageItem[], msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -103,25 +109,16 @@ function AudioMessagePlayerCard({
   item,
   subjectName,
   isAdmin,
-  isActiveTrack,
-  onActivateTrack,
   onUpdated,
   onError,
 }: AudioMessagePlayerCardProps) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const loadedSourceKeyRef = useRef<string>('');
-  const pendingPlayRef = useRef(false);
+  const bgAudio = useBackgroundAudio();
+  const trackKey = `subject_audio:${item.id}`;
+  const sourceVersion = `${item.id}:${item.updatedAt}:${item.storagePath}:${item.isSampleTrial ? '1' : '0'}`;
 
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isBuffering, setIsBuffering] = useState(false);
-  const [streamUrl, setStreamUrl] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState<number>(
-    item.durationSeconds > 0 ? item.durationSeconds : 0
+  const [preloadedUrl, setPreloadedUrl] = useState<string | null>(() =>
+    peekCachedSubjectAudioBlobUrl(item)
   );
-  const [volume, setVolume] = useState(1);
-  const [isMuted, setIsMuted] = useState(false);
-  const [playerError, setPlayerError] = useState<string | null>(null);
 
   // Admin-only inline edit & delete state
   const [editing, setEditing] = useState(false);
@@ -133,226 +130,72 @@ function AudioMessagePlayerCard({
   >(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const sourceKey = `${item.id}:${item.updatedAt}:${item.storagePath}:${item.isSampleTrial ? '1' : '0'}`;
-
   useEffect(() => {
     setEditTitle(item.title);
     setEditDescription(item.description);
   }, [item.title, item.description]);
 
+  // Pre-warm trial sample immediately so first tap on mobile/desktop plays instantaneously
   useEffect(() => {
-    if (item.durationSeconds > 0 && duration <= 0) {
-      setDuration(item.durationSeconds);
+    const cached = peekCachedSubjectAudioBlobUrl(item);
+    if (cached) {
+      setPreloadedUrl(cached);
+      return;
     }
-  }, [item.durationSeconds, duration]);
-
-  // Create isolated in-memory Audio instance (no <audio> element mounted in DOM)
-  useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'metadata';
-    audioRef.current = audio;
-
-    const handleTimeUpdate = () => {
-      setCurrentTime(audio.currentTime || 0);
-    };
-    const handleLoadedMetadata = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setDuration(audio.duration);
-      }
-    };
-    const handleDurationChange = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setDuration(audio.duration);
-      }
-    };
-    const handlePlay = () => {
-      setIsPlaying(true);
-      setPlayerError(null);
-    };
-    const handlePause = () => {
-      setIsPlaying(false);
-    };
-    const handleEnded = () => {
-      setIsPlaying(false);
-      setCurrentTime(0);
-    };
-    const handleAudioError = () => {
-      setIsPlaying(false);
-      setIsBuffering(false);
-      setPlayerError('Unable to play this audio on the current browser.');
-    };
-
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    audio.addEventListener('durationchange', handleDurationChange);
-    audio.addEventListener('play', handlePlay);
-    audio.addEventListener('pause', handlePause);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('error', handleAudioError);
-
-    return () => {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.removeEventListener('durationchange', handleDurationChange);
-      audio.removeEventListener('play', handlePlay);
-      audio.removeEventListener('pause', handlePause);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('error', handleAudioError);
-      audioRef.current = null;
-    };
-  }, []);
-
-  // Pause automatically if another card starts playing
-  useEffect(() => {
-    if (!isActiveTrack && audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
-    }
-  }, [isActiveTrack]);
-
-  // Reset and resolve stream blob URL when item source changes
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (audio) {
-      audio.pause();
-      try {
-        audio.currentTime = 0;
-      } catch {
-        // Ignore seek reset
-      }
-    }
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setPlayerError(null);
-    pendingPlayRef.current = false;
-    loadedSourceKeyRef.current = '';
-
-    // Pre-hydrate sample trial immediately; uploaded files load securely via streaming proxy
     if (item.isSampleTrial && !item.storagePath) {
       let active = true;
       void resolveSubjectAudioStreamBlobUrl(item).then((res) => {
-        if (!active) return;
-        if (res.url) {
-          setStreamUrl(res.url);
-          if (audioRef.current) {
-            audioRef.current.src = res.url;
-            loadedSourceKeyRef.current = sourceKey;
-          }
+        if (active && res.url) {
+          setPreloadedUrl(res.url);
         }
       });
       return () => {
         active = false;
       };
     }
-
-    setStreamUrl(null);
+    setPreloadedUrl(null);
     return undefined;
-  }, [sourceKey, item]);
+  }, [item]);
 
-  // Keep Audio volume & mute state synced cleanly (including iOS Safari read-only volume safeguard)
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    try {
-      audio.muted = isMuted;
-      audio.volume = isMuted ? 0 : volume;
-    } catch {
-      // Ignore mobile read-only volume setter
-    }
-  }, [volume, isMuted]);
+  const isThisTrack =
+    bgAudio.trackKey === trackKey && bgAudio.sourceVersion === sourceVersion;
+  const isPlaying = isThisTrack && bgAudio.isPlaying;
+  const isBuffering = isThisTrack && bgAudio.isBuffering;
+  const currentTime = isThisTrack ? bgAudio.currentTime : 0;
+  const duration =
+    isThisTrack && bgAudio.duration > 0
+      ? bgAudio.duration
+      : item.durationSeconds > 0
+        ? item.durationSeconds
+        : 0;
+  const playerError = isThisTrack ? bgAudio.error : null;
 
-  const handleTogglePlay = useCallback(async () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    setPlayerError(null);
-
-    if (!audio.paused) {
-      audio.pause();
-      return;
-    }
-
-    onActivateTrack(item.id);
-
-    try {
-      audio.muted = isMuted;
-      audio.volume = isMuted ? 0 : volume;
-    } catch {
-      // Ignore mobile read-only volume setter
-    }
-
-    if (streamUrl) {
-      if (loadedSourceKeyRef.current !== sourceKey || !audio.src) {
-        audio.src = streamUrl;
-        loadedSourceKeyRef.current = sourceKey;
-      }
-      try {
-        await audio.play();
-      } catch {
-        setPlayerError('Tap Play again to start audio playback.');
-      }
-      return;
-    }
-
-    // Fetch secure private blob stream via authenticated server proxy
-    pendingPlayRef.current = true;
-    setIsBuffering(true);
-    try {
-      audio.load();
-    } catch {
-      // Ignore mobile unlock helper error
-    }
-
-    const res = await resolveSubjectAudioStreamBlobUrl(item);
-    setIsBuffering(false);
-
-    if (!res.url) {
-      pendingPlayRef.current = false;
-      setPlayerError(res.error || 'Unable to load audio stream.');
-      return;
-    }
-
-    setStreamUrl(res.url);
-    if (!pendingPlayRef.current) return;
-    pendingPlayRef.current = false;
-
-    audio.src = res.url;
-    loadedSourceKeyRef.current = sourceKey;
-    try {
-      await audio.play();
-    } catch {
-      setPlayerError('Audio loaded. Tap Play to start listening.');
-    }
-  }, [item, streamUrl, sourceKey, isMuted, volume, onActivateTrack]);
+  const handleTogglePlay = useCallback(() => {
+    const syncUrl = preloadedUrl || peekCachedSubjectAudioBlobUrl(item);
+    void toggleBackgroundAudioTrack({
+      trackKey,
+      sourceVersion,
+      subjectId: item.subjectId,
+      initialDuration: item.durationSeconds || 0,
+      syncUrl,
+      resolveUrl: () => resolveSubjectAudioStreamBlobUrl(item),
+    });
+  }, [item, preloadedUrl, trackKey, sourceVersion]);
 
   const handleSeek = (e: ChangeEvent<HTMLInputElement>) => {
     const next = Number(e.target.value);
     if (!Number.isFinite(next)) return;
-    setCurrentTime(next);
-    if (audioRef.current) {
-      try {
-        audioRef.current.currentTime = next;
-      } catch {
-        // Ignore seek before metadata ready
-      }
-    }
+    seekBackgroundAudio(trackKey, next);
   };
 
   const handleVolumeChange = (e: ChangeEvent<HTMLInputElement>) => {
     const next = Number(e.target.value);
     if (!Number.isFinite(next)) return;
-    setVolume(next);
-    setIsMuted(next <= 0);
+    setBackgroundAudioVolume(next);
   };
 
   const handleToggleMute = () => {
-    setIsMuted((prev) => {
-      const next = !prev;
-      if (!next && volume === 0) {
-        setVolume(0.8);
-      }
-      return next;
-    });
+    toggleBackgroundAudioMute();
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
@@ -381,6 +224,9 @@ function AudioMessagePlayerCard({
     if (!res.ok) {
       onError(res.error || 'Unable to update audio message.');
       return;
+    }
+    if (editReplacementFile) {
+      stopBackgroundAudioIfMatches((s) => s.trackKey === trackKey);
     }
     setEditing(false);
     setEditReplacementFile(null);
@@ -433,9 +279,7 @@ function AudioMessagePlayerCard({
 
   const handleConfirmDelete = async () => {
     if (!isAdmin || savingAction) return;
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
+    stopBackgroundAudioIfMatches((s) => s.trackKey === trackKey);
     setSavingAction('delete');
     const res = await deleteSubjectAudioMessage({ item, subjectName });
     setSavingAction(null);
@@ -447,14 +291,10 @@ function AudioMessagePlayerCard({
     onUpdated(res.items, `"${item.title}" deleted.`);
   };
 
-  const effectiveDuration = duration > 0 ? duration : item.durationSeconds || 0;
-  const clampedTime =
-    effectiveDuration > 0 ? Math.min(currentTime, effectiveDuration) : currentTime;
+  const clampedTime = duration > 0 ? Math.min(currentTime, duration) : currentTime;
   const progressPct =
-    effectiveDuration > 0
-      ? Math.min(100, Math.max(0, (clampedTime / effectiveDuration) * 100))
-      : 0;
-  const displayVolumePct = isMuted ? 0 : Math.round(volume * 100);
+    duration > 0 ? Math.min(100, Math.max(0, (clampedTime / duration) * 100)) : 0;
+  const displayVolumePct = bgAudio.isMuted ? 0 : Math.round(bgAudio.volume * 100);
 
   return (
     <article
@@ -696,29 +536,49 @@ function AudioMessagePlayerCard({
         </form>
       )}
 
-      {/* Clean Interactive Audio Player Controls (Play/Pause, Seek Bar, Current/Duration, Volume) */}
+      {/* Clean Interactive Audio Player Controls (3D Red PLAY/PAUSE Button, Seek Bar, Current/Duration, Volume) */}
       <div className="mt-3.5 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
-        {/* Play / Pause Button */}
+        {/* 3D Red Play / Pause Button */}
         <button
           type="button"
-          onClick={() => {
-            void handleTogglePlay();
-          }}
+          onClick={handleTogglePlay}
+          onContextMenu={!isAdmin ? (e) => e.preventDefault() : undefined}
+          onDragStart={!isAdmin ? (e) => e.preventDefault() : undefined}
+          onCopy={!isAdmin ? (e) => e.preventDefault() : undefined}
+          onCut={!isAdmin ? (e) => e.preventDefault() : undefined}
+          onTouchStart={
+            !isAdmin
+              ? (e) => {
+                  if (e.currentTarget.style) {
+                    e.currentTarget.style.setProperty('-webkit-touch-callout', 'none');
+                  }
+                }
+              : undefined
+          }
           disabled={isBuffering}
           aria-label={isPlaying ? `Pause ${item.title}` : `Play ${item.title}`}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white shadow-sm transition-all cursor-pointer hover:brightness-105 active:scale-[0.98] disabled:opacity-65 whitespace-nowrap shrink-0"
-          style={{
-            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-          }}
+          aria-pressed={isPlaying}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-w-[112px] rounded-xl text-[13.5px] font-black tracking-wider uppercase text-white bg-gradient-to-b from-[#FF4D4D] via-[#EF4444] to-[#DC2626] hover:from-[#FF5E5E] hover:to-[#DC2626] border border-[#FCA5A5]/70 border-b-[4px] border-b-[#991B1B] shadow-[0_5px_0_#7F1D1D,0_8px_16px_rgba(185,28,28,0.35),inset_0_1px_0_rgba(255,255,255,0.45)] active:translate-y-[3px] active:shadow-[0_2px_0_#7F1D1D,0_3px_8px_rgba(185,28,28,0.28),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all duration-150 cursor-pointer disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
         >
           {isBuffering ? (
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+            <Loader2
+              className="w-4 h-4 animate-spin text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+              aria-hidden="true"
+            />
           ) : isPlaying ? (
-            <Pause className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
+            <Pause
+              className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+              aria-hidden="true"
+            />
           ) : (
-            <Play className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
+            <Play
+              className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+              aria-hidden="true"
+            />
           )}
-          <span>{isBuffering ? 'Loading...' : isPlaying ? 'Pause' : 'Play'}</span>
+          <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
+            {isBuffering ? 'LOADING' : isPlaying ? 'PAUSE' : 'PLAY'}
+          </span>
         </button>
 
         {/* Progress / Seek Bar + Current Time / Duration */}
@@ -729,19 +589,19 @@ function AudioMessagePlayerCard({
           <input
             type="range"
             min={0}
-            max={effectiveDuration > 0 ? effectiveDuration : 100}
+            max={duration > 0 ? duration : 100}
             step={0.1}
-            value={effectiveDuration > 0 ? clampedTime : 0}
-            disabled={effectiveDuration <= 0}
+            value={duration > 0 ? clampedTime : 0}
+            disabled={!isThisTrack || duration <= 0}
             onChange={handleSeek}
             aria-label={`Seek position for ${item.title}`}
             style={{
-              background: `linear-gradient(90deg, #7C3AED ${progressPct}%, rgba(148,163,184,0.3) ${progressPct}%)`,
+              background: `linear-gradient(90deg, #DC2626 ${progressPct}%, rgba(148,163,184,0.3) ${progressPct}%)`,
             }}
-            className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#7C3AED]"
+            className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#DC2626] disabled:cursor-default"
           />
           <span className="text-[12px] font-mono-tabular font-semibold text-[#64748B] dark:text-slate-400 w-10 shrink-0">
-            {formatAudioDuration(effectiveDuration)}
+            {formatAudioDuration(duration)}
           </span>
         </div>
 
@@ -750,10 +610,10 @@ function AudioMessagePlayerCard({
           <button
             type="button"
             onClick={handleToggleMute}
-            aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-            className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+            aria-label={bgAudio.isMuted ? 'Unmute audio' : 'Mute audio'}
+            className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white hover:text-[#DC2626] cursor-pointer"
           >
-            {isMuted || volume === 0 ? (
+            {bgAudio.isMuted || bgAudio.volume === 0 ? (
               <VolumeX className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
             ) : (
               <Volume2 className="w-4 h-4 text-[#7C3AED]" aria-hidden="true" />
@@ -764,7 +624,7 @@ function AudioMessagePlayerCard({
             min={0}
             max={1}
             step={0.05}
-            value={isMuted ? 0 : volume}
+            value={bgAudio.isMuted ? 0 : bgAudio.volume}
             onChange={handleVolumeChange}
             aria-label={`Volume for ${item.title}`}
             style={{
@@ -792,7 +652,6 @@ export default function SubjectAudioMessageSection({
 }: SubjectAudioMessageSectionProps) {
   const [items, setItems] = useState<SubjectAudioMessageItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -811,13 +670,23 @@ export default function SubjectAudioMessageSection({
     const res = await fetchSubjectAudioMessages(subjectId, subjectName);
     if (res.ok) {
       setItems(res.items);
+      // If active background track for this subject was removed or hidden/unpublished from student, stop it
+      stopBackgroundAudioIfMatches((snap) => {
+        if (snap.subjectId !== subjectId || !snap.trackKey?.startsWith('subject_audio:')) {
+          return false;
+        }
+        const activeId = snap.trackKey.slice('subject_audio:'.length);
+        const found = res.items.find((it) => it.id === activeId);
+        if (!found) return true;
+        if (!isAdmin && (!found.isPublished || found.isHidden)) return true;
+        return false;
+      });
     }
     setLoading(false);
-  }, [subjectId, subjectName]);
+  }, [subjectId, subjectName, isAdmin]);
 
   useEffect(() => {
     setLoading(true);
-    setActiveTrackId(null);
     setFeedback(null);
     void loadAudios();
     const unsubscribe = subscribeSubjectAudioMessages(subjectId, () => {
@@ -827,13 +696,6 @@ export default function SubjectAudioMessageSection({
       unsubscribe();
     };
   }, [subjectId, loadAudios]);
-
-  // Cleanup cached in-memory stream URLs on unmount
-  useEffect(() => {
-    return () => {
-      revokeSubjectAudioBlobUrls();
-    };
-  }, []);
 
   const visibleItems = useMemo(() => {
     if (isAdmin) return items;
@@ -1135,8 +997,6 @@ export default function SubjectAudioMessageSection({
               item={item}
               subjectName={subjectName}
               isAdmin={isAdmin}
-              isActiveTrack={activeTrackId === item.id}
-              onActivateTrack={(id) => setActiveTrackId(id)}
               onUpdated={(nextItems, msg) => {
                 setItems(nextItems);
                 setFeedback({ type: 'success', text: msg });

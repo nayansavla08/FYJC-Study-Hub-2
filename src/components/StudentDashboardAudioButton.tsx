@@ -1,72 +1,48 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Pause, Play } from 'lucide-react';
 import {
   isStudentAudioPlayable,
+  peekCachedAudioClipBlobUrl,
   resolveAudioClipStreamBlobUrl,
   type AudioClipConfig,
 } from '../lib/audioClip';
+import {
+  toggleBackgroundAudioTrack,
+  useBackgroundAudio,
+} from '../lib/backgroundAudioManager';
 
 interface StudentDashboardAudioButtonProps {
   config: AudioClipConfig;
 }
 
+export const DASHBOARD_CLIP_TRACK_KEY = 'dashboard_clip';
+
 export default function StudentDashboardAudioButton({
   config,
 }: StudentDashboardAudioButtonProps) {
   const playable = isStudentAudioPlayable(config);
+  const bgAudio = useBackgroundAudio();
+  const [preloadedUrl, setPreloadedUrl] = useState<string | null>(() =>
+    playable ? peekCachedAudioClipBlobUrl(config) : null
+  );
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const loadedVersionRef = useRef<string>('');
-  const pendingPlayOnLoadRef = useRef(false);
-
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isBuffering, setIsBuffering] = useState(false);
-  const [resolvedBlobUrl, setResolvedBlobUrl] = useState<string | null>(null);
-
-  // Stop playback and reset whenever Admin hides, deletes, or replaces the audio clip
+  // Pre-warm the private in-memory blob stream so mobile & desktop tap starts instantaneously
   useEffect(() => {
-    const existingAudio = audioRef.current;
-    if (existingAudio) {
-      existingAudio.pause();
-      try {
-        existingAudio.currentTime = 0;
-      } catch {
-        // Ignore seek reset error
-      }
-    }
-    setIsPlaying(false);
-    pendingPlayOnLoadRef.current = false;
-
     if (!playable) {
-      setResolvedBlobUrl(null);
-      loadedVersionRef.current = '';
-      setIsBuffering(false);
+      setPreloadedUrl(null);
+      return;
+    }
+
+    const immediate = peekCachedAudioClipBlobUrl(config);
+    if (immediate) {
+      setPreloadedUrl(immediate);
       return;
     }
 
     let cancelled = false;
     void resolveAudioClipStreamBlobUrl(config).then((res) => {
-      if (cancelled) return;
-      if (res.url) {
-        setResolvedBlobUrl(res.url);
-        if (pendingPlayOnLoadRef.current && audioRef.current) {
-          pendingPlayOnLoadRef.current = false;
-          const player = audioRef.current;
-          if (loadedVersionRef.current !== config.version) {
-            player.src = res.url;
-            loadedVersionRef.current = config.version;
-          }
-          setIsBuffering(false);
-          void player.play().then(
-            () => setIsPlaying(true),
-            () => setIsPlaying(false)
-          );
-        } else {
-          setIsBuffering(false);
-        }
-      } else {
-        pendingPlayOnLoadRef.current = false;
-        setIsBuffering(false);
+      if (!cancelled && res.url) {
+        setPreloadedUrl(res.url);
       }
     });
 
@@ -82,94 +58,23 @@ export default function StudentDashboardAudioButton({
     config.version,
   ]);
 
-  // Clean up private in-memory Audio element on unmount
-  useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audioRef.current = audio;
+  const isThisTrackActive =
+    bgAudio.trackKey === DASHBOARD_CLIP_TRACK_KEY &&
+    bgAudio.sourceVersion === config.version;
+  const isPlaying = isThisTrackActive && bgAudio.isPlaying;
+  const isBuffering = isThisTrackActive && bgAudio.isBuffering;
 
-    const handleEnded = () => {
-      setIsPlaying(false);
-    };
-    const handlePause = () => {
-      setIsPlaying(false);
-    };
-    const handlePlay = () => {
-      setIsPlaying(true);
-    };
-    const handleError = () => {
-      setIsPlaying(false);
-      setIsBuffering(false);
-    };
-
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('pause', handlePause);
-    audio.addEventListener('play', handlePlay);
-    audio.addEventListener('error', handleError);
-
-    return () => {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('pause', handlePause);
-      audio.removeEventListener('play', handlePlay);
-      audio.removeEventListener('error', handleError);
-      audioRef.current = null;
-    };
-  }, []);
-
-  const handleTogglePlay = useCallback(async () => {
+  const handleTogglePlay = useCallback(() => {
     if (!playable) return;
-    const player = audioRef.current;
-    if (!player) return;
-
-    if (!player.paused) {
-      player.pause();
-      setIsPlaying(false);
-      return;
-    }
-
-    if (resolvedBlobUrl) {
-      if (loadedVersionRef.current !== config.version || !player.src) {
-        player.src = resolvedBlobUrl;
-        loadedVersionRef.current = config.version;
-      }
-      try {
-        await player.play();
-        setIsPlaying(true);
-      } catch {
-        setIsPlaying(false);
-      }
-      return;
-    }
-
-    // Stream still loading: unlock audio element within user gesture & start as soon as ready
-    pendingPlayOnLoadRef.current = true;
-    setIsBuffering(true);
-    try {
-      player.load();
-    } catch {
-      // Ignore mobile pre-unlock error
-    }
-
-    const res = await resolveAudioClipStreamBlobUrl(config);
-    setIsBuffering(false);
-    if (!res.url || !pendingPlayOnLoadRef.current) {
-      pendingPlayOnLoadRef.current = false;
-      return;
-    }
-
-    pendingPlayOnLoadRef.current = false;
-    setResolvedBlobUrl(res.url);
-    player.src = res.url;
-    loadedVersionRef.current = config.version;
-    try {
-      await player.play();
-      setIsPlaying(true);
-    } catch {
-      setIsPlaying(false);
-    }
-  }, [playable, resolvedBlobUrl, config]);
+    const syncUrl = preloadedUrl || peekCachedAudioClipBlobUrl(config);
+    void toggleBackgroundAudioTrack({
+      trackKey: DASHBOARD_CLIP_TRACK_KEY,
+      sourceVersion: config.version,
+      subjectId: null,
+      syncUrl,
+      resolveUrl: () => resolveAudioClipStreamBlobUrl(config),
+    });
+  }, [playable, preloadedUrl, config]);
 
   if (!playable) {
     return null;
@@ -178,15 +83,12 @@ export default function StudentDashboardAudioButton({
   return (
     <button
       type="button"
-      onClick={() => {
-        void handleTogglePlay();
-      }}
+      onClick={handleTogglePlay}
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onTouchStart={(e) => {
-        // Prevent iOS/Android long-press save callout without blocking tap
         if (e.currentTarget.style) {
           e.currentTarget.style.setProperty('-webkit-touch-callout', 'none');
         }
@@ -198,20 +100,27 @@ export default function StudentDashboardAudioButton({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`student-pdf-protected select-none inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-bold border transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${
-        isPlaying
-          ? 'bg-white text-[#3730A3] border-white shadow-[0_6px_16px_rgba(255,255,255,0.28)]'
-          : 'bg-white/15 hover:bg-white/25 text-white border-white/35 shadow-sm'
-      }`}
+      className="student-pdf-protected select-none inline-flex items-center justify-center gap-2 px-4 py-1.5 sm:px-5 sm:py-2 min-w-[98px] rounded-xl text-[13px] sm:text-[13.5px] font-black tracking-wider uppercase text-white bg-gradient-to-b from-[#FF4D4D] via-[#EF4444] to-[#DC2626] hover:from-[#FF5E5E] hover:to-[#DC2626] border border-[#FCA5A5]/70 border-b-[4px] border-b-[#991B1B] shadow-[0_5px_0_#7F1D1D,0_10px_18px_rgba(127,29,29,0.45),inset_0_1px_0_rgba(255,255,255,0.45)] active:translate-y-[3px] active:shadow-[0_2px_0_#7F1D1D,0_4px_10px_rgba(127,29,29,0.35),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85"
     >
       {isBuffering ? (
-        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+        <Loader2
+          className="w-4 h-4 animate-spin text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+          aria-hidden="true"
+        />
       ) : isPlaying ? (
-        <Pause className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
+        <Pause
+          className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+          aria-hidden="true"
+        />
       ) : (
-        <Play className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
+        <Play
+          className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+          aria-hidden="true"
+        />
       )}
-      <span>{isBuffering ? 'Loading...' : isPlaying ? 'Pause' : 'Play'}</span>
+      <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
+        {isBuffering ? 'LOADING' : isPlaying ? 'PAUSE' : 'PLAY'}
+      </span>
     </button>
   );
 }

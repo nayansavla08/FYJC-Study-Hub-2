@@ -971,6 +971,16 @@ export async function restoreSampleDemoAudioClip(
   return res;
 }
 
+export function peekCachedAudioClipBlobUrl(config: AudioClipConfig): string | null {
+  if (config.sourceType === 'none') return null;
+  if (config.sourceType === 'sample') {
+    return getSampleDemoAudioUrl() || null;
+  }
+  if (!config.storagePath) return null;
+  const cacheKey = `${config.version}:${config.storagePath}`;
+  return audioBlobUrlCache.get(cacheKey) || null;
+}
+
 /**
  * Streams private Dashboard Audio securely into an in-memory `blob:` URL so
  * the direct Supabase Storage URL is NEVER exposed to students, Inspect Element,

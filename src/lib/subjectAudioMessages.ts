@@ -1243,6 +1243,15 @@ export async function restoreSampleSubjectAudioMessage(params: {
   return { ok: true, items: nextItems };
 }
 
+export function peekCachedSubjectAudioBlobUrl(item: SubjectAudioMessageItem): string | null {
+  if (item.isSampleTrial && !item.storagePath) {
+    return getSampleTrialBlobUrl(item.subjectId) || null;
+  }
+  if (!item.storagePath) return null;
+  const cacheKey = `${item.id}:${item.updatedAt}:${item.storagePath}`;
+  return subjectAudioBlobCache.get(cacheKey) || null;
+}
+
 /**
  * Resolves a private in-memory `blob:` URL for streaming playback so direct Storage
  * URLs or MP3 links are NEVER visible or downloadable.
