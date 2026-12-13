@@ -55,18 +55,22 @@ import {
   Archive,
   Radio,
   Fingerprint,
+  Music,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
+const SubjectAudioMessageSection = lazyWithRetry(() => import('./SubjectAudioMessageSection'));
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
 const SuperAdminView = lazyWithRetry(() => import('./SuperAdminView'));
 const AdminPdfCompressorPanel = lazyWithRetry(() => import('./AdminPdfCompressorPanel'));
 const AdminLiveAnnouncementSection = lazyWithRetry(() => import('./AdminLiveAnnouncementSection'));
 const AdminDashboardAnnouncementSection = lazyWithRetry(() => import('./AdminDashboardAnnouncementSection'));
+const AdminAudioClipSection = lazyWithRetry(() => import('./AdminAudioClipSection'));
 const AdminProfileInstructionEditor = lazyWithRetry(() => import('./AdminProfileInstructionEditor'));
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
+import StudentDashboardAudioButton from './StudentDashboardAudioButton';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 const ExamLoginScreen = lazyWithRetry(() =>
   import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
@@ -145,7 +149,16 @@ import {
   type SidebarMenuTabId,
 } from '../lib/menuConfig';
 import { deleteAllContentForTabs } from '../lib/customTabContent';
-import { prefetchSubjectTabsConfigStore } from '../lib/subjectTabsConfig';
+import {
+  fetchSubjectTabsConfigStore,
+  getInstantSubjectTabsStore,
+  getSubjectTabsConfigForContext,
+  isSubjectTabVisible,
+  prefetchSubjectTabsConfigStore,
+  saveSubjectTabsForSubject,
+  subscribeSubjectTabsConfig,
+  type SubjectTabsConfigStore,
+} from '../lib/subjectTabsConfig';
 import {
   fetchApprovedAnnouncements,
   fetchAllAnnouncements,
@@ -314,6 +327,13 @@ import {
   subscribeProfileInstructionConfig,
   type ProfileInstructionConfig,
 } from '../lib/profileInstruction';
+import {
+  fetchAudioClipConfig,
+  readLocalAudioClipConfig,
+  revokeCachedAudioClipBlobUrls,
+  subscribeAudioClipConfig,
+  type AudioClipConfig,
+} from '../lib/audioClip';
 
 type NavTab =
   | SidebarMenuTabId
@@ -321,6 +341,7 @@ type NavTab =
   | 'evs_project'
   | 'rules'
   | 'dashboard_announcement'
+  | 'audio_clip'
   | 'live_announcement'
   | 'advertisement'
   | 'mcq_instructions';
@@ -602,6 +623,11 @@ export default function Dashboard(props: DashboardProps) {
     );
   const [profileInstructionModalOpen, setProfileInstructionModalOpen] =
     useState(false);
+
+  // Admin-controlled Dashboard Audio Clip (Student Play/Pause beside greeting)
+  const [audioClipConfig, setAudioClipConfig] = useState<AudioClipConfig>(() =>
+    readLocalAudioClipConfig()
+  );
 
   // Admin-managed Left Sidebar Menu Order, Visibility, Labels & Custom Tabs
   const [menuConfig, setMenuConfig] = useState<SidebarMenuConfig>(() =>
@@ -980,7 +1006,12 @@ export default function Dashboard(props: DashboardProps) {
   );
 
   // EVS Project state
-  const [evsTab, setEvsTab] = useState<'instructions' | 'files'>('instructions');
+  const [evsTab, setEvsTab] = useState<'instructions' | 'files' | 'audio_message'>('instructions');
+  const [evsStudentTab, setEvsStudentTab] = useState<'info' | 'audio_message'>('info');
+  const [evsTabsStore, setEvsTabsStore] = useState<SubjectTabsConfigStore>(() =>
+    getInstantSubjectTabsStore()
+  );
+  const [evsAudioTabSaving, setEvsAudioTabSaving] = useState(false);
   const [evsItems, setEvsItems] = useState<EvsProjectItem[]>([]);
   const [evsLoading, setEvsLoading] = useState(false);
   const evsLoadedOnceRef = useRef(false);
@@ -1702,6 +1733,61 @@ export default function Dashboard(props: DashboardProps) {
     };
   }, [activeTab, hasLiveAccount]);
 
+  const adminEvsIdentifier = isAdmin ? admin?.email || String(admin?.id || '') : undefined;
+  const evsSubjectTabsConfig = useMemo(
+    () => getSubjectTabsConfigForContext(evsTabsStore, 'evs-project', adminEvsIdentifier),
+    [evsTabsStore, adminEvsIdentifier]
+  );
+  const isEvsAudioTabVisible = isSubjectTabVisible(evsSubjectTabsConfig, 'audio_message');
+
+  useEffect(() => {
+    if (!isEvsAudioTabVisible && evsStudentTab === 'audio_message') {
+      setEvsStudentTab('info');
+    }
+  }, [isEvsAudioTabVisible, evsStudentTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'evs_project') return;
+    let active = true;
+    const syncEvsTabs = async () => {
+      const res = await fetchSubjectTabsConfigStore();
+      if (!active) return;
+      setEvsTabsStore(res.store);
+    };
+    void syncEvsTabs();
+    const unsubscribe = subscribeSubjectTabsConfig(() => {
+      void syncEvsTabs();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeTab]);
+
+  const handleToggleEvsAudioTabVisibility = useCallback(
+    async (nextVisible: boolean) => {
+      if (!isAdmin || evsAudioTabSaving) return;
+      const existingHidden = new Set(evsSubjectTabsConfig.hiddenTabIds ?? []);
+      if (nextVisible) {
+        existingHidden.delete('audio_message');
+      } else {
+        existingHidden.add('audio_message');
+      }
+      setEvsAudioTabSaving(true);
+      const res = await saveSubjectTabsForSubject(
+        'evs-project',
+        {
+          ...evsSubjectTabsConfig,
+          hiddenTabIds: Array.from(existingHidden),
+        },
+        adminEvsIdentifier
+      );
+      setEvsAudioTabSaving(false);
+      setEvsTabsStore(res.store);
+    },
+    [isAdmin, evsAudioTabSaving, evsSubjectTabsConfig, adminEvsIdentifier]
+  );
+
   // Load Examination Time Tables when viewing Examination section (skeleton only on first load)
   useEffect(() => {
     if (activeTab !== 'examination') return;
@@ -1965,6 +2051,28 @@ export default function Dashboard(props: DashboardProps) {
     return () => {
       active = false;
       unsubscribe();
+    };
+  }, [hasLiveAccount, student?.id, isAdmin]);
+
+  // Live subscription for Admin-controlled Dashboard Audio Clip
+  useEffect(() => {
+    let active = true;
+    void fetchAudioClipConfig().then((res) => {
+      if (active && res.ok) {
+        setAudioClipConfig(res.config);
+      }
+    });
+
+    const unsubscribe = subscribeAudioClipConfig((nextCfg) => {
+      if (active) {
+        setAudioClipConfig(nextCfg);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+      revokeCachedAudioClipBlobUrls();
     };
   }, [hasLiveAccount, student?.id, isAdmin]);
 
@@ -4633,6 +4741,11 @@ export default function Dashboard(props: DashboardProps) {
         label: 'Dashboard Announcement',
         icon: Megaphone,
       };
+      const audioClipItem = {
+        id: 'audio_clip' as NavTab,
+        label: 'Audio Clip',
+        icon: Music,
+      };
       const liveItem = {
         id: 'live_announcement' as NavTab,
         label: 'Live Announcement',
@@ -4653,6 +4766,7 @@ export default function Dashboard(props: DashboardProps) {
           dashboardIdx + 1,
           0,
           dashboardAnnouncementItem,
+          audioClipItem,
           liveItem,
           adItem,
           mcqInstItem
@@ -4660,6 +4774,7 @@ export default function Dashboard(props: DashboardProps) {
       } else {
         orderedItems.unshift(
           dashboardAnnouncementItem,
+          audioClipItem,
           liveItem,
           adItem,
           mcqInstItem
@@ -4689,6 +4804,7 @@ export default function Dashboard(props: DashboardProps) {
     if (
       !isAdmin &&
       (activeTab === 'dashboard_announcement' ||
+        activeTab === 'audio_clip' ||
         activeTab === 'live_announcement' ||
         activeTab === 'advertisement' ||
         activeTab === 'mcq_instructions')
@@ -6130,11 +6246,16 @@ export default function Dashboard(props: DashboardProps) {
                   }}
                 >
                   <div className="relative z-10 min-w-0 pr-2 shrink-0">
-                    <h1 className="text-[17px] sm:text-[18px] lg:text-[19px] xl:text-[21px] font-extrabold tracking-tight leading-tight text-white">
-                      Hello,{' '}
-                      <span className="text-[#C4B5FD]">{firstName}!</span>{' '}
-                      <span aria-hidden="true">&#x1F44B;</span>
-                    </h1>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h1 className="text-[17px] sm:text-[18px] lg:text-[19px] xl:text-[21px] font-extrabold tracking-tight leading-tight text-white">
+                        Hello,{' '}
+                        <span className="text-[#C4B5FD]">{firstName}!</span>{' '}
+                        <span aria-hidden="true">&#x1F44B;</span>
+                      </h1>
+                      {!isAdmin && (
+                        <StudentDashboardAudioButton config={audioClipConfig} />
+                      )}
+                    </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                       <p className="text-[11px] xl:text-[12px] font-medium text-indigo-100 leading-snug">
                         Welcome back to your study hub.
@@ -6391,16 +6512,21 @@ export default function Dashboard(props: DashboardProps) {
                   </h2>
                 </div>
 
-                {/* EVS Tabs: Students see single "EVS Project - Information" tab; Admins manage Instructions & Upload File / PDF */}
+                {/* EVS Tabs: Students see "EVS Project - Information" (and Audio Message only when published); Admins manage Instructions, Upload File / PDF & Audio Message */}
                 {isAdmin ? (
                   <div
                     role="tablist"
                     aria-label="EVS Project tabs"
-                    className="grid grid-cols-2 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
                   >
                     {[
-                      { id: 'instructions' as const, label: 'Instructions' },
-                      { id: 'files' as const, label: 'Upload File / PDF' },
+                      { id: 'instructions' as const, label: 'Instructions', hidden: false },
+                      { id: 'files' as const, label: 'Upload File / PDF', hidden: false },
+                      {
+                        id: 'audio_message' as const,
+                        label: 'Audio Message',
+                        hidden: !isEvsAudioTabVisible,
+                      },
                     ].map((tab) => {
                       const isActive = evsTab === tab.id;
                       return (
@@ -6414,9 +6540,11 @@ export default function Dashboard(props: DashboardProps) {
                             setEvsFeedback(null);
                             setEvsFilesVisibleCount(EVS_PDF_PAGE_SIZE);
                           }}
-                          className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                          className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
                             isActive
                               ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                              : tab.hidden
+                              ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
                               : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
                           }`}
                           style={
@@ -6425,7 +6553,12 @@ export default function Dashboard(props: DashboardProps) {
                               : undefined
                           }
                         >
-                          {tab.label}
+                          <span>{tab.label}</span>
+                          {tab.hidden && (
+                            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                              Hidden
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -6434,17 +6567,48 @@ export default function Dashboard(props: DashboardProps) {
                   <div
                     role="tablist"
                     aria-label="EVS Project tabs"
-                    className="grid grid-cols-1 gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0"
+                    className={`grid grid-cols-1 ${
+                      isEvsAudioTabVisible ? 'sm:grid-cols-2' : ''
+                    } gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0`}
                   >
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={true}
-                      className="px-3 py-2 rounded-lg text-[12.5px] font-bold text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)] text-center"
-                      style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                      aria-selected={evsStudentTab === 'info'}
+                      onClick={() => setEvsStudentTab('info')}
+                      className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                        evsStudentTab === 'info'
+                          ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                          : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                      }`}
+                      style={
+                        evsStudentTab === 'info'
+                          ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                          : undefined
+                      }
                     >
                       EVS Project - Information
                     </button>
+                    {isEvsAudioTabVisible && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={evsStudentTab === 'audio_message'}
+                        onClick={() => setEvsStudentTab('audio_message')}
+                        className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                          evsStudentTab === 'audio_message'
+                            ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                            : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                        }`}
+                        style={
+                          evsStudentTab === 'audio_message'
+                            ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                            : undefined
+                        }
+                      >
+                        Audio Message
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -6460,7 +6624,15 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 )}
 
-                {!isAdmin ? (
+                {!isAdmin && isEvsAudioTabVisible && evsStudentTab === 'audio_message' ? (
+                  <Suspense fallback={<DashboardSubViewFallback />}>
+                    <SubjectAudioMessageSection
+                      subjectId="evs-project"
+                      subjectName="EVS Project"
+                      isAdmin={false}
+                    />
+                  </Suspense>
+                ) : !isAdmin ? (
                   <div className="space-y-4">
                     {evsLoading &&
                     evsInstructionItems.length === 0 &&
@@ -6585,6 +6757,17 @@ export default function Dashboard(props: DashboardProps) {
                       </>
                     )}
                   </div>
+                ) : evsTab === 'audio_message' ? (
+                  <Suspense fallback={<DashboardSubViewFallback />}>
+                    <SubjectAudioMessageSection
+                      subjectId="evs-project"
+                      subjectName="EVS Project"
+                      isAdmin={true}
+                      isTabVisibleToStudents={isEvsAudioTabVisible}
+                      onToggleTabVisibility={handleToggleEvsAudioTabVisibility}
+                      tabVisibilitySaving={evsAudioTabSaving}
+                    />
+                  </Suspense>
                 ) : evsTab === 'instructions' ? (
                   <div className="space-y-3">
                     <form
@@ -7698,6 +7881,15 @@ export default function Dashboard(props: DashboardProps) {
                   config={dashboardAnnouncementConfig}
                   isAdmin={isAdmin}
                   onConfigChange={setDashboardAnnouncementConfig}
+                  onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'audio_clip' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminAudioClipSection
+                  config={audioClipConfig}
+                  isAdmin={isAdmin}
+                  onConfigChange={setAudioClipConfig}
                   onBack={() => handleSelectNav('dashboard')}
                 />
               </Suspense>

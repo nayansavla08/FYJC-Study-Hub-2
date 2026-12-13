@@ -38,6 +38,9 @@ import ConfirmDeleteModal from './ConfirmDeleteModal';
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const GoogleClassroomSection = lazyWithRetry(() => import('./GoogleClassroomSection'));
 const PyqSubTabsSection = lazyWithRetry(() => import('./PyqSubTabsSection'));
+const SubjectAudioMessageSection = lazyWithRetry(
+  () => import('./SubjectAudioMessageSection')
+);
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 import {
   type SubjectDetailTabId,
@@ -1472,6 +1475,36 @@ export default function SubjectDetailView({
         ? `"${label}" is now visible to Students with all data restored.`
         : `"${label}" is now hidden from Students. All data is safely preserved.`,
     });
+  };
+
+  const handleQuickToggleAudioTabVisibility = async (nextVisible: boolean) => {
+    if (!canManage || tabsSaving) return;
+    const existingHidden = new Set(subjectTabsConfig.hiddenTabIds ?? []);
+    if (nextVisible) {
+      existingHidden.delete('audio_message');
+    } else {
+      existingHidden.add('audio_message');
+    }
+    const nextCfg: SubjectTabsConfig = {
+      ...subjectTabsConfig,
+      hiddenTabIds: Array.from(existingHidden),
+    };
+    setTabsSaving(true);
+    const res = await saveSubjectTabsForSubject(
+      subject.id,
+      nextCfg,
+      adminIdentifier
+    );
+    setTabsSaving(false);
+    setTabsStore(res.store);
+    if (res.ok) {
+      const savedCfg = getSubjectTabsConfigForContext(
+        res.store,
+        subject.id,
+        adminIdentifier
+      );
+      setDraftTabsConfig(savedCfg);
+    }
   };
 
   const performDeleteSubjectTab = (tabId: SubjectDetailTabId) => {
@@ -3320,6 +3353,28 @@ export default function SubjectDetailView({
             subjectId={subject.id}
             subjectName={subject.name}
             isAdmin={canManage}
+          />
+        </Suspense>
+      ) : activeTab === 'audio_message' ? (
+        <Suspense
+          fallback={
+            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61]">
+              <div className="w-6 h-6 rounded-full border-3 border-[#2979FF] border-t-transparent animate-spin" />
+            </div>
+          }
+        >
+          <SubjectAudioMessageSection
+            subjectId={subject.id}
+            subjectName={subject.name}
+            isAdmin={canManage}
+            isTabVisibleToStudents={isSubjectTabVisible(
+              subjectTabsConfig,
+              'audio_message'
+            )}
+            onToggleTabVisibility={
+              canManage ? handleQuickToggleAudioTabVisibility : undefined
+            }
+            tabVisibilitySaving={tabsSaving}
           />
         </Suspense>
       ) : (

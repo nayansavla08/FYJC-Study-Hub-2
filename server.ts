@@ -1110,6 +1110,8 @@ async function startServer(): Promise<void> {
   // so raw Supabase storage URLs and media MIME headers are never exposed to downloaders/IDM.
   const ALLOWED_CLASSROOM_BUCKETS = new Set([
     'google-classroom-videos',
+    'dashboard-audio',
+    'subject-audio',
     'fyfc-files',
     'papers',
     'subject-pdfs',
@@ -1255,6 +1257,307 @@ async function startServer(): Promise<void> {
     } catch {
       if (!res.headersSent) {
         res.status(500).json({ error: 'Stream error' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // Stream Dashboard Audio Clip bytes securely via POST + application/octet-stream
+  // so raw Supabase storage URLs and direct audio links are never exposed to students.
+  const ALLOWED_AUDIO_BUCKETS = new Set([
+    'dashboard-audio',
+    'fyfc-files',
+    'papers',
+    'google-classroom-videos',
+  ]);
+  app.post('/api/audio-clip/stream', async (req: Request, res: Response) => {
+    if (!checkAuthRateLimit(req, 'audio_clip_stream', 300)) {
+      res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      return;
+    }
+
+    const supabaseServerConfigured =
+      SUPABASE_URL.length > 0 &&
+      SUPABASE_ANON_KEY.length > 0 &&
+      SUPABASE_URL !== 'YOUR_SUPABASE_URL' &&
+      SUPABASE_ANON_KEY !== 'YOUR_SUPABASE_ANON_KEY';
+
+    if (!supabaseServerConfigured) {
+      res.status(503).json({ error: 'Audio stream proxy unavailable' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const token = match ? match[1].trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const body = (req.body || {}) as { bucket?: unknown; path?: unknown };
+    const bucket = typeof body.bucket === 'string' ? body.bucket.trim() : '';
+    const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+
+    if (!ALLOWED_AUDIO_BUCKETS.has(bucket)) {
+      res.status(400).json({ error: 'Invalid audio bucket' });
+      return;
+    }
+    if (
+      !rawPath ||
+      rawPath.startsWith('/') ||
+      rawPath.includes('..') ||
+      rawPath.includes('\\') ||
+      !/^audio-clip\/[a-zA-Z0-9._-]+$/.test(rawPath)
+    ) {
+      res.status(400).json({ error: 'Invalid audio path' });
+      return;
+    }
+
+    try {
+      const baseSupabase = SUPABASE_URL.replace(/\/+$/, '');
+      const authRes = await fetch(`${baseSupabase}/auth/v1/user`, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!authRes.ok) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      const userData = (await authRes.json()) as { id?: string };
+      if (!userData?.id || typeof userData.id !== 'string') {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const profRes = await fetch(
+        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,is_blocked`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+      if (!profRes.ok) {
+        res.status(403).json({ error: 'Access denied' });
+        return;
+      }
+      const profiles = (await profRes.json()) as Array<{
+        role?: string;
+        is_blocked?: boolean;
+      }>;
+      const profile = profiles?.[0];
+      const role = (profile?.role || '').trim().toLowerCase();
+      const isBlocked = Boolean(profile?.is_blocked);
+      const isAdminRole = role === 'admin' || role === 'super_admin';
+      if (!profile || (!isAdminRole && isBlocked)) {
+        res.status(403).json({ error: 'Access denied' });
+        return;
+      }
+
+      const encodedPath = rawPath
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+
+      const storageRes = await fetch(
+        `${baseSupabase}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodedPath}`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      if (!storageRes.ok || !storageRes.body) {
+        res.status(storageRes.status || 404).json({ error: 'Audio unavailable' });
+        return;
+      }
+
+      const contentLength = storageRes.headers.get('content-length');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (contentLength) {
+        res.setHeader('X-Media-Length', contentLength);
+        res.setHeader('Content-Length', contentLength);
+      }
+
+      const reader = storageRes.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            if (!res.write(Buffer.from(value))) {
+              await new Promise<void>((resolve) => res.once('drain', resolve));
+            }
+          }
+        }
+      } finally {
+        res.end();
+      }
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Audio stream error' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // Stream per-subject Audio Message bytes securely via POST + application/octet-stream
+  // so raw Supabase storage URLs and direct MP3/WAV/M4A links are never exposed to students.
+  const ALLOWED_SUBJECT_AUDIO_BUCKETS = new Set([
+    'subject-audio',
+    'dashboard-audio',
+    'fyfc-files',
+    'papers',
+    'google-classroom-videos',
+  ]);
+  app.post('/api/subject-audio/stream', async (req: Request, res: Response) => {
+    if (!checkAuthRateLimit(req, 'subject_audio_stream', 300)) {
+      res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      return;
+    }
+
+    const supabaseServerConfigured =
+      SUPABASE_URL.length > 0 &&
+      SUPABASE_ANON_KEY.length > 0 &&
+      SUPABASE_URL !== 'YOUR_SUPABASE_URL' &&
+      SUPABASE_ANON_KEY !== 'YOUR_SUPABASE_ANON_KEY';
+
+    if (!supabaseServerConfigured) {
+      res.status(503).json({ error: 'Audio stream proxy unavailable' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const token = match ? match[1].trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const body = (req.body || {}) as { bucket?: unknown; path?: unknown };
+    const bucket = typeof body.bucket === 'string' ? body.bucket.trim() : '';
+    const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+
+    if (!ALLOWED_SUBJECT_AUDIO_BUCKETS.has(bucket)) {
+      res.status(400).json({ error: 'Invalid audio bucket' });
+      return;
+    }
+    if (
+      !rawPath ||
+      rawPath.startsWith('/') ||
+      rawPath.includes('..') ||
+      rawPath.includes('\\') ||
+      !/^subject-audio\/[a-zA-Z0-9._/-]+$/.test(rawPath)
+    ) {
+      res.status(400).json({ error: 'Invalid audio path' });
+      return;
+    }
+
+    try {
+      const baseSupabase = SUPABASE_URL.replace(/\/+$/, '');
+      const authRes = await fetch(`${baseSupabase}/auth/v1/user`, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!authRes.ok) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      const userData = (await authRes.json()) as { id?: string };
+      if (!userData?.id || typeof userData.id !== 'string') {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const profRes = await fetch(
+        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,is_blocked`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+      if (!profRes.ok) {
+        res.status(403).json({ error: 'Access denied' });
+        return;
+      }
+      const profiles = (await profRes.json()) as Array<{
+        role?: string;
+        is_blocked?: boolean;
+      }>;
+      const profile = profiles?.[0];
+      const role = (profile?.role || '').trim().toLowerCase();
+      const isBlocked = Boolean(profile?.is_blocked);
+      const isAdminRole = role === 'admin' || role === 'super_admin';
+      if (!profile || (!isAdminRole && isBlocked)) {
+        res.status(403).json({ error: 'Access denied' });
+        return;
+      }
+
+      const encodedPath = rawPath
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+
+      const storageRes = await fetch(
+        `${baseSupabase}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodedPath}`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      if (!storageRes.ok || !storageRes.body) {
+        res.status(storageRes.status || 404).json({ error: 'Audio unavailable' });
+        return;
+      }
+
+      const contentLength = storageRes.headers.get('content-length');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (contentLength) {
+        res.setHeader('X-Media-Length', contentLength);
+        res.setHeader('Content-Length', contentLength);
+      }
+
+      const reader = storageRes.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            if (!res.write(Buffer.from(value))) {
+              await new Promise<void>((resolve) => res.once('drain', resolve));
+            }
+          }
+        }
+      } finally {
+        res.end();
+      }
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Subject audio stream error' });
       } else {
         res.end();
       }

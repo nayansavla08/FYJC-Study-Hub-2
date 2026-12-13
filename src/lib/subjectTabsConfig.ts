@@ -10,7 +10,8 @@ export type BuiltInSubjectTabId =
   | 'portion'
   | 'internal_eval'
   | 'google_classroom'
-  | 'appreciation';
+  | 'appreciation'
+  | 'audio_message';
 
 export type CustomSubjectTabId = `subjtab_${string}`;
 export type SubjectDetailTabId = BuiltInSubjectTabId | CustomSubjectTabId;
@@ -46,6 +47,7 @@ export const DEFAULT_SUBJECT_TAB_LABELS: Record<BuiltInSubjectTabId, string> = {
   internal_eval: 'Internal Evaluation',
   google_classroom: 'Google Classroom',
   appreciation: 'Appreciation',
+  audio_message: 'Audio Message',
 };
 
 export const GOOGLE_CLASSROOM_SUBJECT_IDS = new Set<string>([
@@ -63,6 +65,7 @@ const BUILT_IN_SUBJECT_TAB_IDS = new Set<BuiltInSubjectTabId>([
   'internal_eval',
   'google_classroom',
   'appreciation',
+  'audio_message',
 ]);
 
 const LOCAL_SUBJECT_TABS_KEY = 'fyjc_subject_tabs_config_v1';
@@ -108,11 +111,12 @@ export function getDefaultSubjectTabsConfig(subjectId: string): SubjectTabsConfi
     'internal_eval',
     ...(GOOGLE_CLASSROOM_SUBJECT_IDS.has(subjectId) ? (['google_classroom'] as const) : []),
     ...(subjectId === 'english' ? (['appreciation'] as const) : []),
+    'audio_message',
   ];
   return {
     order,
     deletedBuiltInIds: [],
-    hiddenTabIds: [],
+    hiddenTabIds: ['audio_message'],
     labelOverrides: {},
     customTabs: [],
   };
@@ -208,10 +212,18 @@ export function normalizeSubjectTabsConfig(
     }
   }
 
+  const rawHadAudioMessage =
+    Array.isArray(rec.order) && rec.order.includes('audio_message');
+
   for (const defId of fallback.order) {
     if (!seen.has(defId)) {
       seen.add(defId);
       order.push(defId);
+      // Keep newly introduced "Audio Message" tab HIDDEN from students by default
+      // on existing saved subject configurations until Admin explicitly unhides it.
+      if (defId === 'audio_message' && !rawHadAudioMessage && !deletedSet.has('audio_message')) {
+        hiddenSet.add('audio_message');
+      }
     }
   }
 
