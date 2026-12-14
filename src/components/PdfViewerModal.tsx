@@ -14,21 +14,16 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
-  GlobalWorkerOptions,
-  getDocument,
+  loadPdfDocumentCrossBrowser,
   type PDFDocumentProxy,
-} from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+} from '../lib/pdfjsClient';
 import { stripPdfExtension } from '../lib/subjectResources';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
-
-if (typeof window !== 'undefined' && !GlobalWorkerOptions.workerSrc) {
-  GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-}
 
 interface PdfViewerModalProps {
   title: string;
   url: string;
+  fileName?: string | null;
   isAdmin?: boolean;
   hideDownload?: boolean;
   onRetryUrl?: () => Promise<string | null>;
@@ -125,10 +120,20 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
 
         const safeWidth = Math.max(240, targetWidth);
         const cssScale = safeWidth / unscaledViewport.width;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
+        const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
         const cssViewport = page.getViewport({ scale: cssScale });
-        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+        // Cap canvas bitmap area (~4MP) so iOS Safari / Android WebViews never crash or render blank pages
+        const MAX_CANVAS_PIXELS = 4_000_000;
+        const rawPixelsAtDpr =
+          Math.max(1, cssViewport.width * baseDpr) *
+          Math.max(1, cssViewport.height * baseDpr);
+        const pixelCapRatio =
+          rawPixelsAtDpr > MAX_CANVAS_PIXELS
+            ? Math.sqrt(MAX_CANVAS_PIXELS / rawPixelsAtDpr)
+            : 1;
+        const effectiveDpr = Math.max(1, baseDpr * pixelCapRatio);
+        const renderViewport = page.getViewport({ scale: cssScale * effectiveDpr });
 
         targetCanvas.width = Math.max(1, Math.floor(renderViewport.width));
         targetCanvas.height = Math.max(1, Math.floor(renderViewport.height));
@@ -165,6 +170,10 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
         renderTask?.cancel();
       } catch {
         // Ignore cancellation errors
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     };
   }, [pdfDoc, pageNumber, targetWidth, isNearViewport]);
@@ -227,6 +236,7 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
 export default function PdfViewerModal({
   title,
   url,
+  fileName = null,
   isAdmin = false,
   hideDownload = false,
   onRetryUrl,
@@ -237,8 +247,10 @@ export default function PdfViewerModal({
   const pageNodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const onRetryUrlRef = useRef(onRetryUrl);
   onRetryUrlRef.current = onRetryUrl;
+  const autoRecoveryAttemptedRef = useRef(false);
 
   const [activeUrl, setActiveUrl] = useState(url);
+  const [detectedImageUrl, setDetectedImageUrl] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [retrying, setRetrying] = useState(false);
 
@@ -278,7 +290,9 @@ export default function PdfViewerModal({
   }, []);
 
   useEffect(() => {
+    autoRecoveryAttemptedRef.current = false;
     setActiveUrl(url);
+    setDetectedImageUrl(null);
     setCurrentPage(1);
     setZoomFactor(1);
     setRetryNonce((prev) => prev + 1);
@@ -286,7 +300,12 @@ export default function PdfViewerModal({
 
   const safeTitle = isAdmin ? title : stripPdfExtension(title) || 'Document';
   const safeDirectUrl = sanitizePdfViewUrl(activeUrl) || '';
-  const isImageFile = /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(safeDirectUrl);
+  const imageSrcUrl = detectedImageUrl || safeDirectUrl;
+  const isImageFile =
+    Boolean(detectedImageUrl) ||
+    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(safeDirectUrl) ||
+    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(fileName || '') ||
+    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(title || '');
 
   // Sync fullscreen state when user presses Escape in browser native fullscreen
   useEffect(() => {
@@ -428,24 +447,19 @@ export default function PdfViewerModal({
     };
   }, [isAdmin, triggerProtectedNotice]);
 
-  // Load PDF document in-app via pdfjs-dist with ArrayBuffer & no-worker WebView fallbacks
+  // Load PDF document in-app via cross-browser legacy pdfjsClient + silent authenticated blob auto-recovery
   useEffect(() => {
     let cancelled = false;
     let activeTask: { destroy: () => Promise<void> } | null = null;
     let loadedDoc: PDFDocumentProxy | null = null;
+    let createdDetectedImageUrl: string | null = null;
 
     setPdfDoc(null);
     setNumPages(0);
     setCurrentPage(1);
     setLoadError(null);
 
-    if (!safeDirectUrl) {
-      setIsLoading(false);
-      setLoadError('Unable to open PDF. Please try again or contact Admin.');
-      return;
-    }
-
-    if (isImageFile) {
+    if (isImageFile && safeDirectUrl) {
       setIsLoading(true);
       return;
     }
@@ -453,14 +467,47 @@ export default function PdfViewerModal({
     const loadPdf = async () => {
       setIsLoading(true);
 
-      const finishDoc = async (
-        doc: PDFDocumentProxy,
-        task: { destroy: () => Promise<void> }
-      ) => {
+      let urlToLoad = safeDirectUrl;
+
+      // If opened with an empty initial URL, try resolving via onRetryUrl automatically first
+      if (!urlToLoad && onRetryUrlRef.current && !autoRecoveryAttemptedRef.current) {
+        autoRecoveryAttemptedRef.current = true;
+        try {
+          const recovered = sanitizePdfViewUrl(await onRetryUrlRef.current());
+          if (cancelled) return;
+          if (recovered) {
+            setActiveUrl(recovered);
+            return;
+          }
+        } catch {
+          if (cancelled) return;
+        }
+      }
+
+      if (!urlToLoad) {
+        setIsLoading(false);
+        setLoadError('Unable to open PDF. Please try again or contact Admin.');
+        return;
+      }
+
+      const openFromUrl = async (targetUrl: string) => {
+        const result = await loadPdfDocumentCrossBrowser({
+          url: targetUrl,
+          isCancelled: () => cancelled,
+        });
         if (cancelled) {
-          void task.destroy();
+          void result.task.destroy();
+          if (result.imageUrl) URL.revokeObjectURL(result.imageUrl);
           return;
         }
+
+        if (result.detectedKind === 'image' && result.imageUrl) {
+          createdDetectedImageUrl = result.imageUrl;
+          setDetectedImageUrl(result.imageUrl);
+          return;
+        }
+
+        const { doc, task } = result;
         try {
           const firstPage = await doc.getPage(1);
           const vp = firstPage.getViewport({ scale: 1 });
@@ -474,6 +521,7 @@ export default function PdfViewerModal({
           void task.destroy();
           return;
         }
+        activeTask = task;
         loadedDoc = doc;
         setPdfDoc(doc);
         setNumPages(doc.numPages);
@@ -482,49 +530,27 @@ export default function PdfViewerModal({
       };
 
       try {
-        const task = getDocument({
-          url: safeDirectUrl,
-          useWorkerFetch: false,
-          disableAutoFetch: false,
-        });
-        activeTask = task;
-        const doc = await task.promise;
-        await finishDoc(doc, task);
+        await openFromUrl(urlToLoad);
         return;
       } catch {
         if (cancelled) return;
       }
 
-      // Fallback 1: direct binary fetch -> ArrayBuffer with worker
-      let buffer: ArrayBuffer | null = null;
-      try {
-        const response = await fetch(safeDirectUrl);
-        if (!response.ok) {
-          throw new Error('Fetch failed');
-        }
-        buffer = await response.arrayBuffer();
-        if (cancelled) return;
-
-        const dataTask = getDocument({ data: buffer.slice(0) });
-        activeTask = dataTask;
-        const doc = await dataTask.promise;
-        await finishDoc(doc, dataTask);
-        return;
-      } catch {
-        if (cancelled) return;
-      }
-
-      // Fallback 2: main-thread disableWorker mode for strict Android/iOS WebViews
-      if (buffer) {
+      // Silent auto-recovery: if initial URL (e.g. signed URL) failed CORS/Range/Safari checks,
+      // automatically fetch authenticated binary blob URL once before surfacing an error.
+      if (onRetryUrlRef.current && !autoRecoveryAttemptedRef.current) {
+        autoRecoveryAttemptedRef.current = true;
         try {
-          const noWorkerTask = getDocument({
-            data: buffer,
-            disableWorker: true,
-          } as Parameters<typeof getDocument>[0]);
-          activeTask = noWorkerTask;
-          const doc = await noWorkerTask.promise;
-          await finishDoc(doc, noWorkerTask);
-          return;
+          const freshUrl = sanitizePdfViewUrl(await onRetryUrlRef.current());
+          if (cancelled) return;
+          if (freshUrl && freshUrl !== urlToLoad) {
+            setActiveUrl(freshUrl);
+            return;
+          }
+          if (freshUrl) {
+            await openFromUrl(freshUrl);
+            return;
+          }
         } catch {
           if (cancelled) return;
         }
@@ -540,6 +566,9 @@ export default function PdfViewerModal({
 
     return () => {
       cancelled = true;
+      if (createdDetectedImageUrl) {
+        URL.revokeObjectURL(createdDetectedImageUrl);
+      }
       try {
         if (loadedDoc) void loadedDoc.cleanup();
       } catch {
@@ -844,7 +873,7 @@ export default function PdfViewerModal({
                     <span>{retrying ? 'Retrying...' : 'Retry'}</span>
                   </button>
                 </div>
-              ) : isImageFile && safeDirectUrl ? (
+              ) : isImageFile && imageSrcUrl ? (
                 <div
                   onContextMenu={(e) => {
                     if (!isAdmin) {
@@ -860,7 +889,7 @@ export default function PdfViewerModal({
                   }`}
                 >
                   <img
-                    src={safeDirectUrl}
+                    src={imageSrcUrl}
                     alt={safeTitle}
                     draggable={false}
                     onLoad={() => setIsLoading(false)}

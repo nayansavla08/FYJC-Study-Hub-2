@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { resolveStorageBucket, stripPdfExtension } from './subjectResources';
+import { CANDIDATE_BUCKETS, resolveStorageBucket, stripPdfExtension } from './subjectResources';
 import { createApprovedAnnouncement } from './announcements';
 import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionBlockedStudent } from './blockedStudents';
@@ -277,7 +277,7 @@ async function removeHubFile(
   if (!supabase || !path) return;
   const resolved = await resolveStorageBucket();
   const buckets = Array.from(
-    new Set([storageBucket, resolved.bucket, 'fyfc-files', 'papers'].filter(Boolean) as string[])
+    new Set([storageBucket, resolved.bucket, ...CANDIDATE_BUCKETS].filter(Boolean) as string[])
   );
   for (const bucket of buckets) {
     await supabase.storage.from(bucket).remove([path]);
@@ -293,7 +293,7 @@ async function resolveFileBucket(
 
   const resolved = await resolveStorageBucket();
   const candidates = Array.from(
-    new Set([resolved.bucket, 'fyfc-files', 'papers'].filter(Boolean) as string[])
+    new Set([resolved.bucket, ...CANDIDATE_BUCKETS].filter(Boolean) as string[])
   );
   if (candidates.length <= 1) return candidates[0] || null;
 
@@ -317,8 +317,8 @@ async function resolveFileBucket(
 export async function getHubFileViewUrl(
   filePath: string,
   storageBucket?: string,
-  options?: { bypassCache?: boolean }
-): Promise<{ url: string | null; error?: string }> {
+  options?: { bypassCache?: boolean; preferBlob?: boolean }
+): Promise<{ url: string | null; isImage?: boolean; error?: string }> {
   if (!supabase) {
     return { url: null, error: 'Service is currently unavailable.' };
   }
@@ -331,8 +331,9 @@ export async function getHubFileViewUrl(
   return resolveReliableStorageViewUrl({
     client: supabase,
     filePath,
-    candidateBuckets: [storageBucket || '', resolved.bucket || '', 'fyfc-files', 'papers'],
+    candidateBuckets: [storageBucket || '', resolved.bucket || '', ...CANDIDATE_BUCKETS],
     bypassCache: options?.bypassCache,
+    preferBlob: options?.preferBlob,
   });
 }
 
@@ -2010,8 +2011,8 @@ export async function uploadDoubtAttachment(file: File): Promise<{
 export async function getDoubtAttachmentViewUrl(
   filePath: string,
   storageBucket?: string | null,
-  options?: { bypassCache?: boolean }
-): Promise<{ url: string | null; error?: string }> {
+  options?: { bypassCache?: boolean; preferBlob?: boolean }
+): Promise<{ url: string | null; isImage?: boolean; error?: string }> {
   return getHubFileViewUrl(filePath, storageBucket || undefined, options);
 }
 

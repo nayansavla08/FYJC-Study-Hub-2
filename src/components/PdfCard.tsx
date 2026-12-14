@@ -10,22 +10,16 @@ import {
   ArrowRight,
   GripVertical,
 } from 'lucide-react';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
 import { sanitizeExternalUrl } from '../lib/urlUtils';
 
-let pdfJsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+let pdfClientPromise: Promise<typeof import('../lib/pdfjsClient')> | null = null;
 
-async function loadPdfJs() {
-  if (!pdfJsPromise) {
-    pdfJsPromise = import('pdfjs-dist').then((mod) => {
-      if (typeof window !== 'undefined' && !mod.GlobalWorkerOptions.workerSrc) {
-        mod.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-      }
-      return mod;
-    });
+async function loadPdfClient() {
+  if (!pdfClientPromise) {
+    pdfClientPromise = import('../lib/pdfjsClient');
   }
-  return pdfJsPromise;
+  return pdfClientPromise;
 }
 
 export interface PdfCardProps {
@@ -94,37 +88,22 @@ function isImageFileName(fileName?: string | null): boolean {
 
 async function renderPdfFirstPageThumbnail(pdfUrl: string): Promise<string | null> {
   await acquireRenderSlot();
-  const { getDocument } = await loadPdfJs();
-  let activeTask: ReturnType<typeof getDocument> | null = null;
-  let loadedDoc: Awaited<ReturnType<typeof getDocument>['promise']> | null = null;
+  const { loadPdfDocumentCrossBrowser } = await loadPdfClient();
+  let activeTask: { destroy: () => Promise<void> } | null = null;
+  let loadedDoc: import('pdfjs-dist').PDFDocumentProxy | null = null;
+  const canvas = document.createElement('canvas');
   try {
-    let doc;
-    try {
-      const task = getDocument({
-        url: pdfUrl,
-        useWorkerFetch: false,
-        disableAutoFetch: true,
-      });
-      activeTask = task;
-      doc = await task.promise;
-    } catch {
-      const response = await fetch(pdfUrl);
-      if (!response.ok) return null;
-      const buffer = await response.arrayBuffer();
-      try {
-        const dataTask = getDocument({ data: buffer.slice(0) });
-        activeTask = dataTask;
-        doc = await dataTask.promise;
-      } catch {
-        const fallbackTask = getDocument({
-          data: buffer,
-          disableWorker: true,
-        } as Parameters<typeof getDocument>[0]);
-        activeTask = fallbackTask;
-        doc = await fallbackTask.promise;
-      }
+    const res = await loadPdfDocumentCrossBrowser({
+      url: pdfUrl,
+      minimal: true,
+    });
+    activeTask = res.task;
+
+    if (res.detectedKind === 'image' && res.imageUrl) {
+      return res.imageUrl;
     }
 
+    const doc = res.doc;
     loadedDoc = doc;
     const page = await doc.getPage(1);
     const unscaled = page.getViewport({ scale: 1 });
@@ -135,7 +114,6 @@ async function renderPdfFirstPageThumbnail(pdfUrl: string): Promise<string | nul
     const scale = targetWidth / unscaled.width;
     const viewport = page.getViewport({ scale });
 
-    const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
@@ -164,6 +142,8 @@ async function renderPdfFirstPageThumbnail(pdfUrl: string): Promise<string | nul
   } catch {
     return null;
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     if (loadedDoc) {
       try {
         await loadedDoc.cleanup();

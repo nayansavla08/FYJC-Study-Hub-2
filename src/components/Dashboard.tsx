@@ -3530,6 +3530,7 @@ export default function Dashboard(props: DashboardProps) {
         onRetryUrl: async () => {
           const retryRes = await getHubFileViewUrl(filePath, storageBucket, {
             bypassCache: true,
+            preferBlob: true,
           });
           return sanitizePdfViewUrl(retryRes.url);
         },

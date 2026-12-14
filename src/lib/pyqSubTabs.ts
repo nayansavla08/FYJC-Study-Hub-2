@@ -1314,8 +1314,8 @@ export async function deletePyqSubTabItemsForTab(
 
 export async function getPyqItemViewUrl(
   item: PyqSubTabItem,
-  options?: { bypassCache?: boolean }
-): Promise<{ url: string | null; error?: string }> {
+  options?: { bypassCache?: boolean; preferBlob?: boolean }
+): Promise<{ url: string | null; isImage?: boolean; error?: string }> {
   if (!item.filePath) return { url: null };
   const localBlob = localPyqBlobs.get(item.filePath);
   if (localBlob) {
@@ -1327,6 +1327,7 @@ export async function getPyqItemViewUrl(
   const res = await getHubFileViewUrl(item.filePath, item.storageBucket, options);
   return {
     url: sanitizePdfViewUrl(res.url),
+    isImage: res.isImage,
     error: res.error,
   };
 }

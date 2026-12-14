@@ -847,7 +847,10 @@ export default function PyqSubTabsSection({
       title: formatPyqDisplayTitle(item),
       url: res.url,
       onRetryUrl: async () => {
-        const retry = await getPyqItemViewUrl(item, { bypassCache: true });
+        const retry = await getPyqItemViewUrl(item, {
+          bypassCache: true,
+          preferBlob: true,
+        });
         return retry.url;
       },
     });

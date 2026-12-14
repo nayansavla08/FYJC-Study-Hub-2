@@ -84,124 +84,440 @@ export function sanitizePdfViewUrl(rawUrl: string | null | undefined): string | 
   }
 }
 
-const resolvedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+interface CachedResolvedUrl {
+  url: string;
+  bucket?: string;
+  isImage?: boolean;
+  isBlob: boolean;
+  expiresAt: number;
+}
+
+const resolvedUrlCache = new Map<string, CachedResolvedUrl>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 60;
+
+function setUrlCacheEntry(key: string, entry: CachedResolvedUrl): void {
+  if (resolvedUrlCache.size >= MAX_CACHE_ENTRIES && !resolvedUrlCache.has(key)) {
+    const oldestKey = resolvedUrlCache.keys().next().value;
+    if (oldestKey) {
+      resolvedUrlCache.delete(oldestKey);
+    }
+  }
+  resolvedUrlCache.set(key, entry);
+}
 
 export function clearCachedPdfUrl(filePath?: string): void {
   if (!filePath) {
     resolvedUrlCache.clear();
     return;
   }
+  const norm = filePath.trim().replace(/^\/+/, '');
   for (const key of resolvedUrlCache.keys()) {
-    if (key.endsWith(`::${filePath}`)) {
+    if (key.endsWith(`::${filePath}`) || (norm && key.endsWith(`::${norm}`))) {
       resolvedUrlCache.delete(key);
     }
   }
 }
 
-async function probeUrlAccessible(url: string): Promise<boolean> {
+async function ensureFreshSessionForStorage(client: SupabaseClient): Promise<void> {
   try {
-    const headResp = await fetch(url, { method: 'HEAD' });
-    if (headResp.ok) return true;
-    // Some CDNs/proxies disallow HEAD -> try lightweight 1-byte Range GET
-    if (headResp.status === 405 || headResp.status === 501) {
-      const rangeResp = await fetch(url, {
-        headers: { Range: 'bytes=0-15' },
-      });
-      return rangeResp.ok || rangeResp.status === 206;
+    const { data, error } = await client.auth.getSession();
+    const session = data?.session;
+    if (error || !session) {
+      await client.auth.refreshSession().catch(() => undefined);
+      return;
     }
-    return false;
+    const expMs = session.expires_at ? session.expires_at * 1000 : 0;
+    if (expMs > 0 && expMs - Date.now() < 60_000) {
+      await client.auth.refreshSession().catch(() => undefined);
+    }
+  } catch {
+    // Non-fatal: continue with current client auth state
+  }
+}
+
+function isImagePath(pathOrName: string): boolean {
+  return /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test((pathOrName || '').trim());
+}
+
+function isPdfPath(pathOrName: string): boolean {
+  return /\.pdf(\?|$)/i.test((pathOrName || '').trim());
+}
+
+async function classifyBlob(
+  blob: Blob,
+  pathHint: string
+): Promise<{ valid: boolean; normalizedBlob: Blob; isImage: boolean }> {
+  if (!blob || blob.size <= 0) {
+    return { valid: false, normalizedBlob: blob, isImage: false };
+  }
+
+  try {
+    const slice = await blob.slice(0, 1024).arrayBuffer();
+    const bytes = new Uint8Array(slice);
+    const headText = new TextDecoder('latin1').decode(bytes);
+    const trimmed = headText.trimStart().toLowerCase();
+
+    // Reject HTML/JSON API error responses masquerading as blobs
+    if (
+      trimmed.startsWith('<!doctype') ||
+      trimmed.startsWith('<html') ||
+      trimmed.startsWith('{"error"') ||
+      trimmed.startsWith('{"statuscode"') ||
+      trimmed.startsWith('{"message"')
+    ) {
+      return { valid: false, normalizedBlob: blob, isImage: false };
+    }
+
+    if (headText.includes('%PDF-')) {
+      const normalizedBlob =
+        blob.type === 'application/pdf'
+          ? blob
+          : new Blob([blob], { type: 'application/pdf' });
+      return { valid: true, normalizedBlob, isImage: false };
+    }
+
+    const isPng =
+      bytes.length >= 4 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47;
+    const isJpeg =
+      bytes.length >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff;
+    const isGif = headText.startsWith('GIF87a') || headText.startsWith('GIF89a');
+    const isWebp =
+      bytes.length >= 12 &&
+      headText.slice(0, 4) === 'RIFF' &&
+      headText.slice(8, 12) === 'WEBP';
+    const isBmp = headText.startsWith('BM');
+
+    if (isPng || isJpeg || isGif || isWebp || isBmp || blob.type.startsWith('image/')) {
+      return { valid: true, normalizedBlob: blob, isImage: true };
+    }
+
+    // If explicitly a .pdf without %PDF- in first 1024 bytes, reject as corrupted/invalid
+    if (isPdfPath(pathHint)) {
+      return { valid: false, normalizedBlob: blob, isImage: false };
+    }
+
+    return {
+      valid: true,
+      normalizedBlob: blob,
+      isImage: isImagePath(pathHint),
+    };
+  } catch {
+    return {
+      valid: !isPdfPath(pathHint),
+      normalizedBlob: blob,
+      isImage: isImagePath(pathHint),
+    };
+  }
+}
+
+async function probeUrlAccessible(url: string, expectPdf: boolean): Promise<boolean> {
+  try {
+    // Use GET with small byte range rather than HEAD so CORS/CDN/Safari proxies match real fetch behavior
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-1023' },
+    });
+    if (!resp.ok && resp.status !== 206) {
+      return false;
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType.includes('text/html') ||
+      contentType.includes('application/json')
+    ) {
+      return false;
+    }
+
+    const buf = await resp.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.byteLength === 0) return false;
+
+    const headText = new TextDecoder('latin1').decode(
+      bytes.subarray(0, Math.min(bytes.byteLength, 1024))
+    );
+    const trimmed = headText.trimStart().toLowerCase();
+    if (
+      trimmed.startsWith('<!doctype') ||
+      trimmed.startsWith('<html') ||
+      trimmed.startsWith('{"error"') ||
+      trimmed.startsWith('{"statuscode"')
+    ) {
+      return false;
+    }
+
+    if (expectPdf && bytes.byteLength >= 5 && !headText.includes('%PDF-')) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }
 }
 
+function parseSupabaseStorageInput(
+  rawInput: string,
+  candidateBuckets: string[]
+): {
+  directExternalUrl?: string;
+  bucketHints: string[];
+  pathVariants: string[];
+} {
+  const trimmed = (rawInput || '').trim();
+  const bucketHints: string[] = [];
+  const pathVariants: string[] = [];
+
+  const addPathVariant = (candidate: string) => {
+    const clean = candidate.trim().replace(/^\/+/, '');
+    if (!clean) return;
+    if (!pathVariants.includes(clean)) {
+      pathVariants.push(clean);
+    }
+    try {
+      const decoded = decodeURIComponent(clean).replace(/^\/+/, '');
+      if (decoded && !pathVariants.includes(decoded)) {
+        // Put decoded form ahead of percent-encoded form so Supabase SDK won't double-encode %20
+        pathVariants.unshift(decoded);
+      }
+    } catch {
+      // Ignore malformed URI sequences
+    }
+  };
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const match = parsed.pathname.match(
+        /\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/]+)\/(.+)$/
+      );
+      if (match) {
+        const urlBucket = decodeURIComponent(match[1]);
+        const urlPath = match[2];
+        if (urlBucket) bucketHints.push(urlBucket);
+        addPathVariant(urlPath);
+        return {
+          directExternalUrl: parsed.toString(),
+          bucketHints,
+          pathVariants,
+        };
+      }
+      return {
+        directExternalUrl: parsed.toString(),
+        bucketHints: [],
+        pathVariants: [],
+      };
+    } catch {
+      // Fall through to path parsing
+    }
+  }
+
+  let clean = trimmed.replace(/^\/+/, '');
+  addPathVariant(clean);
+
+  // Strip accidental bucket-name prefix if stored as "fyfc-files/evs-project/doc.pdf"
+  for (const b of candidateBuckets) {
+    const bTrim = (b || '').trim();
+    if (bTrim && clean.startsWith(`${bTrim}/`)) {
+      if (!bucketHints.includes(bTrim)) {
+        bucketHints.push(bTrim);
+      }
+      addPathVariant(clean.slice(bTrim.length + 1));
+    }
+  }
+
+  // Strip accidental "public/" prefix
+  if (clean.startsWith('public/')) {
+    addPathVariant(clean.slice('public/'.length));
+  }
+
+  return { bucketHints, pathVariants };
+}
+
 /**
  * Reliably resolves a playable/readable URL for any file stored in Supabase Storage:
- * 1. Probes candidate buckets for an accessible signed URL (or verified public URL).
- * 2. Falls back to authenticated `storage.download()` -> local `blob:` URL so private buckets,
- *    iOS Safari, Android WebView, and cross-bucket legacy files always open reliably.
+ * 1. Refreshes expired auth session if needed so long-idle student sessions never fail silently.
+ * 2. Normalizes stored path variants (handles bucket prefixes, leading slashes, %20 encoding, full storage URLs).
+ * 3. Uses authenticated `storage.download()` -> verified `blob:` URL (guaranteed across CORS/iOS/Android/Safari),
+ *    or verified signed/public URL when not forcing blob mode.
  */
 export async function resolveReliableStorageViewUrl(params: {
   client: SupabaseClient;
   filePath: string;
   candidateBuckets: string[];
   bypassCache?: boolean;
-}): Promise<{ url: string | null; bucket?: string; error?: string }> {
-  const { client, filePath, candidateBuckets, bypassCache = false } = params;
-  const cleanPath = (filePath || '').trim().replace(/^\/+/, '');
-  if (!cleanPath) {
+  preferBlob?: boolean;
+}): Promise<{
+  url: string | null;
+  bucket?: string;
+  isImage?: boolean;
+  error?: string;
+}> {
+  const {
+    client,
+    filePath,
+    candidateBuckets,
+    bypassCache = false,
+    preferBlob = false,
+  } = params;
+
+  const trimmedInput = (filePath || '').trim();
+  if (!trimmedInput) {
     return { url: null, error: 'Missing file path.' };
   }
 
-  const buckets = Array.from(
+  const baseBuckets = Array.from(
     new Set(candidateBuckets.map((b) => (b || '').trim()).filter(Boolean))
   );
-  const cacheKey = `${buckets[0] || 'default'}::${cleanPath}`;
+  const parsed = parseSupabaseStorageInput(trimmedInput, baseBuckets);
+  const buckets = Array.from(new Set([...parsed.bucketHints, ...baseBuckets]));
+  const primaryPath = parsed.pathVariants[0] || trimmedInput.replace(/^\/+/, '');
+  const cacheKey = `${buckets[0] || 'default'}::${primaryPath}`;
 
-  if (!bypassCache) {
+  if (!bypassCache && !preferBlob) {
     const cached = resolvedUrlCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { url: cached.url, bucket: buckets[0] };
+      return {
+        url: cached.url,
+        bucket: cached.bucket,
+        isImage: cached.isImage,
+      };
     }
   }
 
+  // If this is a non-Supabase external HTTPS URL, verify and return it
+  if (parsed.directExternalUrl && parsed.pathVariants.length === 0) {
+    const ok = await probeUrlAccessible(parsed.directExternalUrl, isPdfPath(trimmedInput));
+    if (ok) {
+      setUrlCacheEntry(cacheKey, {
+        url: parsed.directExternalUrl,
+        isImage: isImagePath(trimmedInput),
+        isBlob: false,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+      return {
+        url: parsed.directExternalUrl,
+        isImage: isImagePath(trimmedInput),
+      };
+    }
+  }
+
+  await ensureFreshSessionForStorage(client);
+
+  const tryAuthenticatedDownload = async (): Promise<{
+    url: string;
+    bucket: string;
+    isImage: boolean;
+  } | null> => {
+    for (const bucket of buckets) {
+      for (const pathVariant of parsed.pathVariants) {
+        try {
+          const { data: blob, error: dlErr } = await client.storage
+            .from(bucket)
+            .download(pathVariant);
+          if (!dlErr && blob && blob.size > 0) {
+            const checked = await classifyBlob(blob, pathVariant);
+            if (!checked.valid) continue;
+            const objectUrl = URL.createObjectURL(checked.normalizedBlob);
+            setUrlCacheEntry(cacheKey, {
+              url: objectUrl,
+              bucket,
+              isImage: checked.isImage,
+              isBlob: true,
+              expiresAt: Date.now() + CACHE_TTL_MS,
+            });
+            return { url: objectUrl, bucket, isImage: checked.isImage };
+          }
+        } catch {
+          // Try next pathVariant / bucket
+        }
+      }
+    }
+    return null;
+  };
+
+  // When retrying or explicitly requesting blob mode (mobile/CORS recovery), bypass signed URLs completely
+  if (preferBlob) {
+    const blobRes = await tryAuthenticatedDownload();
+    if (blobRes) return blobRes;
+  }
+
+  // 1. Authenticated direct download first for standard documents or fallback after signed URL probe
+  // Probe signed URL first if not preferBlob; verify Range GET returns real PDF/image bytes (not HTML/JSON)
+  if (!preferBlob) {
+    const expectPdf = isPdfPath(primaryPath);
+    for (const bucket of buckets) {
+      for (const pathVariant of parsed.pathVariants) {
+        try {
+          const { data: signedData } = await client.storage
+            .from(bucket)
+            .createSignedUrl(pathVariant, 3600);
+          if (signedData?.signedUrl) {
+            const accessible = await probeUrlAccessible(signedData.signedUrl, expectPdf);
+            if (accessible) {
+              const isImg = isImagePath(pathVariant);
+              setUrlCacheEntry(cacheKey, {
+                url: signedData.signedUrl,
+                bucket,
+                isImage: isImg,
+                isBlob: false,
+                expiresAt: Date.now() + CACHE_TTL_MS,
+              });
+              return { url: signedData.signedUrl, bucket, isImage: isImg };
+            }
+          }
+        } catch {
+          // Continue to authenticated binary download
+        }
+      }
+    }
+
+    // 2. Authenticated direct binary download -> verified blob: URL (handles CORS, Safari, WebView, strict proxies)
+    const blobRes = await tryAuthenticatedDownload();
+    if (blobRes) return blobRes;
+  }
+
+  // 3. Direct/legacy public URL fallback
+  const expectPdf = isPdfPath(primaryPath);
   for (const bucket of buckets) {
-    // 1. Try Signed URL first (enforces Supabase Storage RLS for private buckets)
-    try {
-      const { data: signedData } = await client.storage
-        .from(bucket)
-        .createSignedUrl(cleanPath, 3600);
-      if (signedData?.signedUrl) {
-        const accessible = await probeUrlAccessible(signedData.signedUrl);
-        if (accessible) {
-          resolvedUrlCache.set(cacheKey, {
-            url: signedData.signedUrl,
-            expiresAt: Date.now() + CACHE_TTL_MS,
-          });
-          return { url: signedData.signedUrl, bucket };
+    for (const pathVariant of parsed.pathVariants) {
+      try {
+        const { data: pubData } = client.storage.from(bucket).getPublicUrl(pathVariant);
+        if (pubData?.publicUrl) {
+          const accessible = await probeUrlAccessible(pubData.publicUrl, expectPdf);
+          if (accessible) {
+            const isImg = isImagePath(pathVariant);
+            setUrlCacheEntry(cacheKey, {
+              url: pubData.publicUrl,
+              bucket,
+              isImage: isImg,
+              isBlob: false,
+              expiresAt: Date.now() + CACHE_TTL_MS,
+            });
+            return { url: pubData.publicUrl, bucket, isImage: isImg };
+          }
         }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Continue to authenticated download
     }
+  }
 
-    // 2. Authenticated direct binary download -> blob: URL (private buckets, strict CORS, WebView)
-    try {
-      const { data: blob, error: dlErr } = await client.storage
-        .from(bucket)
-        .download(cleanPath);
-      if (!dlErr && blob && blob.size > 0) {
-        const pdfBlob =
-          cleanPath.toLowerCase().endsWith('.pdf') && blob.type !== 'application/pdf'
-            ? new Blob([blob], { type: 'application/pdf' })
-            : blob;
-        const objectUrl = URL.createObjectURL(pdfBlob);
-        resolvedUrlCache.set(cacheKey, {
-          url: objectUrl,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
-        return { url: objectUrl, bucket };
-      }
-    } catch {
-      // Continue to legacy public bucket fallback if applicable
-    }
-
-    // 3. Legacy public URL fallback (only if project has not yet switched buckets to private)
-    try {
-      const { data: pubData } = client.storage.from(bucket).getPublicUrl(cleanPath);
-      if (pubData?.publicUrl) {
-        const accessible = await probeUrlAccessible(pubData.publicUrl);
-        if (accessible) {
-          resolvedUrlCache.set(cacheKey, {
-            url: pubData.publicUrl,
-            expiresAt: Date.now() + CACHE_TTL_MS,
-          });
-          return { url: pubData.publicUrl, bucket };
-        }
-      }
-    } catch {
-      // Try next bucket
+  if (parsed.directExternalUrl) {
+    const ok = await probeUrlAccessible(parsed.directExternalUrl, isPdfPath(trimmedInput));
+    if (ok) {
+      return {
+        url: parsed.directExternalUrl,
+        isImage: isImagePath(trimmedInput),
+      };
     }
   }
 

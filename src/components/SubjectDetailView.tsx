@@ -1031,7 +1031,10 @@ export default function SubjectDetailView({
       title: paper.year ? `${paper.title} (${paper.year})` : paper.title,
       url: safeUrl,
       onRetryUrl: async () => {
-        const retryRes = await getPaperViewUrl(paper, { bypassCache: true });
+        const retryRes = await getPaperViewUrl(paper, {
+          bypassCache: true,
+          preferBlob: true,
+        });
         return sanitizePdfViewUrl(retryRes.url);
       },
     });
@@ -1258,7 +1261,7 @@ export default function SubjectDetailView({
           const retryRes = await getHubFileViewUrl(
             item.file_path,
             item.storage_bucket,
-            { bypassCache: true }
+            { bypassCache: true, preferBlob: true }
           );
           return sanitizePdfViewUrl(retryRes.url);
         },
@@ -1293,6 +1296,7 @@ export default function SubjectDetailView({
         onRetryUrl: async () => {
           const retryRes = await getHubFileViewUrl(filePath, storageBucket, {
             bypassCache: true,
+            preferBlob: true,
           });
           return sanitizePdfViewUrl(retryRes.url);
         },

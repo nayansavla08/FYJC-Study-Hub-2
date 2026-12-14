@@ -153,7 +153,7 @@ export function getMcqSubjectLabel(subjectId: string): string {
 }
 
 const DEFAULT_BUCKET = 'fyfc-files';
-const CANDIDATE_BUCKETS = [
+export const CANDIDATE_BUCKETS = [
   'fyfc-files',
   'papers',
   'subject-pdfs',
@@ -201,6 +201,7 @@ export function subscribeSubjectPapers(onUpdate: () => void): () => void {
 }
 
 let cachedBucket: string | null = null;
+let bucketResolveInFlight: Promise<{ bucket: string | null; error?: string }> | null = null;
 
 function encodeMeta(meta: { title: string; year?: string }): string {
   const json = JSON.stringify(meta);
@@ -247,40 +248,73 @@ export async function resolveStorageBucket(): Promise<{
     return { bucket: cachedBucket };
   }
 
-  // 1. Check listBuckets() if permitted (preferring 'papers')
-  const { data: buckets } = await supabase.storage.listBuckets();
-  if (buckets && buckets.length > 0) {
-    for (const candidate of CANDIDATE_BUCKETS) {
-      const found = buckets.find((b) => b.name === candidate || b.id === candidate);
-      if (found) {
-        cachedBucket = found.name;
-        return { bucket: cachedBucket };
+  if (bucketResolveInFlight) {
+    return bucketResolveInFlight;
+  }
+
+  bucketResolveInFlight = (async () => {
+    try {
+      const client = supabase;
+      if (!client) {
+        return { bucket: null, error: 'File service is currently unavailable.' };
       }
+
+      // Ensure auth session is fresh before probing private buckets
+      try {
+        const { data: sessData } = await client.auth.getSession();
+        const expMs = sessData?.session?.expires_at ? sessData.session.expires_at * 1000 : 0;
+        if (!sessData?.session || (expMs > 0 && expMs - Date.now() < 60_000)) {
+          await client.auth.refreshSession().catch(() => undefined);
+        }
+      } catch {
+        // Continue probing
+      }
+
+      // 1. Check listBuckets() if permitted (admin/elevated sessions)
+      try {
+        const { data: buckets } = await client.storage.listBuckets();
+        if (buckets && buckets.length > 0) {
+          for (const candidate of CANDIDATE_BUCKETS) {
+            const found = buckets.find((b) => b.name === candidate || b.id === candidate);
+            if (found) {
+              cachedBucket = found.name;
+              return { bucket: cachedBucket };
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: listBuckets is often restricted for students
+      }
+
+      // 2. Probe primary buckets directly (works for approved students on private buckets)
+      for (const candidate of CANDIDATE_BUCKETS) {
+        try {
+          const { error } = await client.storage.from(candidate).list('', { limit: 1 });
+          if (!error) {
+            cachedBucket = candidate;
+            return { bucket: cachedBucket };
+          }
+        } catch {
+          // Try next bucket
+        }
+      }
+
+      // 3. Fallback to default primary bucket if user is authenticated (list('') can be restricted while object reads still succeed)
+      const { data: activeSess } = await client.auth.getSession();
+      if (activeSess?.session?.user) {
+        return { bucket: DEFAULT_BUCKET };
+      }
+
+      return {
+        bucket: null,
+        error: 'File storage is currently unavailable. Please contact an administrator.',
+      };
+    } finally {
+      bucketResolveInFlight = null;
     }
-  }
+  })();
 
-  // 2. Probe candidate buckets directly (works even when listBuckets is restricted for anon)
-  for (const candidate of CANDIDATE_BUCKETS) {
-    const { error } = await supabase.storage.from(candidate).list('', { limit: 1 });
-    if (!error) {
-      cachedBucket = candidate;
-      return { bucket: cachedBucket };
-    }
-  }
-
-  // 3. Attempt to create the default public 'papers' bucket
-  const { error: createError } = await supabase.storage.createBucket(DEFAULT_BUCKET, {
-    public: true,
-  });
-  if (!createError) {
-    cachedBucket = DEFAULT_BUCKET;
-    return { bucket: cachedBucket };
-  }
-
-  return {
-    bucket: null,
-    error: 'File storage is currently unavailable. Please contact an administrator.',
-  };
+  return bucketResolveInFlight;
 }
 
 export async function fetchSubjectPapers(
@@ -300,7 +334,7 @@ export async function fetchSubjectPapers(
     return { ok: false, papers: [], error: resolved.error };
   }
 
-  const bucketsToRead = Array.from(new Set([resolved.bucket, 'papers']));
+  const bucketsToRead = Array.from(new Set([resolved.bucket, 'fyfc-files', 'papers']));
   const folder = `${subjectId}/${category}`;
   const seenIds = new Set<string>();
   const papers: SubjectPaper[] = [];
@@ -572,8 +606,8 @@ export async function deleteSubjectPaper(
 
 export async function getPaperViewUrl(
   paper: SubjectPaper,
-  options?: { bypassCache?: boolean }
-): Promise<{ url: string | null; error?: string }> {
+  options?: { bypassCache?: boolean; preferBlob?: boolean }
+): Promise<{ url: string | null; isImage?: boolean; error?: string }> {
   if (!supabase) {
     return { url: null, error: 'File service is currently unavailable.' };
   }
@@ -588,6 +622,7 @@ export async function getPaperViewUrl(
     filePath: paper.path,
     candidateBuckets: [paper.bucket, resolved.bucket || '', ...CANDIDATE_BUCKETS],
     bypassCache: options?.bypassCache,
+    preferBlob: options?.preferBlob,
   });
 }
 
