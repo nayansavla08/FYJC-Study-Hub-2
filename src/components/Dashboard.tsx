@@ -207,6 +207,9 @@ import {
   markStudentQueryReplySeen,
   subscribePrivateQueries,
   getStudentQueryStatus,
+  normalizeDoubtTextInput,
+  sortStudentQueriesChronological,
+  upsertStudentQueryRecord,
   getHubFileViewUrl,
   downloadHubFile,
 } from '../lib/hubContent';
@@ -1092,16 +1095,14 @@ export default function Dashboard(props: DashboardProps) {
   } | null>(null);
   const [editingDoubtAttachment, setEditingDoubtAttachment] = useState<{
     queryId: string;
-    target: 'admin' | 'student';
+    replyId?: string;
     file: File | null;
-    removeAttachment: boolean;
-    updatedText: string;
   } | null>(null);
   const [savingDoubtAttachment, setSavingDoubtAttachment] = useState(false);
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
   const studentChatScrollRef = useRef<HTMLDivElement | null>(null);
-  const adminReplyInputRef = useRef<HTMLInputElement | null>(null);
-  const studentQueryInputRef = useRef<HTMLInputElement | null>(null);
+  const adminReplyInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const studentQueryInputRef = useRef<HTMLTextAreaElement | null>(null);
   const headerAttachInputRef = useRef<HTMLInputElement | null>(null);
   const prevQueriesTabOpenRef = useRef(false);
 
@@ -1930,12 +1931,24 @@ export default function Dashboard(props: DashboardProps) {
           });
         }
       }
+      for (const rep of q.admin_replies) {
+        if (rep.attachment_path && rep.attachment_type === 'image') {
+          const key = `${rep.attachment_bucket || ''}::${rep.attachment_path}`;
+          if (!doubtAttachmentUrls[key]) {
+            candidates.push({
+              key,
+              path: rep.attachment_path,
+              bucket: rep.attachment_bucket,
+            });
+          }
+        }
+      }
     }
 
     if (candidates.length === 0) return;
     void (async () => {
       const updates: Record<string, string> = {};
-      for (const item of candidates.slice(0, 20)) {
+      for (const item of candidates.slice(0, 30)) {
         const res = await getDoubtAttachmentViewUrl(item.path, item.bucket);
         if (active && res.url) {
           updates[item.key] = res.url;
@@ -1962,7 +1975,12 @@ export default function Dashboard(props: DashboardProps) {
     if (!activeSid) return;
 
     const unseenInThread = privateQueries.filter(
-      (q) => q.student_id === activeSid && !q.admin_seen_at && !q.admin_reply.trim()
+      (q) =>
+        q.student_id === activeSid &&
+        !q.admin_seen_at &&
+        !q.admin_reply.trim() &&
+        !q.admin_attachment_path &&
+        q.admin_replies.length === 0
     );
     if (unseenInThread.length === 0) return;
 
@@ -2289,8 +2307,8 @@ export default function Dashboard(props: DashboardProps) {
 
   const handleSubmitQuery = async (e: FormEvent) => {
     e.preventDefault();
-    if (!student || isAdmin) return;
-    const trimmed = queryInput.trim();
+    if (!student || isAdmin || querySending) return;
+    const trimmed = normalizeDoubtTextInput(queryInput);
     if (!trimmed && !studentQueryFile) return;
     setQueryFeedback(null);
 
@@ -2302,7 +2320,7 @@ export default function Dashboard(props: DashboardProps) {
     setQuerySending(true);
     const res = await sendPrivateStudentQuery({
       studentId: String(student.id),
-      subject: querySubjectInput.trim() || 'General',
+      subject: normalizeDoubtTextInput(querySubjectInput) || 'General',
       message: trimmed,
       file: studentQueryFile,
     });
@@ -2316,14 +2334,20 @@ export default function Dashboard(props: DashboardProps) {
     setQueryInput('');
     setQuerySubjectInput('');
     setStudentQueryFile(null);
+    if (res.query) {
+      setPrivateQueries((prev) => upsertStudentQueryRecord(prev, res.query));
+    }
     setQueryFeedback({
       type: 'success',
       text: 'Your private query has been sent to Nayan (Super Admin).',
     });
     const refreshed = await fetchPrivateQueries();
     if (refreshed.ok) {
-      setPrivateQueries(
-        refreshed.queries.filter((q) => q.student_id === String(student.id))
+      const own = refreshed.queries.filter((q) => q.student_id === String(student.id));
+      setPrivateQueries((prev) =>
+        res.query && !own.some((item) => item.id === res.query?.id)
+          ? upsertStudentQueryRecord(own, res.query)
+          : own
       );
     }
     window.setTimeout(() => {
@@ -2334,9 +2358,9 @@ export default function Dashboard(props: DashboardProps) {
     }, 50);
   };
 
-  const handleSendAdminReply = async (queryId: string) => {
-    if (!isSuperAdmin) return;
-    const replyText = (adminReplyInputs[queryId] || '').trim();
+  const handleSendAdminReply = async (queryId: string, targetStudentId?: string) => {
+    if (!isSuperAdmin || replySubmittingId === queryId) return;
+    const replyText = normalizeDoubtTextInput(adminReplyInputs[queryId] || '');
     const replyFile = adminReplyFiles[queryId] || null;
     if (!replyText && !replyFile) {
       setQueryFeedback({
@@ -2347,7 +2371,7 @@ export default function Dashboard(props: DashboardProps) {
     }
     setReplySubmittingId(queryId);
     setQueryFeedback(null);
-    const res = await replyToStudentQuery(queryId, replyText, replyFile);
+    const res = await replyToStudentQuery(queryId, replyText, replyFile, targetStudentId);
     setReplySubmittingId(null);
     if (!res.ok) {
       setQueryFeedback({ type: 'error', text: res.error || 'Unable to send reply.' });
@@ -2356,10 +2380,19 @@ export default function Dashboard(props: DashboardProps) {
     setAdminReplyInputs((prev) => ({ ...prev, [queryId]: '' }));
     setAdminReplyFiles((prev) => ({ ...prev, [queryId]: null }));
     setActiveReplyQueryId(null);
+    if (res.query) {
+      setPrivateQueries((prev) => upsertStudentQueryRecord(prev, res.query));
+    }
     setQueryFeedback({ type: 'success', text: 'Reply sent to student.' });
     const refreshed = await fetchPrivateQueries();
     if (refreshed.ok) {
-      setPrivateQueries(refreshed.queries);
+      setPrivateQueries((prev) =>
+        res.query
+          ? upsertStudentQueryRecord(refreshed.queries, res.query)
+          : refreshed.queries.length > 0 || prev.length === 0
+          ? refreshed.queries
+          : prev
+      );
     }
     window.setTimeout(() => {
       if (adminChatScrollRef.current) {
@@ -2391,32 +2424,35 @@ export default function Dashboard(props: DashboardProps) {
   };
 
   const handleSaveDoubtAttachmentEdit = async (query: StudentQueryRecord) => {
-    if (!isSuperAdmin || !editingDoubtAttachment) return;
+    if (!isSuperAdmin || !editingDoubtAttachment || !editingDoubtAttachment.file) return;
     setSavingDoubtAttachment(true);
     setQueryFeedback(null);
     const res = await updateDoubtQueryAttachmentAdmin({
       query,
-      target: editingDoubtAttachment.target,
+      replyId: editingDoubtAttachment.replyId,
       file: editingDoubtAttachment.file,
-      removeAttachment: editingDoubtAttachment.removeAttachment,
-      updatedText: editingDoubtAttachment.updatedText,
     });
     setSavingDoubtAttachment(false);
     if (!res.ok) {
       setQueryFeedback({
         type: 'error',
-        text: res.error || 'Unable to update chat attachment.',
+        text: res.error || 'Unable to save chat attachment.',
       });
       return;
     }
     setEditingDoubtAttachment(null);
+    if (res.query) {
+      setPrivateQueries((prev) => upsertStudentQueryRecord(prev, res.query));
+    }
     setQueryFeedback({
       type: 'success',
       text: 'Doubt Desk attachment saved.',
     });
     const refreshed = await fetchPrivateQueries();
     if (refreshed.ok) {
-      setPrivateQueries(refreshed.queries);
+      setPrivateQueries(
+        res.query ? upsertStudentQueryRecord(refreshed.queries, res.query) : refreshed.queries
+      );
     }
   };
 
@@ -4652,7 +4688,9 @@ export default function Dashboard(props: DashboardProps) {
       privateQueries.find(
         (q) =>
           q.student_id === String(student.id ?? '') &&
-          (q.admin_reply.trim().length > 0 || Boolean(q.admin_attachment_path)) &&
+          (q.admin_replies.length > 0 ||
+            q.admin_reply.trim().length > 0 ||
+            Boolean(q.admin_attachment_path)) &&
           !q.reply_seen_at &&
           !dismissedReplyIds.includes(q.id)
       ) || null
@@ -4664,7 +4702,9 @@ export default function Dashboard(props: DashboardProps) {
     return privateQueries.filter(
       (q) =>
         q.student_id === String(student.id ?? '') &&
-        (q.admin_reply.trim().length > 0 || Boolean(q.admin_attachment_path)) &&
+        (q.admin_replies.length > 0 ||
+          q.admin_reply.trim().length > 0 ||
+          Boolean(q.admin_attachment_path)) &&
         !q.reply_seen_at
     ).length;
   }, [isAdmin, student, privateQueries]);
@@ -4676,6 +4716,8 @@ export default function Dashboard(props: DashboardProps) {
         (q) =>
           !q.admin_seen_at &&
           !q.admin_reply.trim() &&
+          !q.admin_attachment_path &&
+          q.admin_replies.length === 0 &&
           !dismissedAdminQueryIds.includes(q.id)
       ) || null
     );
@@ -4683,7 +4725,9 @@ export default function Dashboard(props: DashboardProps) {
 
   const unrepliedQueriesCount = useMemo(() => {
     if (!isSuperAdmin) return 0;
-    return privateQueries.filter((q) => !q.admin_reply.trim()).length;
+    return privateQueries.filter(
+      (q) => !q.admin_reply.trim() && !q.admin_attachment_path && q.admin_replies.length === 0
+    ).length;
   }, [isSuperAdmin, privateQueries]);
 
   const studentNameMap = useMemo(() => {
@@ -8757,13 +8801,16 @@ export default function Dashboard(props: DashboardProps) {
                 const activeThreadRawGlobal = activeThreadStudentIdGlobal
                   ? groupedByStudentGlobal.get(activeThreadStudentIdGlobal) || []
                   : [];
-                const activeThreadGlobal = [...activeThreadRawGlobal].sort(
-                  (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-                );
+                const activeThreadGlobal = sortStudentQueriesChronological(activeThreadRawGlobal);
                 const defaultTargetQueryGlobal =
                   [...activeThreadGlobal]
                     .reverse()
-                    .find((item) => !item.admin_reply.trim() && !item.admin_attachment_path) ||
+                    .find(
+                      (item) =>
+                        !item.admin_reply.trim() &&
+                        !item.admin_attachment_path &&
+                        item.admin_replies.length === 0
+                    ) ||
                   activeThreadGlobal[activeThreadGlobal.length - 1] ||
                   null;
                 const resolvedTargetQueryGlobal =
@@ -8919,15 +8966,14 @@ export default function Dashboard(props: DashboardProps) {
                             ) : (
                               filteredStudentIds.map((sid) => {
                                 const list = groupedByStudent.get(sid) || [];
-                                const chronological = [...list].sort(
-                                  (a, b) =>
-                                    new Date(a.created_at).getTime() -
-                                    new Date(b.created_at).getTime()
-                                );
+                                const chronological = sortStudentQueriesChronological(list);
                                 const latestItem = chronological[chronological.length - 1];
                                 const sProfile = studentNameMap.get(sid);
                                 const pendingCount = list.filter(
-                                  (item) => !item.admin_reply.trim() && !item.admin_attachment_path
+                                  (item) =>
+                                    !item.admin_reply.trim() &&
+                                    !item.admin_attachment_path &&
+                                    item.admin_replies.length === 0
                                 ).length;
                                 const isSelected = sid === activeThreadStudentId;
                                 const studentInitials = (sProfile?.full_name || 'S')
@@ -9047,9 +9093,23 @@ export default function Dashboard(props: DashboardProps) {
                             className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5"
                           >
                             {activeThread.map((q) => {
-                              const hasReply = Boolean(
-                                q.admin_reply.trim() || q.admin_attachment_path
-                              );
+                              const adminRepliesToRender =
+                                q.admin_replies.length > 0
+                                  ? q.admin_replies
+                                  : q.admin_reply.trim() || q.admin_attachment_path
+                                  ? [
+                                      {
+                                        id: `fallback-${q.id}`,
+                                        text: q.admin_reply,
+                                        created_at: q.replied_at || q.created_at,
+                                        attachment_path: q.admin_attachment_path,
+                                        attachment_name: q.admin_attachment_name,
+                                        attachment_type: q.admin_attachment_type,
+                                        attachment_bucket: q.admin_attachment_bucket,
+                                      },
+                                    ]
+                                  : [];
+                              const hasReply = adminRepliesToRender.length > 0;
                               const isTarget = resolvedTargetQuery?.id === q.id;
                               const studentAttKey = q.student_attachment_path
                                 ? `${q.student_attachment_bucket || ''}::${q.student_attachment_path}`
@@ -9057,15 +9117,6 @@ export default function Dashboard(props: DashboardProps) {
                               const studentImgUrl = studentAttKey
                                 ? doubtAttachmentUrls[studentAttKey]
                                 : '';
-                              const adminAttKey = q.admin_attachment_path
-                                ? `${q.admin_attachment_bucket || ''}::${q.admin_attachment_path}`
-                                : '';
-                              const adminImgUrl = adminAttKey
-                                ? doubtAttachmentUrls[adminAttKey]
-                                : '';
-                              const isEditingAdminAtt =
-                                editingDoubtAttachment?.queryId === q.id &&
-                                editingDoubtAttachment.target === 'admin';
                               return (
                                 <div key={q.id} className="space-y-2.5">
                                   {/* Student Message (Left Side) */}
@@ -9084,7 +9135,7 @@ export default function Dashboard(props: DashboardProps) {
                                         </div>
                                       </div>
                                       {q.message && (
-                                        <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
+                                        <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                           {q.message}
                                         </p>
                                       )}
@@ -9145,16 +9196,13 @@ export default function Dashboard(props: DashboardProps) {
                                         </div>
                                       )}
                                       <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5">
-                                        {!hasReply && !isEditingAdminAtt && (
+                                        {!hasReply && (
                                           <button
                                             type="button"
                                             onClick={() =>
                                               setEditingDoubtAttachment({
                                                 queryId: q.id,
-                                                target: 'admin',
                                                 file: null,
-                                                removeAttachment: false,
-                                                updatedText: q.admin_reply || '',
                                               })
                                             }
                                             className="inline-flex items-center gap-1 text-[10.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
@@ -9167,12 +9215,6 @@ export default function Dashboard(props: DashboardProps) {
                                           type="button"
                                           onClick={() => {
                                             setActiveReplyQueryId(q.id);
-                                            if (hasReply && !adminReplyInputs[q.id]) {
-                                              setAdminReplyInputs((prev) => ({
-                                                ...prev,
-                                                [q.id]: q.admin_reply,
-                                              }));
-                                            }
                                             window.setTimeout(
                                               () => adminReplyInputRef.current?.focus(),
                                               20
@@ -9184,154 +9226,222 @@ export default function Dashboard(props: DashboardProps) {
                                               : 'text-[#64748B] dark:text-slate-300 hover:text-[#7C3AED]'
                                           }`}
                                         >
-                                          {hasReply ? 'Edit Reply' : isTarget ? 'Replying Below' : 'Reply'}
+                                          {isTarget ? 'Replying Below' : 'Reply'}
                                         </button>
                                       </div>
                                     </div>
                                   </div>
 
-                                  {/* Nayan's Reply (Right Side) + Admin Attachment Add/Edit/Delete/Save */}
-                                  {(hasReply || isEditingAdminAtt) && (
-                                    <div className="flex justify-end">
-                                      <div
-                                        className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1.5"
-                                        style={{
-                                          background:
-                                            'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
-                                        }}
-                                      >
-                                        <div className="flex items-center justify-between gap-3">
-                                          <span className="text-[11px] font-bold text-white/95">
-                                            Nayan (You)
-                                          </span>
-                                          {!isEditingAdminAtt && (
-                                            <div className="flex items-center gap-1.5">
+                                  {/* Nayan's Replies (Right Side — Permanent Sequential Bubbles, No Delete) */}
+                                  {adminRepliesToRender.map((rep) => {
+                                    const repAttKey = rep.attachment_path
+                                      ? `${rep.attachment_bucket || ''}::${rep.attachment_path}`
+                                      : '';
+                                    const repImgUrl = repAttKey ? doubtAttachmentUrls[repAttKey] : '';
+                                    const isAddingToThisReply =
+                                      editingDoubtAttachment?.queryId === q.id &&
+                                      editingDoubtAttachment.replyId === rep.id;
+
+                                    return (
+                                      <div key={rep.id} className="flex justify-end">
+                                        <div
+                                          className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-1.5"
+                                          style={{
+                                            background:
+                                              'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                          }}
+                                        >
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="text-[11px] font-bold text-white/95">
+                                              Nayan (You)
+                                            </span>
+                                            {!rep.attachment_path && !isAddingToThisReply && (
                                               <button
                                                 type="button"
                                                 onClick={() =>
                                                   setEditingDoubtAttachment({
                                                     queryId: q.id,
-                                                    target: 'admin',
+                                                    replyId: rep.id,
                                                     file: null,
-                                                    removeAttachment: false,
-                                                    updatedText: q.admin_reply || '',
                                                   })
                                                 }
                                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white cursor-pointer"
                                               >
-                                                {q.admin_attachment_path ? (
-                                                  <>
-                                                    <Pencil className="w-2.5 h-2.5" />
-                                                    <span>Edit Attachment</span>
-                                                  </>
-                                                ) : (
-                                                  <>
-                                                    <Plus className="w-2.5 h-2.5" />
-                                                    <span>Add Attachment</span>
-                                                  </>
-                                                )}
+                                                <Plus className="w-2.5 h-2.5" />
+                                                <span>Add Attachment</span>
                                               </button>
-                                              {q.admin_attachment_path && (
+                                            )}
+                                          </div>
+
+                                          {isAddingToThisReply && editingDoubtAttachment ? (
+                                            <div className="rounded-xl bg-black/25 p-2.5 space-y-2">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold text-white cursor-pointer">
+                                                  <Paperclip className="w-3 h-3" />
+                                                  <span>
+                                                    {editingDoubtAttachment.file
+                                                      ? editingDoubtAttachment.file.name
+                                                      : 'Choose JPG / PNG / PDF'}
+                                                  </span>
+                                                  <input
+                                                    type="file"
+                                                    accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                                                    className="sr-only"
+                                                    onChange={async (e) => {
+                                                      const f = e.target.files?.[0] || null;
+                                                      e.target.value = '';
+                                                      if (!f) return;
+                                                      const check = await validateDoubtAttachmentFile(f);
+                                                      if (!check.valid) {
+                                                        setQueryFeedback({
+                                                          type: 'error',
+                                                          text:
+                                                            check.error ||
+                                                            'Only JPG, PNG images and PDF files are allowed.',
+                                                        });
+                                                        return;
+                                                      }
+                                                      setEditingDoubtAttachment((prev) =>
+                                                        prev ? { ...prev, file: f } : prev
+                                                      );
+                                                    }}
+                                                  />
+                                                </label>
+                                              </div>
+                                              <div className="flex items-center justify-end gap-1.5">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setEditingDoubtAttachment(null)}
+                                                  className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                                >
+                                                  Cancel
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
+                                                  onClick={() => void handleSaveDoubtAttachmentEdit(q)}
+                                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                                >
+                                                  <Check className="w-3 h-3" />
+                                                  <span>{savingDoubtAttachment ? 'Saving...' : 'Save'}</span>
+                                                </button>
+                                              </div>
+                                            </div>
+                                          ) : null}
+
+                                          {rep.text && (
+                                            <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                              {rep.text}
+                                            </p>
+                                          )}
+
+                                          {rep.attachment_path && (
+                                            <div className="pt-1">
+                                              {rep.attachment_type === 'image' ? (
                                                 <button
                                                   type="button"
                                                   onClick={() =>
-                                                    setEditingDoubtAttachment({
-                                                      queryId: q.id,
-                                                      target: 'admin',
-                                                      file: null,
-                                                      removeAttachment: true,
-                                                      updatedText: q.admin_reply || '',
-                                                    })
+                                                    void handleOpenDoubtAttachment(
+                                                      rep.attachment_path!,
+                                                      rep.attachment_name || 'Reply Image',
+                                                      'image',
+                                                      rep.attachment_bucket
+                                                    )
                                                   }
-                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/80 hover:bg-red-600 text-[10px] font-bold text-white cursor-pointer"
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="block rounded-xl overflow-hidden border border-white/30 cursor-pointer"
                                                 >
-                                                  <Trash2 className="w-2.5 h-2.5" />
-                                                  <span>Delete</span>
+                                                  {repImgUrl ? (
+                                                    <img
+                                                      src={repImgUrl}
+                                                      alt={rep.attachment_name || 'Reply attachment'}
+                                                      draggable={false}
+                                                      onContextMenu={(e) => e.preventDefault()}
+                                                      className="max-h-48 max-w-[240px] object-cover select-none"
+                                                    />
+                                                  ) : (
+                                                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-white">
+                                                      <Eye className="w-3.5 h-3.5" />
+                                                      <span>
+                                                        View Image: {rep.attachment_name || 'Image'}
+                                                      </span>
+                                                    </span>
+                                                  )}
+                                                </button>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void handleOpenDoubtAttachment(
+                                                      rep.attachment_path!,
+                                                      rep.attachment_name || 'Reply Document.pdf',
+                                                      'pdf',
+                                                      rep.attachment_bucket
+                                                    )
+                                                  }
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-[11.5px] font-semibold text-white hover:bg-white/25 cursor-pointer"
+                                                >
+                                                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                                                  <span className="truncate max-w-[200px]">
+                                                    {rep.attachment_name || 'Attachment.pdf'}
+                                                  </span>
+                                                  <Eye className="w-3.5 h-3.5 shrink-0" />
                                                 </button>
                                               )}
                                             </div>
                                           )}
                                         </div>
+                                      </div>
+                                    );
+                                  })}
 
-                                        {isEditingAdminAtt && editingDoubtAttachment ? (
+                                  {/* Add Attachment inline form when triggered from unanswered Student Bubble */}
+                                  {editingDoubtAttachment?.queryId === q.id &&
+                                    !editingDoubtAttachment.replyId && (
+                                      <div className="flex justify-end">
+                                        <div
+                                          className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-md px-3.5 py-2.5 text-white border border-white/25 shadow-[0_12px_26px_-10px_rgba(124,58,237,0.6),inset_0_1px_0_rgba(255,255,255,0.3)] space-y-2"
+                                          style={{
+                                            background:
+                                              'linear-gradient(135deg, #7C3AED 0%, #9333EA 100%)',
+                                          }}
+                                        >
+                                          <span className="text-[11px] font-bold text-white/95 block">
+                                            Nayan (You)
+                                          </span>
                                           <div className="rounded-xl bg-black/25 p-2.5 space-y-2">
-                                            <input
-                                              type="text"
-                                              value={editingDoubtAttachment.updatedText}
-                                              onChange={(e) =>
-                                                setEditingDoubtAttachment((prev) =>
-                                                  prev ? { ...prev, updatedText: e.target.value } : prev
-                                                )
-                                              }
-                                              placeholder="Reply text (optional if attachment present)"
-                                              className="w-full h-8 px-2.5 rounded-lg bg-white/95 text-[#0F172A] text-[12px]"
-                                            />
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold text-white cursor-pointer">
-                                                <Paperclip className="w-3 h-3" />
-                                                <span>
-                                                  {editingDoubtAttachment.file
-                                                    ? editingDoubtAttachment.file.name
-                                                    : q.admin_attachment_path
-                                                    ? 'Replace File (JPG/PNG/PDF)'
-                                                    : 'Choose JPG / PNG / PDF'}
-                                                </span>
-                                                <input
-                                                  type="file"
-                                                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
-                                                  className="sr-only"
-                                                  onChange={async (e) => {
-                                                    const f = e.target.files?.[0] || null;
-                                                    e.target.value = '';
-                                                    if (!f) return;
-                                                    const check = await validateDoubtAttachmentFile(f);
-                                                    if (!check.valid) {
-                                                      setQueryFeedback({
-                                                        type: 'error',
-                                                        text:
-                                                          check.error ||
-                                                          'Only JPG, PNG images and PDF files are allowed.',
-                                                      });
-                                                      return;
-                                                    }
-                                                    setEditingDoubtAttachment((prev) =>
-                                                      prev
-                                                        ? {
-                                                            ...prev,
-                                                            file: f,
-                                                            removeAttachment: false,
-                                                          }
-                                                        : prev
-                                                    );
-                                                  }}
-                                                />
-                                              </label>
-                                              {q.admin_attachment_path && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    setEditingDoubtAttachment((prev) =>
-                                                      prev
-                                                        ? {
-                                                            ...prev,
-                                                            file: null,
-                                                            removeAttachment: !prev.removeAttachment,
-                                                          }
-                                                        : prev
-                                                    )
+                                            <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold text-white cursor-pointer">
+                                              <Paperclip className="w-3 h-3" />
+                                              <span>
+                                                {editingDoubtAttachment.file
+                                                  ? editingDoubtAttachment.file.name
+                                                  : 'Choose JPG / PNG / PDF'}
+                                              </span>
+                                              <input
+                                                type="file"
+                                                accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                                                className="sr-only"
+                                                onChange={async (e) => {
+                                                  const f = e.target.files?.[0] || null;
+                                                  e.target.value = '';
+                                                  if (!f) return;
+                                                  const check = await validateDoubtAttachmentFile(f);
+                                                  if (!check.valid) {
+                                                    setQueryFeedback({
+                                                      type: 'error',
+                                                      text:
+                                                        check.error ||
+                                                        'Only JPG, PNG images and PDF files are allowed.',
+                                                    });
+                                                    return;
                                                   }
-                                                  className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ${
-                                                    editingDoubtAttachment.removeAttachment
-                                                      ? 'bg-red-500 text-white'
-                                                      : 'bg-white/15 text-white hover:bg-white/25'
-                                                  }`}
-                                                >
-                                                  {editingDoubtAttachment.removeAttachment
-                                                    ? 'Marked for Delete'
-                                                    : 'Delete Existing'}
-                                                </button>
-                                              )}
-                                            </div>
+                                                  setEditingDoubtAttachment((prev) =>
+                                                    prev ? { ...prev, file: f } : prev
+                                                  );
+                                                }}
+                                              />
+                                            </label>
                                             <div className="flex items-center justify-end gap-1.5">
                                               <button
                                                 type="button"
@@ -9342,7 +9452,7 @@ export default function Dashboard(props: DashboardProps) {
                                               </button>
                                               <button
                                                 type="button"
-                                                disabled={savingDoubtAttachment}
+                                                disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
                                                 onClick={() => void handleSaveDoubtAttachmentEdit(q)}
                                                 className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
                                               >
@@ -9351,74 +9461,9 @@ export default function Dashboard(props: DashboardProps) {
                                               </button>
                                             </div>
                                           </div>
-                                        ) : (
-                                          <>
-                                            {q.admin_reply && (
-                                              <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
-                                                {q.admin_reply}
-                                              </p>
-                                            )}
-                                            {q.admin_attachment_path && (
-                                              <div className="pt-1">
-                                                {q.admin_attachment_type === 'image' ? (
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      void handleOpenDoubtAttachment(
-                                                        q.admin_attachment_path!,
-                                                        q.admin_attachment_name || 'Reply Image',
-                                                        'image',
-                                                        q.admin_attachment_bucket
-                                                      )
-                                                    }
-                                                    onContextMenu={(e) => e.preventDefault()}
-                                                    className="block rounded-xl overflow-hidden border border-white/30 cursor-pointer"
-                                                  >
-                                                    {adminImgUrl ? (
-                                                      <img
-                                                        src={adminImgUrl}
-                                                        alt={q.admin_attachment_name || 'Reply attachment'}
-                                                        draggable={false}
-                                                        onContextMenu={(e) => e.preventDefault()}
-                                                        className="max-h-48 max-w-[240px] object-cover select-none"
-                                                      />
-                                                    ) : (
-                                                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-white">
-                                                        <Eye className="w-3.5 h-3.5" />
-                                                        <span>
-                                                          View Image: {q.admin_attachment_name || 'Image'}
-                                                        </span>
-                                                      </span>
-                                                    )}
-                                                  </button>
-                                                ) : (
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      void handleOpenDoubtAttachment(
-                                                        q.admin_attachment_path!,
-                                                        q.admin_attachment_name || 'Reply Document.pdf',
-                                                        'pdf',
-                                                        q.admin_attachment_bucket
-                                                      )
-                                                    }
-                                                    onContextMenu={(e) => e.preventDefault()}
-                                                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-[11.5px] font-semibold text-white hover:bg-white/25 cursor-pointer"
-                                                  >
-                                                    <FileText className="w-3.5 h-3.5 shrink-0" />
-                                                    <span className="truncate max-w-[200px]">
-                                                      {q.admin_attachment_name || 'Attachment.pdf'}
-                                                    </span>
-                                                    <Eye className="w-3.5 h-3.5 shrink-0" />
-                                                  </button>
-                                                )}
-                                              </div>
-                                            )}
-                                          </>
-                                        )}
+                                        </div>
                                       </div>
-                                    </div>
-                                  )}
+                                    )}
                                 </div>
                               );
                             })}
@@ -9429,15 +9474,16 @@ export default function Dashboard(props: DashboardProps) {
                             <form
                               onSubmit={(e) => {
                                 e.preventDefault();
-                                void handleSendAdminReply(resolvedTargetQuery.id);
+                                void handleSendAdminReply(
+                                  resolvedTargetQuery.id,
+                                  activeThreadStudentId || resolvedTargetQuery.student_id
+                                );
                               }}
                               className="p-3 bg-white/95 dark:bg-[#161F4D]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#27336D] space-y-2 shrink-0"
                             >
                               <div className="flex items-center justify-between gap-2 text-[11px]">
                                 <span className="text-[#64748B] dark:text-slate-300 truncate">
-                                  {resolvedTargetQuery.admin_reply.trim()
-                                    ? 'Updating reply to: '
-                                    : 'Replying to: '}
+                                  Replying to:{' '}
                                   <strong className="text-[#0F172A] dark:text-white">
                                     "{resolvedTargetQuery.message || resolvedTargetQuery.student_attachment_name || 'Attachment'}"
                                   </strong>
@@ -9452,7 +9498,7 @@ export default function Dashboard(props: DashboardProps) {
                                   </button>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-end gap-2">
                                 <button
                                   type="button"
                                   onClick={() => headerAttachInputRef.current?.click()}
@@ -9461,9 +9507,9 @@ export default function Dashboard(props: DashboardProps) {
                                 >
                                   <Paperclip className="w-4 h-4" />
                                 </button>
-                                <input
+                                <textarea
                                   ref={adminReplyInputRef}
-                                  type="text"
+                                  rows={1}
                                   value={adminReplyInputs[resolvedTargetQuery.id] ?? ''}
                                   onChange={(e) =>
                                     setAdminReplyInputs((prev) => ({
@@ -9471,13 +9517,22 @@ export default function Dashboard(props: DashboardProps) {
                                       [resolvedTargetQuery.id]: e.target.value,
                                     }))
                                   }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                      e.preventDefault();
+                                      void handleSendAdminReply(
+                                        resolvedTargetQuery.id,
+                                        activeThreadStudentId || resolvedTargetQuery.student_id
+                                      );
+                                    }
+                                  }}
                                   placeholder={`Reply to ${activeStudentProfile?.full_name || 'student'}...`}
-                                  className="flex-1 h-10 px-3.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white shadow-inner"
+                                  className="flex-1 min-h-[40px] max-h-28 px-3.5 py-2.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] leading-snug text-[#0F172A] dark:text-white shadow-inner resize-none overflow-y-auto"
                                 />
                                 <button
                                   type="submit"
                                   disabled={replySubmittingId === resolvedTargetQuery.id}
-                                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform"
+                                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
                                   style={{
                                     background:
                                       'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
@@ -9499,9 +9554,7 @@ export default function Dashboard(props: DashboardProps) {
                   })()
                 ) : (
                   (() => {
-                    const studentChronological = [...privateQueries].sort(
-                      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-                    );
+                    const studentChronological = sortStudentQueriesChronological(privateQueries);
 
                     return (
                       <div className="flex-1 min-h-0 flex flex-col rounded-2xl bg-gradient-to-b from-[#F8FAFC] via-[#F1F5F9] to-[#EAEFF6] dark:from-[#151E4A] dark:via-[#11183C] dark:to-[#0C1230] border border-[#E2E8F0] dark:border-[#2B3775] shadow-[0_18px_36px_-16px_rgba(15,23,42,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[0_18px_36px_-14px_rgba(2,6,23,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden">
@@ -9539,20 +9592,27 @@ export default function Dashboard(props: DashboardProps) {
                           ) : (
                             studentChronological.map((q) => {
                               const status = getStudentQueryStatus(q);
-                              const hasReply = Boolean(
-                                q.admin_reply.trim() || q.admin_attachment_path
-                              );
+                              const adminRepliesToRender =
+                                q.admin_replies.length > 0
+                                  ? q.admin_replies
+                                  : q.admin_reply.trim() || q.admin_attachment_path
+                                  ? [
+                                      {
+                                        id: `fallback-${q.id}`,
+                                        text: q.admin_reply,
+                                        created_at: q.replied_at || q.created_at,
+                                        attachment_path: q.admin_attachment_path,
+                                        attachment_name: q.admin_attachment_name,
+                                        attachment_type: q.admin_attachment_type,
+                                        attachment_bucket: q.admin_attachment_bucket,
+                                      },
+                                    ]
+                                  : [];
                               const studentAttKey = q.student_attachment_path
                                 ? `${q.student_attachment_bucket || ''}::${q.student_attachment_path}`
                                 : '';
                               const studentImgUrl = studentAttKey
                                 ? doubtAttachmentUrls[studentAttKey]
-                                : '';
-                              const adminAttKey = q.admin_attachment_path
-                                ? `${q.admin_attachment_bucket || ''}::${q.admin_attachment_path}`
-                                : '';
-                              const adminImgUrl = adminAttKey
-                                ? doubtAttachmentUrls[adminAttKey]
                                 : '';
                               return (
                                 <div key={q.id} className="space-y-2.5">
@@ -9571,7 +9631,7 @@ export default function Dashboard(props: DashboardProps) {
                                         </span>
                                       )}
                                       {q.message && (
-                                        <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap">
+                                        <p className="text-[13px] leading-relaxed text-white whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                           {q.message}
                                         </p>
                                       )}
@@ -9637,90 +9697,97 @@ export default function Dashboard(props: DashboardProps) {
                                     </div>
                                   </div>
 
-                                  {/* Nayan's Reply (Left Side) */}
-                                  {hasReply && (
-                                    <div className="flex justify-start">
-                                      <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1.5">
-                                        <div className="flex items-center justify-between gap-3">
-                                          <span className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
-                                            Nayan
-                                          </span>
-                                          {!q.reply_seen_at && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleDismissReplyNotification(q.id)
-                                              }
-                                              className="text-[10.5px] font-bold text-[#7C3AED] hover:underline cursor-pointer"
-                                            >
-                                              Mark Read
-                                            </button>
-                                          )}
-                                        </div>
-                                        {q.admin_reply && (
-                                          <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap">
-                                            {q.admin_reply}
-                                          </p>
-                                        )}
-                                        {q.admin_attachment_path && (
-                                          <div className="pt-0.5">
-                                            {q.admin_attachment_type === 'image' ? (
+                                  {/* Nayan's Replies (Left Side — Permanent Sequential Bubbles) */}
+                                  {adminRepliesToRender.map((rep, repIdx) => {
+                                    const repAttKey = rep.attachment_path
+                                      ? `${rep.attachment_bucket || ''}::${rep.attachment_path}`
+                                      : '';
+                                    const repImgUrl = repAttKey ? doubtAttachmentUrls[repAttKey] : '';
+                                    const isLastReply = repIdx === adminRepliesToRender.length - 1;
+                                    return (
+                                      <div key={rep.id} className="flex justify-start">
+                                        <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-md bg-white/95 dark:bg-[#182256] border border-[#E2E8F0] dark:border-[#2E3B7D] px-3.5 py-2.5 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_12px_24px_-12px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1.5">
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                              Nayan
+                                            </span>
+                                            {isLastReply && !q.reply_seen_at && (
                                               <button
                                                 type="button"
                                                 onClick={() =>
-                                                  void handleOpenDoubtAttachment(
-                                                    q.admin_attachment_path!,
-                                                    q.admin_attachment_name || 'Nayan Image',
-                                                    'image',
-                                                    q.admin_attachment_bucket
-                                                  )
+                                                  handleDismissReplyNotification(q.id)
                                                 }
-                                                onContextMenu={(e) => e.preventDefault()}
-                                                className="block rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#2E3B7D] cursor-pointer"
+                                                className="text-[10.5px] font-bold text-[#7C3AED] hover:underline cursor-pointer"
                                               >
-                                                {adminImgUrl ? (
-                                                  <img
-                                                    src={adminImgUrl}
-                                                    alt={q.admin_attachment_name || 'Reply attachment'}
-                                                    draggable={false}
-                                                    onContextMenu={(e) => e.preventDefault()}
-                                                    className="max-h-48 max-w-[240px] object-cover select-none"
-                                                  />
-                                                ) : (
-                                                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
-                                                    <Eye className="w-3.5 h-3.5" />
-                                                    <span>
-                                                      View Image: {q.admin_attachment_name || 'Image'}
-                                                    </span>
-                                                  </span>
-                                                )}
-                                              </button>
-                                            ) : (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  void handleOpenDoubtAttachment(
-                                                    q.admin_attachment_path!,
-                                                    q.admin_attachment_name || 'Reply Document.pdf',
-                                                    'pdf',
-                                                    q.admin_attachment_bucket
-                                                  )
-                                                }
-                                                onContextMenu={(e) => e.preventDefault()}
-                                                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
-                                              >
-                                                <FileText className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                                                <span className="truncate max-w-[200px]">
-                                                  {q.admin_attachment_name || 'Attachment.pdf'}
-                                                </span>
-                                                <Eye className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                                                Mark Read
                                               </button>
                                             )}
                                           </div>
-                                        )}
+                                          {rep.text && (
+                                            <p className="text-[13px] leading-relaxed text-[#0F172A] dark:text-white whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                              {rep.text}
+                                            </p>
+                                          )}
+                                          {rep.attachment_path && (
+                                            <div className="pt-0.5">
+                                              {rep.attachment_type === 'image' ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void handleOpenDoubtAttachment(
+                                                      rep.attachment_path!,
+                                                      rep.attachment_name || 'Nayan Image',
+                                                      'image',
+                                                      rep.attachment_bucket
+                                                    )
+                                                  }
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="block rounded-xl overflow-hidden border border-[#E2E8F0] dark:border-[#2E3B7D] cursor-pointer"
+                                                >
+                                                  {repImgUrl ? (
+                                                    <img
+                                                      src={repImgUrl}
+                                                      alt={rep.attachment_name || 'Reply attachment'}
+                                                      draggable={false}
+                                                      onContextMenu={(e) => e.preventDefault()}
+                                                      className="max-h-48 max-w-[240px] object-cover select-none"
+                                                    />
+                                                  ) : (
+                                                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                                      <Eye className="w-3.5 h-3.5" />
+                                                      <span>
+                                                        View Image: {rep.attachment_name || 'Image'}
+                                                      </span>
+                                                    </span>
+                                                  )}
+                                                </button>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void handleOpenDoubtAttachment(
+                                                      rep.attachment_path!,
+                                                      rep.attachment_name || 'Reply Document.pdf',
+                                                      'pdf',
+                                                      rep.attachment_bucket
+                                                    )
+                                                  }
+                                                  onContextMenu={(e) => e.preventDefault()}
+                                                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                                >
+                                                  <FileText className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                                                  <span className="truncate max-w-[200px]">
+                                                    {rep.attachment_name || 'Attachment.pdf'}
+                                                  </span>
+                                                  <Eye className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
                                       </div>
-                                    </div>
-                                  )}
+                                    );
+                                  })}
                                 </div>
                               );
                             })
@@ -9732,7 +9799,7 @@ export default function Dashboard(props: DashboardProps) {
                           onSubmit={handleSubmitQuery}
                           className="p-3 bg-white/95 dark:bg-[#161F4D]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#27336D] shrink-0"
                         >
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                             <input
                               type="text"
                               value={querySubjectInput}
@@ -9740,7 +9807,7 @@ export default function Dashboard(props: DashboardProps) {
                               placeholder="Topic (Optional)"
                               className="sm:col-span-3 h-10 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white shadow-inner"
                             />
-                            <div className="sm:col-span-9 flex gap-2">
+                            <div className="sm:col-span-9 flex items-end gap-2">
                               <button
                                 type="button"
                                 onClick={() => headerAttachInputRef.current?.click()}
@@ -9749,18 +9816,24 @@ export default function Dashboard(props: DashboardProps) {
                               >
                                 <Paperclip className="w-4 h-4" />
                               </button>
-                              <input
+                              <textarea
                                 ref={studentQueryInputRef}
-                                type="text"
+                                rows={1}
                                 value={queryInput}
                                 onChange={(e) => setQueryInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    void handleSubmitQuery(e as unknown as FormEvent);
+                                  }
+                                }}
                                 placeholder="Type your message to Nayan..."
-                                className="flex-1 h-10 px-3.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] text-[#0F172A] dark:text-white shadow-inner"
+                                className="flex-1 min-h-[40px] max-h-28 px-3.5 py-2.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] leading-snug text-[#0F172A] dark:text-white shadow-inner resize-none overflow-y-auto"
                               />
                               <button
                                 type="submit"
                                 disabled={querySending}
-                                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform"
+                                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
                                 style={{
                                   background:
                                     'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
