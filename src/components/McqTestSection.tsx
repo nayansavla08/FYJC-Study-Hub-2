@@ -82,7 +82,7 @@ interface McqTestSectionProps {
   onGuidedTestModeChange?: (active: boolean) => void;
 }
 
-const GUIDED_MCQ_SUBJECT_KEYS = new Set(['economics', 'ocm', 'sp']);
+const GUIDED_MCQ_SUBJECT_KEYS = new Set(['economics', 'ocm', 'sp', 'book-keeping']);
 
 function isGuidedChapterSubject(
   testSubjectId?: string,
@@ -104,7 +104,7 @@ function formatMcqChapterDisplay(rawTitle: string): ChapterDisplayInfo {
   const stripped = (rawTitle || '')
     .trim()
     .replace(
-      /^(?:OCM|O\.C\.M\.?|Economics|SP|S\.P\.?|Secretarial Practice|Organisation of Commerce(?: and Management)?)\s*[-–—:]\s*/i,
+      /^(?:OCM|O\.C\.M\.?|Economics|SP|S\.P\.?|BK|B\.K\.?|Book[- ]Keeping(?: (?:&|and) Accountancy)?|Secretarial Practice|Organisation of Commerce(?: and Management)?)\s*[-–—:]\s*/i,
       ''
     )
     .replace(/\s*\((?:MCQ\s*Test|Test)\)\s*$/i, '')
@@ -126,6 +126,43 @@ function formatMcqChapterDisplay(rawTitle: string): ChapterDisplayInfo {
     chapterName: stripped || rawTitle || 'Chapter Test',
     displayTitle: stripped || rawTitle || 'Chapter Test',
   };
+}
+
+function formatBkStudentCardTitle(rawTitle: string, testId?: string): string {
+  const idClean = (testId || '').trim().toLowerCase();
+  if (idClean === 'book-keeping-ch7-mcq') {
+    return 'Chapter No. 7 - Depreciation';
+  }
+  if (idClean === 'book-keeping-ch8-mcq') {
+    return 'Chapter No. 8 - Rectification of Errors';
+  }
+
+  const trimmed = (rawTitle || '').trim();
+  if (
+    /\b(?:chapter\s*(?:no\.?\s*)?(?:7|seven)|ch\.?\s*7)\b/i.test(trimmed) ||
+    /\bdepreciation\b/i.test(trimmed)
+  ) {
+    return 'Chapter No. 7 - Depreciation';
+  }
+  if (
+    /\b(?:chapter\s*(?:no\.?\s*)?(?:8|eight)|ch\.?\s*8)\b/i.test(trimmed) ||
+    /\brectification\s+of\s+errors\b/i.test(trimmed)
+  ) {
+    return 'Chapter No. 8 - Rectification of Errors';
+  }
+
+  const info = formatMcqChapterDisplay(trimmed);
+  const cleanedName = info.chapterName
+    .replace(/\s*\((?:only\s+)?straight\s+line\s+method\)\s*/gi, '')
+    .replace(/\s*straight\s+line\s+method\s*/gi, '')
+    .replace(/\s*\(?(?:mcq\s*test|online\s*mcq\s*test)\)?\s*/gi, '')
+    .replace(/^[-–—:\s]+|[-–—:\s]+$/g, '')
+    .trim();
+
+  if (info.chapterNumber) {
+    return `Chapter No. ${info.chapterNumber} - ${cleanedName || info.chapterName}`;
+  }
+  return cleanedName || info.displayTitle;
 }
 
 function createEmptyQuestion(): McqQuestion {
@@ -1329,13 +1366,19 @@ export default function McqTestSection({
 
     const effectiveStudentView = !canManage || previewStudentView;
 
-    // PART 1: Clean Student List View for Economics, OCM, and SP
+    // PART 1: Clean Student List View for Economics, OCM, SP, and Book Keeping
     // Shows ONLY Chapter Number + Chapter Name and [Start Test] (or [View Test] if already attempted)
     if (
       effectiveStudentView &&
       isGuidedChapterSubject(test.subjectId, subjectId, subjectName)
     ) {
+      const isBookKeepingCard =
+        normalizeMcqSubjectKey(test.subjectId || subjectId || subjectName || '') ===
+        'book-keeping';
       const chapterInfo = formatMcqChapterDisplay(test.title);
+      const cardDisplayTitle = isBookKeepingCard
+        ? formatBkStudentCardTitle(test.title, test.id)
+        : chapterInfo.displayTitle;
       return (
         <div
           key={`${test.subjectId}::${test.id}`}
@@ -1346,7 +1389,7 @@ export default function McqTestSection({
               <ClipboardList className="w-4 h-4 text-[#7C3AED]" />
             </div>
             <span className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
-              {chapterInfo.displayTitle}
+              {cardDisplayTitle}
             </span>
           </div>
 

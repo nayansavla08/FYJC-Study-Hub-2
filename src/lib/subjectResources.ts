@@ -712,7 +712,11 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
     lower === 'b.k.' ||
     lower === 'b.k' ||
     lower === 'book keeping & accountancy' ||
-    compact === 'bookkeeping'
+    lower.includes('book keeping') ||
+    lower.includes('book-keeping') ||
+    lower.includes('bookkeeping') ||
+    compact === 'bookkeeping' ||
+    compact === 'bk'
   ) {
     return 'book-keeping';
   }
@@ -976,7 +980,7 @@ function groupMcqRows(rawRows: Record<string, unknown>[], subjectId?: string): M
   const getSubjectChapterOrder = (
     id: string
   ): { subject: string; ch: number } | null => {
-    const match = /^(ocm|economics|sp)-ch(\d+)-mcq$/i.exec(id.trim());
+    const match = /^(ocm|economics|sp|book-keeping)-ch(\d+)-mcq$/i.exec(id.trim());
     return match
       ? { subject: match[1].toLowerCase(), ch: Number(match[2]) }
       : null;
@@ -1007,7 +1011,7 @@ interface ChapterSeedMcqTest {
 }
 
 interface ChapterSyncTarget {
-  subjectKey: 'ocm' | 'economics' | 'sp';
+  subjectKey: 'ocm' | 'economics' | 'sp' | 'book-keeping';
   storageKey: string;
   load: () => Promise<readonly ChapterSeedMcqTest[]>;
 }
@@ -1035,6 +1039,14 @@ const CHAPTER_SYNC_TARGETS: readonly ChapterSyncTarget[] = [
     load: async () => {
       const mod = await import('../constants/spChapterMcqTests');
       return mod.SP_CHAPTER_MCQ_TESTS;
+    },
+  },
+  {
+    subjectKey: 'book-keeping',
+    storageKey: 'fyjc_bk_ch7_8_seeded_v1',
+    load: async () => {
+      const mod = await import('../constants/bkChapterMcqTests');
+      return mod.BK_CHAPTER_MCQ_TESTS;
     },
   },
 ];
