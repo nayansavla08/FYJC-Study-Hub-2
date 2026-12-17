@@ -30,6 +30,7 @@ import {
   type FounderTextAlign,
   type FoundersSignatureConfig,
 } from '../lib/foundersSignature';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface FoundersSignatureSectionProps {
   isAdmin: boolean;
@@ -354,20 +355,28 @@ function BlockStyleToolbar({
       </div>
 
       {/* Bold Toggle */}
-      <button
-        type="button"
-        onClick={() => onChange({ isBold: !styleValue.isBold })}
-        aria-pressed={styleValue.isBold}
-        title="Toggle Bold"
-        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-          styleValue.isBold
-            ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
-            : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
-        }`}
+      <EditableButtonControl
+        buttonId="founders_sig__toolbar_bold"
+        section="Founder's Signature"
+        defaultLabel="Bold"
       >
-        <Bold className="w-3.5 h-3.5" />
-        <span>Bold</span>
-      </button>
+        {(label) => (
+          <button
+            type="button"
+            onClick={() => onChange({ isBold: !styleValue.isBold })}
+            aria-pressed={styleValue.isBold}
+            title="Toggle Bold"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+              styleValue.isBold
+                ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
+            }`}
+          >
+            <Bold className="w-3.5 h-3.5" />
+            <span>{label}</span>
+          </button>
+        )}
+      </EditableButtonControl>
 
       {/* Alignment: Left / Center */}
       <div
@@ -812,27 +821,43 @@ export default function FoundersSignatureSection({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={handleRestoreDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+          <EditableButtonControl
+            buttonId="founders_sig__restore_default"
+            section="Founder's Signature"
+            defaultLabel="Restore Default TXT"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restore Default TXT</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={handleRestoreDefaults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-            style={{
-              background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-            }}
+          <EditableButtonControl
+            buttonId="founders_sig__save_changes"
+            section="Founder's Signature"
+            defaultLabel="Save Changes"
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSave()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
 
@@ -857,14 +882,22 @@ export default function FoundersSignatureSection({
             <h3 className="text-[13.5px] font-extrabold text-[#0F172A] dark:text-white">
               Message Paragraphs &amp; Lines ({draftConfig.blocks.length})
             </h3>
-            <button
-              type="button"
-              onClick={handleAddBlock}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[12px] font-bold text-[#2563EB] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer"
+            <EditableButtonControl
+              buttonId="founders_sig__add_paragraph"
+              section="Founder's Signature"
+              defaultLabel="Add Paragraph / Line"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Paragraph / Line</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleAddBlock}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[12px] font-bold text-[#2563EB] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
 
           {draftConfig.blocks.length === 0 ? (
@@ -924,15 +957,23 @@ export default function FoundersSignatureSection({
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBlock(block.id)}
-                        aria-label="Delete Paragraph"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-bold text-[#EF4444] hover:bg-red-100 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="founders_sig__delete_paragraph"
+                        section="Founder's Signature"
+                        defaultLabel="Delete"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBlock(block.id)}
+                            aria-label="Delete Paragraph"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-bold text-[#EF4444] hover:bg-red-100 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   </div>
 
@@ -983,16 +1024,24 @@ export default function FoundersSignatureSection({
                   Founder Subtitle Line
                 </label>
                 {draftConfig.founderSubtitle && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateDraft((prev) => ({ ...prev, founderSubtitle: '' }))
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[10.5px] font-bold text-[#EF4444] cursor-pointer"
+                  <EditableButtonControl
+                    buttonId="founders_sig__clear_subtitle"
+                    section="Founder's Signature"
+                    defaultLabel="Clear"
                   >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Clear</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateDraft((prev) => ({ ...prev, founderSubtitle: '' }))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[10.5px] font-bold text-[#EF4444] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
               </div>
               <input
@@ -1024,16 +1073,24 @@ export default function FoundersSignatureSection({
                   Signature Name
                 </label>
                 {draftConfig.signatureName && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateDraft((prev) => ({ ...prev, signatureName: '' }))
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[10.5px] font-bold text-[#EF4444] cursor-pointer"
+                  <EditableButtonControl
+                    buttonId="founders_sig__clear_signature"
+                    section="Founder's Signature"
+                    defaultLabel="Clear"
                   >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Clear</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateDraft((prev) => ({ ...prev, signatureName: '' }))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[10.5px] font-bold text-[#EF4444] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
               </div>
               <input

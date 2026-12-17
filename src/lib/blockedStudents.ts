@@ -409,6 +409,59 @@ export async function isCurrentSessionBlockedStudent(): Promise<boolean> {
   }
 }
 
+let cachedAdminCheck: { userId: string; isAdmin: boolean; expiresAt: number } | null = null;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('fyjc-logout-cleanup', () => {
+    cachedAdminCheck = null;
+  });
+}
+
+/**
+ * Verifies whether the current authenticated caller holds an admin / super_admin role
+ * from the verified profiles table (fail-closed false for students or unauthenticated callers).
+ */
+export async function isCurrentSessionAdmin(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data: authData } = await supabase.auth.getUser();
+    const user = authData?.user;
+    if (!user) {
+      cachedAdminCheck = null;
+      return false;
+    }
+
+    if (
+      cachedAdminCheck &&
+      cachedAdminCheck.userId === user.id &&
+      cachedAdminCheck.expiresAt > Date.now()
+    ) {
+      return cachedAdminCheck.isAdmin;
+    }
+
+    const { data: profileRow, error } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    const role =
+      !error && profileRow && typeof (profileRow as { role?: unknown }).role === 'string'
+        ? String((profileRow as { role: string }).role).trim().toLowerCase()
+        : '';
+
+    const isAdmin = role === 'admin' || role === 'super_admin';
+    cachedAdminCheck = {
+      userId: user.id,
+      isAdmin,
+      expiresAt: Date.now() + 15_000,
+    };
+    return isAdmin;
+  } catch {
+    return false;
+  }
+}
+
 export async function recordAdminAuditLog(entry: {
   action: AdminAuditAction;
   targetStudentId?: string | number;

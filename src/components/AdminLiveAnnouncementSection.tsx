@@ -21,6 +21,7 @@ import {
   type LiveTickerDisplayMode,
   type LiveTickerLine,
 } from '../lib/liveTicker';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminLiveAnnouncementSectionProps {
   config: LiveTickerConfig;
@@ -333,15 +334,23 @@ export default function AdminLiveAnnouncementSection({
                   {activePreviewLines.length === 1 ? 'line' : 'lines'})
                 </span>
               </span>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleUnpublishAll()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId="admin_live_ann__unpublish_all"
+                section="Live Announcement"
+                defaultLabel="Unpublish All"
               >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Unpublish All</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleUnpublishAll()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
@@ -386,31 +395,47 @@ export default function AdminLiveAnnouncementSection({
           </div>
         </div>
 
-        <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleChangeDisplayMode('single')}
-            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
-              config.displayMode === 'single'
-                ? 'bg-[#7C3AED] text-white shadow-sm'
-                : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-            }`}
+        <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B]">
+          <EditableButtonControl
+            buttonId="admin_live_ann__mode_single"
+            section="Live Announcement"
+            defaultLabel="1 Line at a Time"
           >
-            1 Line at a Time
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleChangeDisplayMode('multiple')}
-            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
-              config.displayMode === 'multiple'
-                ? 'bg-[#7C3AED] text-white shadow-sm'
-                : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-            }`}
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleChangeDisplayMode('single')}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                  config.displayMode === 'single'
+                    ? 'bg-[#7C3AED] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
+          <EditableButtonControl
+            buttonId="admin_live_ann__mode_multiple"
+            section="Live Announcement"
+            defaultLabel="Multiple Lines One After Another"
           >
-            Multiple Lines One After Another
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleChangeDisplayMode('multiple')}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                  config.displayMode === 'multiple'
+                    ? 'bg-[#7C3AED] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
 
@@ -438,53 +463,85 @@ export default function AdminLiveAnnouncementSection({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex items-center gap-1.5">
+          <div className="inline-flex flex-wrap items-center gap-1.5">
             <span className="text-[12px] font-semibold text-[#475569] dark:text-slate-300 mr-1">
               Text Weight:
             </span>
-            <button
-              type="button"
-              onClick={() => setNewIsBold(true)}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-bold border transition-colors cursor-pointer ${
-                newIsBold
-                  ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
-                  : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
-              }`}
+            <EditableButtonControl
+              buttonId="admin_live_ann__weight_bold"
+              section="Live Announcement"
+              defaultLabel="Bold"
             >
-              <Bold className="w-3.5 h-3.5" />
-              <span>Bold</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewIsBold(false)}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition-colors cursor-pointer ${
-                !newIsBold
-                  ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
-                  : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
-              }`}
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setNewIsBold(true)}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-bold border transition-colors cursor-pointer ${
+                    newIsBold
+                      ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                      : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
+                  }`}
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="admin_live_ann__weight_normal"
+              section="Live Announcement"
+              defaultLabel="Normal"
             >
-              <Type className="w-3.5 h-3.5" />
-              <span>Normal</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setNewIsBold(false)}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition-colors cursor-pointer ${
+                    !newIsBold
+                      ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                      : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
+                  }`}
+                >
+                  <Type className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleAddLine(false)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId="admin_live_ann__save_draft"
+              section="Live Announcement"
+              defaultLabel="Save as Draft"
             >
-              <span>Save as Draft</span>
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-bold text-white shadow-sm cursor-pointer disabled:opacity-50"
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleAddLine(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                >
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="admin_live_ann__save_publish_live"
+              section="Live Announcement"
+              defaultLabel="Save & Publish Live"
             >
-              <Radio className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save & Publish Live'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-bold text-white shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Saving...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       </form>
@@ -526,65 +583,105 @@ export default function AdminLiveAnnouncementSection({
                         className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#10173D] border border-[#7C3AED] text-[13px] text-[#0F172A] dark:text-white focus:outline-none resize-y"
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditIsBold(true)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold border cursor-pointer ${
-                              editIsBold
-                                ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
-                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
-                            }`}
+                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                          <EditableButtonControl
+                            buttonId="admin_live_ann__edit_bold"
+                            section="Live Announcement"
+                            defaultLabel="Bold"
                           >
-                            <Bold className="w-3 h-3" />
-                            <span>Bold</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditIsBold(false)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border cursor-pointer ${
-                              !editIsBold
-                                ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
-                                : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
-                            }`}
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setEditIsBold(true)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold border cursor-pointer ${
+                                  editIsBold
+                                    ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                                    : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
+                                }`}
+                              >
+                                <Bold className="w-3 h-3" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId="admin_live_ann__edit_normal"
+                            section="Live Announcement"
+                            defaultLabel="Normal"
                           >
-                            <Type className="w-3 h-3" />
-                            <span>Normal</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setEditIsBold(false)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border cursor-pointer ${
+                                  !editIsBold
+                                    ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                                    : 'bg-white dark:bg-[#10173D] border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300'
+                                }`}
+                              >
+                                <Type className="w-3 h-3" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => {
-                              setEditingId(null);
-                              setEditText('');
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="admin_live_ann__cancel_edit"
+                            section="Live Announcement"
+                            defaultLabel="Cancel"
                           >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Cancel</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleSaveEdit()}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7C3AED] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setEditingId(null);
+                                  setEditText('');
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId="admin_live_ann__save_edit"
+                            section="Live Announcement"
+                            defaultLabel="Save"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Save</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleSaveEdit()}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7C3AED] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                           {!line.isPublished && (
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => void handleSaveEdit(true)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                            <EditableButtonControl
+                              buttonId="admin_live_ann__save_publish_edit"
+                              section="Live Announcement"
+                              defaultLabel="Save & Publish"
                             >
-                              <Radio className="w-3.5 h-3.5" />
-                              <span>Save &amp; Publish</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => void handleSaveEdit(true)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Radio className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         </div>
                       </div>
@@ -608,15 +705,27 @@ export default function AdminLiveAnnouncementSection({
                             </span>
                           )}
 
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleToggleBold(line)}
-                            title="Click to switch Bold / Normal"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[10.5px] font-semibold text-[#475569] dark:text-slate-200 hover:border-[#7C3AED] cursor-pointer"
+                          <EditableButtonControl
+                            buttonId={
+                              line.isBold
+                                ? `admin_live_ann_${line.id}__weight_bold`
+                                : `admin_live_ann_${line.id}__weight_normal`
+                            }
+                            section="Live Announcement"
+                            defaultLabel={line.isBold ? 'Bold' : 'Normal'}
                           >
-                            {line.isBold ? 'Bold' : 'Normal'}
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleToggleBold(line)}
+                                title="Click to switch Bold / Normal"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[10.5px] font-semibold text-[#475569] dark:text-slate-200 hover:border-[#7C3AED] cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
 
                           <span className="text-[10.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
                             {line.text.length} chars
@@ -627,84 +736,136 @@ export default function AdminLiveAnnouncementSection({
                           {config.displayMode === 'single' &&
                             line.isPublished &&
                             !isCurrentlyOnAir && (
+                              <EditableButtonControl
+                                buttonId={`admin_live_ann_${line.id}__show_live`}
+                                section="Live Announcement"
+                                defaultLabel="Show Live"
+                              >
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleMakeActiveSingleLine(line)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#7C3AED] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Radio className="w-3 h-3" />
+                                    <span>{label}</span>
+                                  </button>
+                                )}
+                              </EditableButtonControl>
+                            )}
+
+                          <EditableButtonControl
+                            buttonId={
+                              line.isPublished
+                                ? `admin_live_ann_${line.id}__unpublish`
+                                : `admin_live_ann_${line.id}__publish`
+                            }
+                            section="Live Announcement"
+                            defaultLabel={line.isPublished ? 'Unpublish' : 'Publish'}
+                          >
+                            {(label) => (
                               <button
                                 type="button"
                                 disabled={saving}
-                                onClick={() => void handleMakeActiveSingleLine(line)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#7C3AED] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                onClick={() => void handleTogglePublish(line)}
+                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+                                  line.isPublished
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-200'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
                               >
-                                <Radio className="w-3 h-3" />
-                                <span>Show Live</span>
+                                {line.isPublished ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>{label}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="w-3 h-3" />
+                                    <span>{label}</span>
+                                  </>
+                                )}
                               </button>
                             )}
+                          </EditableButtonControl>
 
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleTogglePublish(line)}
-                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
-                              line.isPublished
-                                ? 'bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-200'
-                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            }`}
+                          <EditableButtonControl
+                            buttonId={`admin_live_ann_${line.id}__edit`}
+                            section="Live Announcement"
+                            defaultLabel="Edit"
                           >
-                            {line.isPublished ? (
-                              <>
-                                <EyeOff className="w-3 h-3" />
-                                <span>Unpublish</span>
-                              </>
-                            ) : (
-                              <>
-                                <Eye className="w-3 h-3" />
-                                <span>Publish</span>
-                              </>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setEditingId(line.id);
+                                  setEditText(line.text);
+                                  setEditIsBold(line.isBold);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                              >
+                                <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                <span>{label}</span>
+                              </button>
                             )}
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => {
-                              setEditingId(line.id);
-                              setEditText(line.text);
-                              setEditIsBold(line.isBold);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
-                          >
-                            <Pencil className="w-3 h-3 text-[#7C3AED]" />
-                            <span>Edit</span>
-                          </button>
+                          </EditableButtonControl>
 
                           {isConfirmingDelete ? (
                             <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => void handleDeleteLine(line.id)}
-                                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              <EditableButtonControl
+                                buttonId={`admin_live_ann_${line.id}__confirm_delete`}
+                                section="Live Announcement"
+                                defaultLabel="Confirm Delete"
                               >
-                                Confirm Delete
-                              </button>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleDeleteLine(line.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {label}
+                                  </button>
+                                )}
+                              </EditableButtonControl>
+                              <EditableButtonControl
+                                buttonId={`admin_live_ann_${line.id}__cancel_delete`}
+                                section="Live Announcement"
+                                defaultLabel="Cancel"
                               >
-                                Cancel
-                              </button>
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                                  >
+                                    {label}
+                                  </button>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => setConfirmDeleteId(line.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                            <EditableButtonControl
+                              buttonId={`admin_live_ann_${line.id}__delete`}
+                              section="Live Announcement"
+                              defaultLabel="Delete"
                             >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => setConfirmDeleteId(line.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         </div>
                       </div>

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import PdfCard from './PdfCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { EditableButtonControl } from './EditableButtonLabel';
 import { RichTextDisplay, RichTextEditor, stripRichText } from './RichText';
 import {
   type PyqSubTabDef,
@@ -49,6 +50,7 @@ import {
 import {
   applySavedOrder,
   fetchPdfOrder,
+  getInstantPdfOrder,
   reorderKeysByIndex,
   reorderKeysByStep,
   savePdfOrder,
@@ -68,6 +70,7 @@ interface PyqSubTabsSectionProps {
 
 interface MemoPyqPdfCardProps {
   item: PyqSubTabItem;
+  subjectName: string;
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
@@ -91,6 +94,7 @@ interface MemoPyqPdfCardProps {
 
 const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
   item,
+  subjectName,
   isAdmin,
   deleting,
   togglingPublish,
@@ -148,6 +152,9 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
         title={displayTitle}
         fileName={item.fileName}
         cacheKey={`pyq-sub:${item.id}:${item.filePath}`}
+        buttonIdPrefix={`pyq_pdf_${item.id}`}
+        sectionName={subjectName}
+        pdfId={item.id}
         resolveUrl={handleResolveUrl}
         isAdmin={isAdmin}
         onView={handleView}
@@ -259,46 +266,85 @@ const MemoPyqPdfCard = memo(function MemoPyqPdfCard({
           </div>
 
           <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={handleView}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`pyq_item_${item.id}__view`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="View"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Eye className="w-3 h-3 text-[#7C3AED]" />
-              <span>View</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleEdit}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleView}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  <Eye className="w-3 h-3 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId={`pyq_item_${item.id}__edit`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="Edit"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Pencil className="w-3 h-3 text-[#7C3AED]" />
-              <span>Edit</span>
-            </button>
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={handleDelete}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleEdit}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId={`pyq_item_${item.id}__delete`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="Delete"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Trash2 className="w-3 h-3" />
-              <span>{deleting ? '...' : 'Delete'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDelete}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{deleting ? '...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       ) : (
         <div className="flex justify-center pt-0.5">
-          <button
-            type="button"
-            onClick={handleView}
-            className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
-            style={{
-              background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-            }}
+          <EditableButtonControl
+            buttonId={`pyq_item_${item.id}__view`}
+            section={subjectName}
+            pdfId={item.id}
+            defaultLabel="View"
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>View</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={handleView}
+                className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       )}
     </div>
@@ -488,6 +534,7 @@ export default function PyqSubTabsSection({
       return;
     }
     let active = true;
+    setSavedPdfOrder(getInstantPdfOrder(orderScopeKey));
     setDraftPdfOrder(null);
     const syncOrder = async () => {
       const order = await fetchPdfOrder(orderScopeKey);
@@ -1104,41 +1151,50 @@ export default function PyqSubTabsSection({
               const isActive = activeSubTab?.id === tab.id;
               const isHidden = isAdmin && tab.is_visible === false;
               return (
-                <button
+                <EditableButtonControl
                   key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => {
-                    setActiveSubTabId(tab.id);
-                    setShowAddForm(false);
-                    setVisibleCount(PAGE_SIZE);
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
-                    isActive
-                      ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                      : isHidden
-                      ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
-                      : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                  }`}
-                  style={
-                    isActive
-                      ? {
-                          background:
-                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }
-                      : undefined
-                  }
+                  buttonId={`pyq_${subjectId}__subtab_${tab.id}`}
+                  section={subjectName}
+                  defaultLabel={tab.label}
+                  wrapperClassName="flex items-center gap-1 min-w-0"
                 >
-                  <span className="truncate">{tab.label}</span>
-                  {isHidden && (
-                    <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
-                      Hidden
-                    </span>
+                  {(label) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => {
+                        setActiveSubTabId(tab.id);
+                        setShowAddForm(false);
+                        setVisibleCount(PAGE_SIZE);
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className={`flex-1 min-w-0 px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
+                        isActive
+                          ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                          : isHidden
+                          ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
+                          : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                      }`}
+                      style={
+                        isActive
+                          ? {
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <span className="truncate">{label}</span>
+                      {isHidden && (
+                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                          Hidden
+                        </span>
+                      )}
+                    </button>
                   )}
-                </button>
+                </EditableButtonControl>
               );
             })
           )}
@@ -1146,31 +1202,47 @@ export default function PyqSubTabsSection({
 
         {isAdmin && (
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={tabsLoading}
-              onClick={handleOpenManageSubTabs}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId={`pyq_${subjectId}__manage_subtabs`}
+              section={subjectName}
+              defaultLabel="Manage Sub-Tabs"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>Manage Sub-Tabs</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={tabsLoading}
+                  onClick={handleOpenManageSubTabs}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddForm((prev) => !prev);
-                setErrorMsg(null);
-                setSuccessMsg(null);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-              style={{
-                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-              }}
+            <EditableButtonControl
+              buttonId={`pyq_${subjectId}__${showAddForm ? 'close_add_form' : 'add_pdf'}`}
+              section={subjectName}
+              defaultLabel={showAddForm ? 'Close Add Form' : 'Add PDF'}
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{showAddForm ? 'Close Add Form' : 'Add PDF'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm((prev) => !prev);
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         )}
       </div>
@@ -1498,40 +1570,58 @@ export default function PyqSubTabsSection({
             <div className="flex flex-wrap items-center gap-2">
               {formFiles.length > 0 && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => handlePreviewLocalPdf(formFiles[0])}
-                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                  <EditableButtonControl
+                    buttonId={`pyq_${subjectId}__preview_pdf`}
+                    section={subjectName}
+                    defaultLabel="Preview PDF"
                   >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Preview PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormFiles([])}
-                    className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => handlePreviewLocalPdf(formFiles[0])}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
+                  <EditableButtonControl
+                    buttonId={`pyq_${subjectId}__clear_pdf`}
+                    section={subjectName}
+                    defaultLabel="Clear PDF"
                   >
-                    Clear PDF
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => setFormFiles([])}
+                        className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </>
               )}
-              <button
-                type="submit"
-                disabled={savingItem}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`pyq_${subjectId}__${formPublishNow ? 'save_publish' : 'save_draft'}`}
+                section={subjectName}
+                defaultLabel={formPublishNow ? 'Save & Publish' : 'Save as Draft'}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>
-                  {savingItem
-                    ? 'Saving...'
-                    : formPublishNow
-                    ? 'Save & Publish'
-                    : 'Save as Draft'}
-                </span>
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingItem}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{savingItem ? 'Saving...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </form>
@@ -1677,26 +1767,42 @@ export default function PyqSubTabsSection({
                   PDF order changed. Click SAVE ORDER so students see the new order.
                 </span>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={savingOrder}
-                    onClick={() => setDraftPdfOrder(null)}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                  <EditableButtonControl
+                    buttonId={`pyq_${subjectId}__discard_order`}
+                    section={subjectName}
+                    defaultLabel="Discard"
                   >
-                    Discard
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingOrder}
-                    onClick={() => void handleSavePdfOrder()}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
-                    style={{
-                      background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                    }}
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={savingOrder}
+                        onClick={() => setDraftPdfOrder(null)}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
+                  <EditableButtonControl
+                    buttonId={`pyq_${subjectId}__save_order`}
+                    section={subjectName}
+                    defaultLabel="SAVE ORDER"
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={savingOrder}
+                        onClick={() => void handleSavePdfOrder()}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+                        style={{
+                          background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{savingOrder ? 'Saving...' : label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </div>
             )}
@@ -1716,6 +1822,7 @@ export default function PyqSubTabsSection({
                     <MemoPyqPdfCard
                       key={item.id}
                       item={item}
+                      subjectName={subjectName}
                       isAdmin={isAdmin}
                       deleting={deletingId === item.id}
                       togglingPublish={togglingId === item.id}
@@ -1747,17 +1854,25 @@ export default function PyqSubTabsSection({
                   Showing {visiblePdfItems.length} of {orderedPdfItems.length} PDFs
                 </span>
                 {visibleCount < orderedPdfItems.length && (
-                  <button
-                    type="button"
-                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                    className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId={`pyq_${subjectId}__load_more`}
+                    section={subjectName}
+                    defaultLabel="Load More"
                   >
-                    Load More ({orderedPdfItems.length - visibleCount} more)
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                        className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        {label} ({orderedPdfItems.length - visibleCount} more)
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
               </div>
             )}
@@ -1896,27 +2011,43 @@ export default function PyqSubTabsSection({
             </label>
 
             <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={savingEdit}
-                onClick={() => {
-                  setEditingItem(null);
-                  setEditFile(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`pyq_${subjectId}__edit_cancel`}
+                section={subjectName}
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => {
+                      setEditingItem(null);
+                      setEditFile(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`pyq_${subjectId}__edit_save`}
+                section={subjectName}
+                defaultLabel="Save Changes"
               >
-                {savingEdit ? 'Saving...' : 'Save Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>

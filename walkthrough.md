@@ -1,32 +1,30 @@
 # Security Summary
 
-Completed a full health, speed, and security hardening pass across the FYJC Study Hub frontend, Express server, production build assets, and Supabase database/storage configuration without modifying any UI design, colors, fonts, subjects, or workflows.
+Completed a stability, performance, cross-device PDF viewing, view-only protection, and full-stack security hardening pass across the FYJC Study Hub frontend, Express server, production build assets, and Supabase database/storage integration without altering visual design, colors, fonts, or existing workflows.
 
 ### Key Protections Implemented & Verified
-1. **Private Storage & Blocked-Student Access Control (`supabase/migrations/20261205_018_health_security_hardening.sql`, `src/lib/pdfUtils.ts`)**:
-   - Locked the `fyfc-files` and `papers` Supabase Storage buckets to private (`public = false`) so files cannot be fetched anonymously via static public URLs.
-   - Enforced authenticated read policies requiring either verified admin status (`public.is_admin()`) or an approved, non-blocked student account (`public.is_approved_student()`).
-   - Updated client file resolution (`resolveReliableStorageViewUrl`) to prioritize short-lived signed URLs and authenticated downloads before any fallback.
-2. **Database Row-Level Security & Index Optimization (`supabase/migrations/20261205_018_health_security_hardening.sql`)**:
-   - Confirmed Row Level Security is enabled with `anon` privileges revoked across all 21 application tables (`profiles`, `admin_audit_logs`, `announcements`, `announcement_reads`, `holidays`, `rules_regulations`, `evs_project_items`, `examination_timetables`, `exam_portions`, `content_drafts`, `student_queries`, `mcq_tests`, `mcq_questions`, `mcq_results`, `mcq_test_attempts`, `my_result_records`, `my_result_subject_rows`, `student_subject_results`, `result_admin_instructions`, `passpulse_marks`, `student_approval_audit`).
-   - Hardened `resources`, `test_results`, and `insider_news` read policies to require approved, unblocked student status.
-   - Added composite database indexes on student approval/lookup, announcements, exam portions, resources, and private queries, and ensured all 17 real-time tables are included in `supabase_realtime`.
-3. **Server Endpoint & Credential Hardening (`server.ts`, `src/components/SuperAdminView.tsx`, `src/lib/supabase.ts`)**:
-   - Removed hardcoded personal admin email addresses from both client source and backend configuration fallbacks, and removed `adminEmail` from the unauthenticated `GET /api/admin/status` response.
-   - Protected `GET /api/student/submissions` with request verification (`verifyStudentResultRequest`) and strict seat number format validation (`^[A-Z0-9_-]{1,32}$`).
-   - Added IP-scoped rate limiting (`25` requests per `10` minutes -> HTTP `429`) across admin login/bootstrap endpoints and exam code verification routes (`/api/student/verify-invigilator`, `/api/student/verify-finish`).
-   - Updated `logoutAccount()` to wipe active session storage, cached PDF blob/signed URLs, shared query caches (`clearAllPortalCaches()`), and local student result caches before signing out of Supabase.
-4. **Public Build Hygiene & Browser Deterrents (`public/assets/`, `vite.config.ts`, `src/components/BrowserProtection.tsx`)**:
-   - Removed unreferenced schema CSV snippets, full source export text files, and oversized scratch images from `public/assets/aistudio/` so database metadata is never shipped in production builds, and added a `404` route guard for `/assets/aistudio` in `server.ts`.
-   - Disabled production source maps (`sourcemap: false`), enabled Oxc identifier mangling and `dropConsole`/`dropDebugger`, split heavy PDF/export/React vendor bundles, and compressed portal artwork to WebP/progressive JPEG.
-   - *Limitation*: Client-side right-click/shortcut deterrents are UI-level protections only; actual data confidentiality relies on Supabase RLS, private storage buckets, and authenticated API checks.
+1. **View-Only Document & Image Streaming (`src/lib/pdfUtils.ts`, `src/lib/pdfjsClient.ts`, `src/components/ProtectedCanvasImage.tsx`, `src/components/PdfViewerModal.tsx`, `src/components/Dashboard.tsx`)**:
+   - Student document and image viewing resolves strictly through in-memory byte streaming (`pdfmem://` ephemeral token store) and `POST /api/classroom/stream-chunk`, so direct Supabase Storage URLs, signed URLs, and raw `blob:` download URLs are never placed in student DOM attributes (`<img>`, `<iframe>`, or `<a>`).
+   - Student image attachments (including Doubt Desk image previews and uploaded image study files) render directly onto an HTML5 `<canvas>` via `ProtectedCanvasImage` with right-click, drag, and touch-callout disabled.
+   - Removed the student attachment Download button from Dashboard Announcements while preserving Admin Download/Edit/Delete/Reorder actions, and enforced fail-closed admin role checks (`isCurrentSessionAdmin()`) inside `downloadSubjectPaper`, `downloadHubFile`, and `downloadPyqItemPdf`.
+2. **Backend Stream, Registration & Exam Route Hardening (`server.ts`)**:
+   - Expanded `ALLOWED_CLASSROOM_BUCKETS` (`pdfs`, `fyjc-study-hub`, `files`, `public`, etc.) and replaced overly restrictive filename regex rules with safe path traversal, query/fragment, and control-character checks so legacy filenames (with spaces or parentheses) stream cleanly on all devices.
+   - Enforced `approval_status = 'approved'`, `!is_blocked`, and `license_status !== 'deactivated'` checks across `/api/classroom/stream-chunk`, `/api/audio-clip/stream`, and `/api/subject-audio/stream`.
+   - Hardened `POST /api/student/submissions` with IP-scoped rate limiting (`30` per `10` min), strict `paperId`/`seatNo`/`answers` validation, bounded `timeTakenSeconds`, and capped stored submission/notification history sizes.
+   - Added rate limiting and trusted same-origin validation for `emailRedirectTo` on `POST /api/auth/register`, and replaced internal exception details with safe fixed error messages on admin license routes.
+3. **Database & Storage Access Control (`supabase/migrations/`)**:
+   - Row Level Security remains enabled across all application tables with `anon` privileges revoked and authenticated read policies requiring verified admin status (`public.is_admin()`) or approved, unblocked student status (`public.is_approved_student()`).
+   - Private storage buckets enforce authenticated reads and server-enforced profile protection triggers prevent non-admins from elevating roles or approval/license fields.
+4. **Deterministic Ordering & Mobile Smoothness (`src/lib/pdfOrder.ts`, `src/components/SubjectDetailView.tsx`, `src/index.css`)**:
+   - Eliminated post-render sample paper reordering/auto-swap by hydrating saved order synchronously from an in-memory cache (`getInstantPdfOrder`), prefetching DB order alongside papers, and sorting un-ordered Sample Papers with Practice/Sample Papers above Solutions (`sortSamplePapersDefault`).
+   - Added `.touch-scroll-smooth` momentum scrolling and `requestAnimationFrame`-throttled page tracking in the PDF viewer for fluid mobile, tablet, and desktop rendering.
+   - *Limitation*: Client-side right-click, copy, print, and shortcut deterrents are UI-level safeguards; authoritative document confidentiality relies on authenticated private storage policies and server-side access checks.
 
 ## PoC Verification
 
 | Check | Scope | Result |
 | --- | --- | --- |
-| Entry Bundle & Chunk Splitting | `npm run build` (`vite` production build) | Initial entry JS reduced from `2,050.96 kB` to `47 kB` (`dist/assets/index-*.js`), with lazy sub-views (`Dashboard` `305 kB`, `SubjectDetailView` `70 kB`, `vendor-pdf` `434 kB` deferred until needed) |
-| Image Compression & Asset Cleanup | `public/assets/` & `src/assets/images/` | Hero/campus artwork reduced by ~85–90% (`fyjc_portal_showcase` `1.4 MB` -> `105 KB` WebP; campus JPEGs `2.25 MB` -> `229 KB`); 8.7 MB of unreferenced dumps removed |
-| Source Maps & Secret Scan | `dist/` full output scan | Zero `.map` files; zero hardcoded personal admin emails, `service_role` tokens, `ADMIN_PASSCODE`, `ADMIN_SESSION_SECRET`, or `GEMINI_API_KEY` in bundle |
-| Dependency Vulnerability Audit | `bun audit --audit-level=moderate` (`306` packages) | 0 vulnerabilities found |
-| TypeScript & Build Verification | `compile_applet` & `lint_applet` | Passed cleanly with 0 errors |
+| Production Bundle & Asset Hygiene | `npm run build` (`vite` production build) | Verified clean build, zero `.map` source maps, and zero exposed secrets or server credentials in `dist/` |
+| View-Only Student Isolation | Student document, image & announcement flows | Zero signed/storage URLs or Download buttons exposed in student UI; `ProtectedCanvasImage` & `pdfmem://` verified |
+| Server Route Validation & Auth | Streaming, auth registration & exam routes | Bucket allowlist, deactivated license rejection, rate limiting, same-origin redirect validation, and bounded submission storage verified |
+| TypeScript & Code Quality | `compile_applet` & `lint_applet` | Passed cleanly with 0 errors |

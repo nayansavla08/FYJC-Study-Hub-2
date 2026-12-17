@@ -15,6 +15,7 @@ import type {
   QuestionSectionType,
   SubQuestion,
 } from '../../types/exam';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface AdminExamBuilderProps {
   initialPaper: ExamPaper | null;
@@ -366,34 +367,64 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onPreviewPaper(paper)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#0a368a] text-[#0a368a] bg-white hover:bg-blue-50 text-xs font-bold rounded-md cursor-pointer"
+          <EditableButtonControl
+            buttonId="exam_builder__preview_paper"
+            section="IT Exam Builder"
+            defaultLabel="Preview / Review Paper"
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Preview / Review Paper</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => onPreviewPaper(paper)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#0a368a] text-[#0a368a] bg-white hover:bg-blue-50 text-xs font-bold rounded-md cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => handleSave(false)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-bold rounded-md cursor-pointer disabled:opacity-60"
+          <EditableButtonControl
+            buttonId="exam_builder__save_draft"
+            section="IT Exam Builder"
+            defaultLabel="Save Draft"
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save Draft'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSave(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-bold rounded-md cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => handleSave(true)}
-            className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-bold rounded-md cursor-pointer disabled:opacity-60"
+          <EditableButtonControl
+            buttonId={
+              paper.status === 'published'
+                ? 'exam_builder__save_republish'
+                : 'exam_builder__publish_students'
+            }
+            section="IT Exam Builder"
+            defaultLabel={
+              paper.status === 'published' ? 'Save & Re-Publish' : 'Publish to Students'
+            }
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>{paper.status === 'published' ? 'Save & Re-Publish' : 'Publish to Students'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSave(true)}
+                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-bold rounded-md cursor-pointer disabled:opacity-60"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
 
@@ -502,20 +533,36 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
                 }
                 className="w-full h-9 px-3 border border-slate-300 rounded font-mono-code font-bold focus:outline-none focus:border-[#0a368a]"
               />
-              <button
-                type="button"
-                onClick={() => updatePaper((p) => ({ ...p, durationMinutes: 120 }))}
-                className="px-2 h-9 border border-slate-300 rounded bg-slate-50 hover:bg-slate-100 font-semibold shrink-0 cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_builder__duration_2h"
+                section="IT Exam Builder"
+                defaultLabel="2h"
               >
-                2h
-              </button>
-              <button
-                type="button"
-                onClick={() => updatePaper((p) => ({ ...p, durationMinutes: 180 }))}
-                className="px-2 h-9 border border-slate-300 rounded bg-slate-50 hover:bg-slate-100 font-semibold shrink-0 cursor-pointer"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => updatePaper((p) => ({ ...p, durationMinutes: 120 }))}
+                    className="px-2 h-9 border border-slate-300 rounded bg-slate-50 hover:bg-slate-100 font-semibold shrink-0 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="exam_builder__duration_3h"
+                section="IT Exam Builder"
+                defaultLabel="3h"
               >
-                3h
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => updatePaper((p) => ({ ...p, durationMinutes: 180 }))}
+                    className="px-2 h-9 border border-slate-300 rounded bg-slate-50 hover:bg-slate-100 font-semibold shrink-0 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
 
@@ -576,14 +623,24 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
           <h3 className="text-sm font-bold text-[#0a368a]">
             2. Question Numbers (Q1 to Q{paper.sections.length}) &amp; Marking Scheme
           </h3>
-          <button
-            type="button"
-            onClick={handleAddSection}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer"
+          <EditableButtonControl
+            buttonId="exam_builder__add_section"
+            section="IT Exam Builder"
+            defaultLabel="Add Question Number"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Question Number (Q{paper.sections.length + 1})</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={handleAddSection}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>
+                  {label} (Q{paper.sections.length + 1})
+                </span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
 
         {paper.sections.map((sec, secIdx) => {
@@ -794,27 +851,35 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
                             {sec.shortLabel} — Sub-Question {qIdx + 1}
                           </span>
                           {sec.type !== 'match' && sec.questions.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                updatePaper((prev) => ({
-                                  ...prev,
-                                  sections: prev.sections.map((s, i) =>
-                                    i === secIdx
-                                      ? {
-                                          ...s,
-                                          questions: s.questions.filter(
-                                            (_, j) => j !== qIdx
-                                          ),
-                                        }
-                                      : s
-                                  ),
-                                }));
-                              }}
-                              className="text-xs text-red-600 hover:underline cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="exam_builder__remove_sub_question"
+                              section="IT Exam Builder"
+                              defaultLabel="Remove"
                             >
-                              Remove
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updatePaper((prev) => ({
+                                      ...prev,
+                                      sections: prev.sections.map((s, i) =>
+                                        i === secIdx
+                                          ? {
+                                              ...s,
+                                              questions: s.questions.filter(
+                                                (_, j) => j !== qIdx
+                                              ),
+                                            }
+                                          : s
+                                      ),
+                                    }));
+                                  }}
+                                  className="text-xs text-red-600 hover:underline cursor-pointer"
+                                >
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         </div>
 
@@ -1092,19 +1157,29 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
                     ))}
 
                     {sec.type !== 'match' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleSetSubQuestionCount(
-                            secIdx,
-                            sec.questions.length + 1
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="exam_builder__add_sub_question"
+                        section="IT Exam Builder"
+                        defaultLabel="Add Sub-Question"
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add Sub-Question to {sec.shortLabel}</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSetSubQuestionCount(
+                                secIdx,
+                                sec.questions.length + 1
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {label} ({sec.shortLabel})
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     )}
                   </div>
                 </div>

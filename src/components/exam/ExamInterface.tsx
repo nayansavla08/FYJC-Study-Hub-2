@@ -16,6 +16,7 @@ import {
   saveExamProgress,
 } from '../../utils/examStorage';
 import { BoardCrest } from '../BoardCrest';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface ExamInterfaceProps {
   paper: ExamPaper;
@@ -475,13 +476,22 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
               </svg>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowFinishConfirm(true)}
-              className="flex-1 py-2 px-3 bg-[#cfe2f3] hover:bg-[#b6d4f0] border-2 border-[#64748b] text-slate-950 font-bold text-xs cursor-pointer shadow-sm"
+            <EditableButtonControl
+              buttonId="exam_interface__finish_exam"
+              section="IT Exam"
+              defaultLabel="Finish Exam"
+              wrapperClassName="flex-1 flex items-center gap-1 min-w-0"
             >
-              Finish Exam
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setShowFinishConfirm(true)}
+                  className="flex-1 min-w-0 py-2 px-3 bg-[#cfe2f3] hover:bg-[#b6d4f0] border-2 border-[#64748b] text-slate-950 font-bold text-xs cursor-pointer shadow-sm"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </aside>
 
@@ -523,13 +533,21 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
           {selectionWarning && (
             <div className="mx-5 mt-2 px-3 py-2 bg-amber-50 border border-amber-400 text-amber-900 text-xs font-bold flex items-center justify-between shrink-0">
               <span>{selectionWarning}</span>
-              <button
-                type="button"
-                onClick={() => setSelectionWarning('')}
-                className="underline ml-2 cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_interface__dismiss"
+                section="IT Exam"
+                defaultLabel="Dismiss"
               >
-                Dismiss
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setSelectionWarning('')}
+                    className="underline ml-2 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           )}
 
@@ -849,35 +867,59 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
 
             {/* Action Controls: Previous / Submit / Next */}
             <div className="pt-2 pb-4 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                disabled={activeSectionIndex === 0}
-                onClick={() =>
-                  jumpToQuestion(paper.sections[activeSectionIndex - 1].id)
-                }
-                className="px-5 py-2 bg-[#e5e7eb] hover:bg-slate-300 disabled:opacity-50 text-slate-950 font-bold text-xs border-2 border-[#94a3b8] cursor-pointer disabled:cursor-not-allowed"
+              <EditableButtonControl
+                buttonId="exam_interface__previous"
+                section="IT Exam"
+                defaultLabel="Previous"
               >
-                Previous
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={activeSectionIndex === 0}
+                    onClick={() =>
+                      jumpToQuestion(paper.sections[activeSectionIndex - 1].id)
+                    }
+                    className="px-5 py-2 bg-[#e5e7eb] hover:bg-slate-300 disabled:opacity-50 text-slate-950 font-bold text-xs border-2 border-[#94a3b8] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
 
-              <button
-                type="button"
-                onClick={handleSectionSubmit}
-                className="px-10 py-2 bg-[#7ba7d7] hover:bg-[#5c92cc] text-slate-950 font-bold text-sm border-2 border-[#3b5998] shadow-sm cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_interface__submit"
+                section="IT Exam"
+                defaultLabel="Submit"
               >
-                Submit
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={handleSectionSubmit}
+                    className="px-10 py-2 bg-[#7ba7d7] hover:bg-[#5c92cc] text-slate-950 font-bold text-sm border-2 border-[#3b5998] shadow-sm cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
 
-              <button
-                type="button"
-                disabled={activeSectionIndex >= paper.sections.length - 1}
-                onClick={() =>
-                  jumpToQuestion(paper.sections[activeSectionIndex + 1].id)
-                }
-                className="px-5 py-2 bg-[#e5e7eb] hover:bg-slate-300 disabled:opacity-50 text-slate-950 font-bold text-xs border-2 border-[#94a3b8] cursor-pointer disabled:cursor-not-allowed"
+              <EditableButtonControl
+                buttonId="exam_interface__next"
+                section="IT Exam"
+                defaultLabel="Next"
               >
-                Next
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={activeSectionIndex >= paper.sections.length - 1}
+                    onClick={() =>
+                      jumpToQuestion(paper.sections[activeSectionIndex + 1].id)
+                    }
+                    className="px-5 py-2 bg-[#e5e7eb] hover:bg-slate-300 disabled:opacity-50 text-slate-950 font-bold text-xs border-2 border-[#94a3b8] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </main>
@@ -901,14 +943,22 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
               <p className="text-sm font-semibold text-slate-900">
                 Answer Submitted
               </p>
-              <button
-                type="button"
-                onClick={() => setShowSubmitModal(false)}
-                className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
-                autoFocus
+              <EditableButtonControl
+                buttonId="exam_interface__modal_ok"
+                section="IT Exam"
+                defaultLabel="OK"
               >
-                OK
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setShowSubmitModal(false)}
+                    className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
+                    autoFocus
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -933,25 +983,41 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
                 Are you Sure Want to Finish Exam
               </p>
               <div className="flex items-center justify-center gap-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowFinishConfirm(false);
-                    setInvigilatorPwd('');
-                    setPwdError('');
-                    setShowPasswordPrompt(true);
-                  }}
-                  className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
+                <EditableButtonControl
+                  buttonId="exam_interface__confirm_yes"
+                  section="IT Exam"
+                  defaultLabel="Yes"
                 >
-                  Yes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowFinishConfirm(false)}
-                  className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFinishConfirm(false);
+                        setInvigilatorPwd('');
+                        setPwdError('');
+                        setShowPasswordPrompt(true);
+                      }}
+                      className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="exam_interface__confirm_no"
+                  section="IT Exam"
+                  defaultLabel="No"
                 >
-                  No
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => setShowFinishConfirm(false)}
+                      className="px-7 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
           </div>
@@ -991,20 +1057,36 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
                 <p className="text-xs text-red-700 font-semibold">{pwdError}</p>
               )}
               <div className="flex items-center justify-center gap-3 pt-1">
-                <button
-                  type="submit"
-                  disabled={submittingExam}
-                  className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer disabled:opacity-60"
+                <EditableButtonControl
+                  buttonId="exam_interface__pwd_ok"
+                  section="IT Exam"
+                  defaultLabel="OK"
                 >
-                  {submittingExam ? 'Saving...' : 'OK'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPasswordPrompt(false)}
-                  className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                  {(label) => (
+                    <button
+                      type="submit"
+                      disabled={submittingExam}
+                      className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer disabled:opacity-60"
+                    >
+                      {submittingExam ? 'Saving...' : label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="exam_interface__pwd_cancel"
+                  section="IT Exam"
+                  defaultLabel="Cancel"
                 >
-                  Cancel
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswordPrompt(false)}
+                      className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
           </form>

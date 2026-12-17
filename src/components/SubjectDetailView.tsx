@@ -35,6 +35,7 @@ const McqTestSection = lazyWithRetry(() => import('./McqTestSection'));
 const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
 import PdfCard from './PdfCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { EditableButtonControl } from './EditableButtonLabel';
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const GoogleClassroomSection = lazyWithRetry(() => import('./GoogleClassroomSection'));
 const PyqSubTabsSection = lazyWithRetry(() => import('./PyqSubTabsSection'));
@@ -91,9 +92,11 @@ import {
 import {
   applySavedOrder,
   fetchPdfOrder,
+  getInstantPdfOrder,
   reorderKeysByIndex,
   reorderKeysByStep,
   savePdfOrder,
+  sortSamplePapersDefault,
   subscribePdfOrder,
 } from '../lib/pdfOrder';
 import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
@@ -111,6 +114,7 @@ const examPortionsCache = new Map<string, ExamPortionItem[]>();
 
 interface MemoPaperCardProps {
   paper: SubjectPaper;
+  subjectName: string;
   canManage: boolean;
   deleting: boolean;
   canMoveLeft: boolean;
@@ -132,6 +136,7 @@ interface MemoPaperCardProps {
 
 const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
   paper,
+  subjectName,
   canManage,
   deleting,
   canMoveLeft,
@@ -188,6 +193,9 @@ const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
       title={cardTitle}
       fileName={paper.fileName}
       cacheKey={`${paper.id}:${paper.path || paper.fileName || ''}`}
+      buttonIdPrefix={`subject_paper_${paper.id}`}
+      sectionName={subjectName}
+      pdfId={paper.id}
       resolveUrl={handleResolveUrl}
       isAdmin={canManage}
       onView={handleView}
@@ -214,6 +222,7 @@ const MemoSubjectPaperCard = memo(function MemoSubjectPaperCard({
 
 interface MemoPortionPdfCardProps {
   item: ExamPortionItem;
+  subjectName: string;
   canManage: boolean;
   deleting: boolean;
   canMoveLeft: boolean;
@@ -235,6 +244,7 @@ interface MemoPortionPdfCardProps {
 
 const MemoPortionPdfCard = memo(function MemoPortionPdfCard({
   item,
+  subjectName,
   canManage,
   deleting,
   canMoveLeft,
@@ -291,6 +301,9 @@ const MemoPortionPdfCard = memo(function MemoPortionPdfCard({
       fileName={item.file_name}
       externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.file_path || ''}`}
+      buttonIdPrefix={`portion_pdf_${item.id}`}
+      sectionName={subjectName}
+      pdfId={item.id}
       resolveUrl={handleResolveUrl}
       isAdmin={canManage}
       onView={handleView}
@@ -468,6 +481,7 @@ export default function SubjectDetailView({
 
   // Admin PDF order state per tab (Sample Paper & Exam Portion / Eval / Appreciation)
   const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>([]);
+  const [orderResolvedScope, setOrderResolvedScope] = useState<string | null>(null);
   const [draftPdfOrder, setDraftPdfOrder] = useState<string[] | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [draggingPdfId, setDraggingPdfId] = useState<string | null>(null);
@@ -572,6 +586,13 @@ export default function SubjectDetailView({
     ? resolveSubjectTabLabel(subjectTabsConfig, activeTab)
     : 'Exam Portion';
 
+  const orderScopeKey =
+    activeTab === 'sample'
+      ? `sample::${subject.id}`
+      : isTextFileSectionTab
+      ? `portion::${activeSectionSubjectKey}`
+      : '';
+
   const loadAllPapers = useCallback(
     async (forceRefresh = false) => {
       const cached = subjectPapersCache.get(subject.id);
@@ -589,9 +610,11 @@ export default function SubjectDetailView({
         setPapersLoading(true);
       }
       setPaperError(null);
-      const [pyqRes, sampleRes] = await Promise.all([
+      const sampleOrderKey = `sample::${subject.id}`;
+      const [pyqRes, sampleRes, prefetchedSampleOrder] = await Promise.all([
         fetchSubjectPapers(subject.id, 'pyq'),
         fetchSubjectPapers(subject.id, 'sample'),
+        fetchPdfOrder(sampleOrderKey),
       ]);
       if (!mountedRef.current) return;
       const nextPyq = pyqRes.ok ? pyqRes.papers : cached?.pyq ?? [];
@@ -613,9 +636,13 @@ export default function SubjectDetailView({
       } else if (sampleRes.error && !pyqRes.error) {
         setPaperError(sampleRes.error);
       }
+      if (orderScopeKey === sampleOrderKey) {
+        setSavedPdfOrder(prefetchedSampleOrder);
+        setOrderResolvedScope(sampleOrderKey);
+      }
       setPapersLoading(false);
     },
-    [subject.id]
+    [subject.id, orderScopeKey]
   );
 
   const loadPaperNotes = useCallback(
@@ -665,13 +692,6 @@ export default function SubjectDetailView({
     },
     [activeSectionSubjectKey]
   );
-
-  const orderScopeKey =
-    activeTab === 'sample'
-      ? `sample::${subject.id}`
-      : isTextFileSectionTab
-      ? `portion::${activeSectionSubjectKey}`
-      : '';
 
   // Instant cache hydration + background sync of tab config from Supabase
   useEffect(() => {
@@ -759,7 +779,11 @@ export default function SubjectDetailView({
 
   useEffect(() => {
     let active = true;
-    setSavedPdfOrder([]);
+    const instantOrder = orderScopeKey ? getInstantPdfOrder(orderScopeKey) : [];
+    setSavedPdfOrder(instantOrder);
+    setOrderResolvedScope(
+      orderScopeKey && instantOrder.length > 0 ? orderScopeKey : null
+    );
     setDraftPdfOrder(null);
     setDraggingPdfId(null);
     setDragOverPdfId(null);
@@ -769,6 +793,7 @@ export default function SubjectDetailView({
       const order = await fetchPdfOrder(orderScopeKey);
       if (!active) return;
       setSavedPdfOrder(order);
+      setOrderResolvedScope(orderScopeKey);
     };
     void loadOrder();
     const unsub = subscribePdfOrder(orderScopeKey, () => {
@@ -2026,15 +2051,22 @@ export default function SubjectDetailView({
   };
 
   const currentPapers = activeTab === 'pyq' ? pyqPapers : samplePapers;
-  const orderedSamplePapers = useMemo(
-    () =>
-      applySavedOrder(
+  const instantScopeOrder = orderScopeKey ? getInstantPdfOrder(orderScopeKey) : [];
+  const effectiveSampleOrderKeys =
+    draftPdfOrder ?? (savedPdfOrder.length > 0 ? savedPdfOrder : instantScopeOrder);
+  const orderedSamplePapers = useMemo(() => {
+    if (effectiveSampleOrderKeys.length > 0) {
+      return applySavedOrder(
         currentPapers,
-        draftPdfOrder ?? savedPdfOrder,
+        effectiveSampleOrderKeys,
         (paper) => paper.id
-      ),
-    [currentPapers, draftPdfOrder, savedPdfOrder]
-  );
+      );
+    }
+    if (activeTab === 'sample') {
+      return sortSamplePapersDefault(currentPapers);
+    }
+    return currentPapers;
+  }, [currentPapers, effectiveSampleOrderKeys, activeTab]);
   const visiblePapers = useMemo(
     () => orderedSamplePapers.slice(0, papersVisibleCount),
     [orderedSamplePapers, papersVisibleCount]
@@ -2047,10 +2079,10 @@ export default function SubjectDetailView({
     () =>
       applySavedOrder(
         rawEvalFilePortions,
-        draftPdfOrder ?? savedPdfOrder,
+        effectiveSampleOrderKeys,
         (item) => item.id
       ),
-    [rawEvalFilePortions, draftPdfOrder, savedPdfOrder]
+    [rawEvalFilePortions, effectiveSampleOrderKeys]
   );
   const visibleEvalFilePortions = useMemo(
     () => orderedEvalFilePortions.slice(0, evalVisibleCount),
@@ -2213,23 +2245,31 @@ export default function SubjectDetailView({
           </div>
 
           {canManage && (
-            <button
-              type="button"
-              onClick={() => {
-                if (manageTabsOpen) {
-                  attemptProtectedAction(() => {
-                    setManageTabsOpen(false);
-                    setTabsFeedback(null);
-                  });
-                } else {
-                  openManageTabsPanel();
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId={`subj_${subject.id}__manage_tabs`}
+              section={subject.name}
+              defaultLabel={manageTabsOpen ? 'Close Tabs Manager' : 'Manage Tabs'}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>{manageTabsOpen ? 'Close Tabs Manager' : 'Manage Tabs'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (manageTabsOpen) {
+                      attemptProtectedAction(() => {
+                        setManageTabsOpen(false);
+                        setTabsFeedback(null);
+                      });
+                    } else {
+                      openManageTabsPanel();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shrink-0"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
         </div>
       )}
@@ -2257,15 +2297,23 @@ export default function SubjectDetailView({
               (draftTabsConfig.hiddenTabIds?.length ?? 0) > 0 ||
               Object.keys(draftTabsConfig.labelOverrides).length > 0 ||
               draftTabsConfig.customTabs.length > 0) && (
-              <button
-                type="button"
-                disabled={tabsSaving}
-                onClick={handleResetSubjectTabs}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__reset_default_tabs`}
+                section={subject.name}
+                defaultLabel="Reset Default Tabs"
               >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset Default Tabs</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={tabsSaving}
+                    onClick={handleResetSubjectTabs}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
           </div>
 
@@ -2277,15 +2325,23 @@ export default function SubjectDetailView({
               placeholder="New tab name (e.g. Case Studies, Formula Sheet, Board Guidelines)"
               className="flex-1 min-w-[200px] h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
             />
-            <button
-              type="submit"
-              disabled={tabsSaving}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+            <EditableButtonControl
+              buttonId={`subj_${subject.id}__add_tab_submit`}
+              section={subject.name}
+              defaultLabel="Add Tab"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Tab</span>
-            </button>
+              {(label) => (
+                <button
+                  type="submit"
+                  disabled={tabsSaving}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                  style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </form>
 
           {tabsFeedback && (
@@ -2462,27 +2518,43 @@ export default function SubjectDetailView({
             </span>
             <div className="flex items-center gap-2">
               {hasUnsavedTabChanges && (
-                <button
-                  type="button"
-                  disabled={tabsSaving}
-                  onClick={handleDiscardTabChanges}
-                  className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                <EditableButtonControl
+                  buttonId={`subj_${subject.id}__tabs_discard`}
+                  section={subject.name}
+                  defaultLabel="Discard"
                 >
-                  Discard
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={tabsSaving}
+                      onClick={handleDiscardTabChanges}
+                      className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               )}
-              <button
-                type="button"
-                disabled={tabsSaving}
-                onClick={() => void handleSaveTabChanges()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
-                style={{
-                  background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__tabs_save_changes`}
+                section={subject.name}
+                defaultLabel="Save Changes"
               >
-                <Check className="w-4 h-4" />
-                <span>{tabsSaving ? 'Saving...' : 'Save Changes'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={tabsSaving}
+                    onClick={() => void handleSaveTabChanges()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+                    style={{
+                      background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                    }}
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{tabsSaving ? 'Saving...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -2512,50 +2584,60 @@ export default function SubjectDetailView({
             const isActive = activeTab === tab.id;
             const isHidden = canManage && !tab.isVisible;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() =>
-                  attemptProtectedAction(() => {
-                    userSelectedTabForSubjectRef.current = subject.id;
-                    setActiveTab(tab.id);
-                    setShowAddPdfForm(false);
-                    setEditingPortionId(null);
-                    setPortionTitle('');
-                    setPortionInstructions('');
-                    setPortionLink('');
-                    setPortionFile(null);
-                    setPaperError(null);
-                    setPaperSuccess(null);
-                    setPortionError(null);
-                    setPortionSuccess(null);
-                  })
-                }
-                className={`px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
-                  isActive
-                    ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                    : isHidden
-                    ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
-                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                }`}
-                style={
-                  isActive
-                    ? {
-                        background:
-                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+              <div key={tab.id} className="flex items-center gap-1 min-w-0">
+                <EditableButtonControl
+                  buttonId={`subj_${subject.id}__tab_${tab.id}`}
+                  section={subject.name}
+                  defaultLabel={tab.label}
+                  wrapperClassName="flex items-center gap-1 flex-1 min-w-0"
+                >
+                  {(label) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() =>
+                        attemptProtectedAction(() => {
+                          userSelectedTabForSubjectRef.current = subject.id;
+                          setActiveTab(tab.id);
+                          setShowAddPdfForm(false);
+                          setEditingPortionId(null);
+                          setPortionTitle('');
+                          setPortionInstructions('');
+                          setPortionLink('');
+                          setPortionFile(null);
+                          setPaperError(null);
+                          setPaperSuccess(null);
+                          setPortionError(null);
+                          setPortionSuccess(null);
+                        })
                       }
-                    : undefined
-                }
-              >
-                <span>{tab.label}</span>
-                {isHidden && (
-                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
-                    Hidden
-                  </span>
-                )}
-              </button>
+                      className={`flex-1 min-w-0 px-2.5 py-2 rounded-lg text-[11.5px] xl:text-[12px] font-bold transition-all cursor-pointer text-center leading-tight flex items-center justify-center gap-1.5 ${
+                        isActive
+                          ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                          : isHidden
+                          ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
+                          : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                      }`}
+                      style={
+                        isActive
+                          ? {
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <span className="truncate">{label}</span>
+                      {isHidden && (
+                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                          Hidden
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </EditableButtonControl>
+              </div>
             );
           })}
         </div>
@@ -2609,22 +2691,30 @@ export default function SubjectDetailView({
           {/* Super Admin "Add PDF" Button */}
           {canManage && (
             <div className="flex justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddPdfForm((prev) => !prev);
-                  setEditingPaperNoteId(null);
-                  setPaperError(null);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__add_pdf_text`}
+                section={subject.name}
+                defaultLabel={showAddPdfForm ? 'Close Add Form' : 'Add PDF / Text'}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showAddPdfForm ? 'Close Add Form' : 'Add PDF / Text'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddPdfForm((prev) => !prev);
+                      setEditingPaperNoteId(null);
+                      setPaperError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           )}
 
@@ -2712,62 +2802,92 @@ export default function SubjectDetailView({
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {sampleFiles.length > 0 && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => handlePreviewLocalFile(sampleFiles[0])}
-                      className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                    <EditableButtonControl
+                      buttonId={`subj_${subject.id}__preview_pdf`}
+                      section={subject.name}
+                      defaultLabel="Preview PDF"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Preview PDF</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSampleFiles([])}
-                      className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewLocalFile(sampleFiles[0])}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
+                    <EditableButtonControl
+                      buttonId={`subj_${subject.id}__clear_pdf`}
+                      section={subject.name}
+                      defaultLabel="Clear PDF"
                     >
-                      Clear PDF
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => setSampleFiles([])}
+                          className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   </>
                 )}
                 {editingPaperNoteId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingPaperNoteId(null);
-                      setSampleTitle('');
-                      setSampleNotes('');
-                      setSampleLink('');
-                    }}
-                    className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                  <EditableButtonControl
+                    buttonId={`subj_${subject.id}__cancel`}
+                    section={subject.name}
+                    defaultLabel="Cancel"
                   >
-                    Cancel
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPaperNoteId(null);
+                          setSampleTitle('');
+                          setSampleNotes('');
+                          setSampleLink('');
+                        }}
+                        className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
-                <button
-                  type="submit"
-                  disabled={uploading}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                  style={{
-                    background:
-                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId={`subj_${subject.id}__${editingPaperNoteId ? 'save_changes' : 'publish'}`}
+                  section={subject.name}
+                  defaultLabel={editingPaperNoteId ? 'Save Changes' : 'Publish'}
                 >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>
-                    {uploading
-                      ? 'Saving...'
-                      : editingPaperNoteId
-                      ? 'Save Changes'
-                      : 'Publish'}
-                  </span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="submit"
+                      disabled={uploading}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploading ? 'Saving...' : label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </form>
           )}
 
           {/* Info Text + Links ON TOP, PDFs BELOW */}
           <div>
-            {papersLoading && orderedSamplePapers.length === 0 && paperTextNotes.length === 0 ? (
+            {(papersLoading && orderedSamplePapers.length === 0 && paperTextNotes.length === 0) ||
+            (Boolean(orderScopeKey) &&
+              orderResolvedScope !== orderScopeKey &&
+              effectiveSampleOrderKeys.length === 0 &&
+              currentPapers.length > 1) ? (
               canManage ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Loading PDFs">
                   {[0, 1, 2].map((idx) => (
@@ -2850,15 +2970,24 @@ export default function SubjectDetailView({
                           )}
                           {safeNoteLink && (
                             <div>
-                              <a
-                                href={safeNoteLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                              <EditableButtonControl
+                                buttonId={`subj_note_${noteItem.id}__open_link`}
+                                section={subject.name}
+                                pdfId={noteItem.id}
+                                defaultLabel="Open Link"
                               >
-                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                <span>Open Link</span>
-                              </a>
+                                {(label) => (
+                                  <a
+                                    href={safeNoteLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{label}</span>
+                                  </a>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           )}
                         </div>
@@ -2879,26 +3008,42 @@ export default function SubjectDetailView({
                         </div>
                         {hasOrderChanges && (
                           <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={savingOrder}
-                              onClick={() => setDraftPdfOrder(null)}
-                              className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                            <EditableButtonControl
+                              buttonId={`subj_${subject.id}__discard_order`}
+                              section={subject.name}
+                              defaultLabel="Discard"
                             >
-                              Discard
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingOrder}
-                              onClick={() => void handleSavePdfOrder()}
-                              className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                              style={{
-                                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                              }}
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={savingOrder}
+                                  onClick={() => setDraftPdfOrder(null)}
+                                  className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                                >
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                            <EditableButtonControl
+                              buttonId={`subj_${subject.id}__save_order`}
+                              section={subject.name}
+                              defaultLabel="SAVE ORDER"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={savingOrder}
+                                  onClick={() => void handleSavePdfOrder()}
+                                  className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                  style={{
+                                    background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                                  }}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{savingOrder ? 'Saving...' : label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         )}
                       </div>
@@ -2915,6 +3060,7 @@ export default function SubjectDetailView({
                         <MemoSubjectPaperCard
                           key={paper.id}
                           paper={paper}
+                          subjectName={subject.name}
                           canManage={canManage}
                           deleting={deletingPaperId === paper.id}
                           canMoveLeft={canManage && idx > 0}
@@ -2944,19 +3090,27 @@ export default function SubjectDetailView({
                       Showing {visiblePapers.length} of {orderedSamplePapers.length} PDFs
                     </span>
                     {papersVisibleCount < orderedSamplePapers.length && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPapersVisibleCount((prev) => prev + PDF_PAGE_SIZE)
-                        }
-                        className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId={`subj_${subject.id}__load_more_pdfs`}
+                        section={subject.name}
+                        defaultLabel="Load More PDFs"
                       >
-                        Load More PDFs ({orderedSamplePapers.length - papersVisibleCount} more)
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPapersVisibleCount((prev) => prev + PDF_PAGE_SIZE)
+                            }
+                            className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }}
+                          >
+                            {label} ({orderedSamplePapers.length - papersVisibleCount} more)
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     )}
                   </div>
                 )}
@@ -3060,48 +3214,66 @@ export default function SubjectDetailView({
                 {portionFile &&
                   (portionFile.type === 'application/pdf' ||
                     portionFile.name.toLowerCase().endsWith('.pdf')) && (
-                    <button
-                      type="button"
-                      onClick={() => handlePreviewLocalFile(portionFile)}
-                      className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                    <EditableButtonControl
+                      buttonId={`subj_${subject.id}__portion_preview_pdf`}
+                      section={subject.name}
+                      defaultLabel="Preview PDF"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Preview PDF</span>
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewLocalFile(portionFile)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
                 {editingPortionId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingPortionId(null);
-                      setPortionTitle('');
-                      setPortionInstructions('');
-                      setPortionLink('');
-                      setPortionFile(null);
-                    }}
-                    className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                  <EditableButtonControl
+                    buttonId={`subj_${subject.id}__portion_cancel`}
+                    section={subject.name}
+                    defaultLabel="Cancel"
                   >
-                    Cancel
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPortionId(null);
+                          setPortionTitle('');
+                          setPortionInstructions('');
+                          setPortionLink('');
+                          setPortionFile(null);
+                        }}
+                        className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
-                <button
-                  type="submit"
-                  disabled={portionSaving}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                  style={{
-                    background:
-                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId={`subj_${subject.id}__${editingPortionId ? 'portion_save' : 'portion_publish'}`}
+                  section={subject.name}
+                  defaultLabel={editingPortionId ? 'Save Changes' : 'Publish'}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>
-                    {portionSaving
-                      ? 'Saving...'
-                      : editingPortionId
-                      ? 'Save Changes'
-                      : `Publish`}
-                  </span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="submit"
+                      disabled={portionSaving}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{portionSaving ? 'Saving...' : label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </form>
           )}
@@ -3187,15 +3359,24 @@ export default function SubjectDetailView({
                           )}
                           {safeItemLink && (
                             <div>
-                              <a
-                                href={safeItemLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                              <EditableButtonControl
+                                buttonId={`portion_${item.id}__open_link`}
+                                section={subject.name}
+                                pdfId={item.id}
+                                defaultLabel="Open Link"
                               >
-                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                <span>Open Link</span>
-                              </a>
+                                {(label) => (
+                                  <a
+                                    href={safeItemLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{label}</span>
+                                  </a>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           )}
                         </div>
@@ -3217,26 +3398,42 @@ export default function SubjectDetailView({
                         </div>
                         {hasOrderChanges && (
                           <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={savingOrder}
-                              onClick={() => setDraftPdfOrder(null)}
-                              className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                            <EditableButtonControl
+                              buttonId={`subj_${subject.id}__portion_discard_order`}
+                              section={subject.name}
+                              defaultLabel="Discard"
                             >
-                              Discard
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingOrder}
-                              onClick={() => void handleSavePdfOrder()}
-                              className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                              style={{
-                                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                              }}
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={savingOrder}
+                                  onClick={() => setDraftPdfOrder(null)}
+                                  className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                                >
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                            <EditableButtonControl
+                              buttonId={`subj_${subject.id}__portion_save_order`}
+                              section={subject.name}
+                              defaultLabel="SAVE ORDER"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={savingOrder}
+                                  onClick={() => void handleSavePdfOrder()}
+                                  className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                  style={{
+                                    background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                                  }}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{savingOrder ? 'Saving...' : label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         )}
                       </div>
@@ -3253,6 +3450,7 @@ export default function SubjectDetailView({
                         <MemoPortionPdfCard
                           key={item.id}
                           item={item}
+                          subjectName={subject.name}
                           canManage={canManage}
                           deleting={deletingPortionId === item.id}
                           canMoveLeft={canManage && idx > 0}
@@ -3280,19 +3478,27 @@ export default function SubjectDetailView({
                           Showing {visibleEvalFilePortions.length} of {orderedEvalFilePortions.length} PDFs
                         </span>
                         {evalVisibleCount < orderedEvalFilePortions.length && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEvalVisibleCount((prev) => prev + PDF_PAGE_SIZE)
-                            }
-                            className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                            style={{
-                              background:
-                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                            }}
+                          <EditableButtonControl
+                            buttonId={`subj_${subject.id}__portion_load_more`}
+                            section={subject.name}
+                            defaultLabel="Load More PDFs"
                           >
-                            Load More PDFs ({orderedEvalFilePortions.length - evalVisibleCount} more)
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEvalVisibleCount((prev) => prev + PDF_PAGE_SIZE)
+                                }
+                                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                                style={{
+                                  background:
+                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                }}
+                              >
+                                {label} ({orderedEvalFilePortions.length - evalVisibleCount} more)
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
                       </div>
                     )}
@@ -3566,26 +3772,42 @@ export default function SubjectDetailView({
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPaper(null);
-                  setEditPaperFile(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__paper_edit_cancel`}
+                section={subject.name}
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingPaperEdit}
-                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPaper(null);
+                      setEditPaperFile(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__paper_edit_save`}
+                section={subject.name}
+                defaultLabel="Save Changes"
               >
-                {savingPaperEdit ? 'Saving...' : 'Save Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingPaperEdit}
+                    className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingPaperEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>
@@ -3678,27 +3900,43 @@ export default function SubjectDetailView({
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingEvalItem(null);
-                  setEditEvalLink('');
-                  setEditEvalFile(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__eval_edit_cancel`}
+                section={subject.name}
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingEvalEdit}
-                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingEvalItem(null);
+                      setEditEvalLink('');
+                      setEditEvalFile(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`subj_${subject.id}__eval_edit_save`}
+                section={subject.name}
+                defaultLabel="Save Changes"
               >
-                {savingEvalEdit ? 'Saving...' : 'Save Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingEvalEdit}
+                    className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingEvalEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>

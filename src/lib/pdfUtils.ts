@@ -1,4 +1,5 @@
 import { type SupabaseClient } from '@supabase/supabase-js';
+import { isCurrentSessionAdmin } from './blockedStudents';
 
 export interface PdfValidationResult {
   valid: boolean;
@@ -64,13 +65,13 @@ export async function validatePdfFile(file: File | null | undefined): Promise<Pd
 }
 
 /**
- * Sanitizes URLs allowed into the in-app PDF viewer (supports HTTPS/HTTP and blob: object URLs).
+ * Sanitizes URLs allowed into the in-app PDF viewer (supports HTTPS/HTTP, blob:, and opaque in-memory pdfmem: tokens).
  */
 export function sanitizePdfViewUrl(rawUrl: string | null | undefined): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('blob:')) {
+  if (trimmed.startsWith('blob:') || /^pdfmem:\/\/[a-zA-Z0-9_-]+$/.test(trimmed)) {
     return trimmed;
   }
   try {
@@ -84,11 +85,67 @@ export function sanitizePdfViewUrl(rawUrl: string | null | undefined): string | 
   }
 }
 
+interface PdfMemoryEntry {
+  bytes: Uint8Array;
+  mimeType: string;
+  isImage: boolean;
+  cacheKey?: string;
+}
+
+const pdfMemoryStore = new Map<string, PdfMemoryEntry>();
+const MAX_PDF_MEMORY_ENTRIES = 24;
+let pdfMemoryCounter = 0;
+
+function registerPdfMemoryBytes(
+  bytes: Uint8Array,
+  mimeType: string,
+  isImage: boolean,
+  cacheKey?: string
+): string {
+  if (cacheKey) {
+    for (const [token, entry] of pdfMemoryStore.entries()) {
+      if (entry.cacheKey === cacheKey) {
+        pdfMemoryStore.delete(token);
+      }
+    }
+  }
+  while (pdfMemoryStore.size >= MAX_PDF_MEMORY_ENTRIES) {
+    const oldest = pdfMemoryStore.keys().next().value;
+    if (!oldest) break;
+    pdfMemoryStore.delete(oldest);
+  }
+  pdfMemoryCounter += 1;
+  const token = `pdfmem://doc_${Date.now().toString(36)}_${pdfMemoryCounter}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+  pdfMemoryStore.set(token, {
+    bytes,
+    mimeType: mimeType || (isImage ? 'image/png' : 'application/pdf'),
+    isImage,
+    cacheKey,
+  });
+  return token;
+}
+
+export function getPdfMemoryEntry(
+  rawUrl: string | null | undefined
+): { bytes: Uint8Array; mimeType: string; isImage: boolean } | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const entry = pdfMemoryStore.get(rawUrl.trim());
+  if (!entry) return null;
+  return {
+    bytes: entry.bytes,
+    mimeType: entry.mimeType,
+    isImage: entry.isImage,
+  };
+}
+
 interface CachedResolvedUrl {
   url: string;
   bucket?: string;
   isImage?: boolean;
   isBlob: boolean;
+  viewOnly?: boolean;
   expiresAt: number;
 }
 
@@ -100,6 +157,16 @@ function setUrlCacheEntry(key: string, entry: CachedResolvedUrl): void {
   if (resolvedUrlCache.size >= MAX_CACHE_ENTRIES && !resolvedUrlCache.has(key)) {
     const oldestKey = resolvedUrlCache.keys().next().value;
     if (oldestKey) {
+      const evicted = resolvedUrlCache.get(oldestKey);
+      if (evicted?.url?.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(evicted.url);
+        } catch {
+          // Ignore
+        }
+      } else if (evicted?.url?.startsWith('pdfmem://')) {
+        pdfMemoryStore.delete(evicted.url);
+      }
       resolvedUrlCache.delete(oldestKey);
     }
   }
@@ -108,12 +175,31 @@ function setUrlCacheEntry(key: string, entry: CachedResolvedUrl): void {
 
 export function clearCachedPdfUrl(filePath?: string): void {
   if (!filePath) {
+    for (const entry of resolvedUrlCache.values()) {
+      if (entry.url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch {
+          // Ignore
+        }
+      }
+    }
     resolvedUrlCache.clear();
+    pdfMemoryStore.clear();
     return;
   }
   const norm = filePath.trim().replace(/^\/+/, '');
-  for (const key of resolvedUrlCache.keys()) {
+  for (const [key, entry] of resolvedUrlCache.entries()) {
     if (key.endsWith(`::${filePath}`) || (norm && key.endsWith(`::${norm}`))) {
+      if (entry.url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch {
+          // Ignore
+        }
+      } else if (entry.url.startsWith('pdfmem://')) {
+        pdfMemoryStore.delete(entry.url);
+      }
       resolvedUrlCache.delete(key);
     }
   }
@@ -355,6 +441,7 @@ export async function resolveReliableStorageViewUrl(params: {
   candidateBuckets: string[];
   bypassCache?: boolean;
   preferBlob?: boolean;
+  viewOnly?: boolean;
 }): Promise<{
   url: string | null;
   bucket?: string;
@@ -367,7 +454,11 @@ export async function resolveReliableStorageViewUrl(params: {
     candidateBuckets,
     bypassCache = false,
     preferBlob = false,
+    viewOnly,
   } = params;
+
+  const isViewOnly =
+    viewOnly !== undefined ? viewOnly : !(await isCurrentSessionAdmin());
 
   const trimmedInput = (filePath || '').trim();
   if (!trimmedInput) {
@@ -380,21 +471,23 @@ export async function resolveReliableStorageViewUrl(params: {
   const parsed = parseSupabaseStorageInput(trimmedInput, baseBuckets);
   const buckets = Array.from(new Set([...parsed.bucketHints, ...baseBuckets]));
   const primaryPath = parsed.pathVariants[0] || trimmedInput.replace(/^\/+/, '');
-  const cacheKey = `${buckets[0] || 'default'}::${primaryPath}`;
+  const cacheKey = `${isViewOnly ? 'vo' : 'adm'}::${buckets[0] || 'default'}::${primaryPath}`;
 
   if (!bypassCache && !preferBlob) {
     const cached = resolvedUrlCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return {
-        url: cached.url,
-        bucket: cached.bucket,
-        isImage: cached.isImage,
-      };
+      if (!isViewOnly || (cached.url.startsWith('pdfmem://') && Boolean(getPdfMemoryEntry(cached.url)))) {
+        return {
+          url: cached.url,
+          bucket: cached.bucket,
+          isImage: cached.isImage,
+        };
+      }
     }
   }
 
-  // If this is a non-Supabase external HTTPS URL, verify and return it
-  if (parsed.directExternalUrl && parsed.pathVariants.length === 0) {
+  // If this is a non-Supabase external HTTPS URL, verify and return it (when not view-only storage object)
+  if (!isViewOnly && parsed.directExternalUrl && parsed.pathVariants.length === 0) {
     const ok = await probeUrlAccessible(parsed.directExternalUrl, isPdfPath(trimmedInput));
     if (ok) {
       setUrlCacheEntry(cacheKey, {
@@ -412,7 +505,60 @@ export async function resolveReliableStorageViewUrl(params: {
 
   await ensureFreshSessionForStorage(client);
 
-  const tryAuthenticatedDownload = async (): Promise<{
+  const tryStreamProxyMemory = async (): Promise<{
+    url: string;
+    bucket: string;
+    isImage: boolean;
+  } | null> => {
+    try {
+      const { data: sessionData } = await client.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (!token) return null;
+
+      for (const bucket of buckets) {
+        for (const pathVariant of parsed.pathVariants) {
+          try {
+            const resp = await fetch('/api/classroom/stream-chunk', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ bucket, path: pathVariant }),
+            });
+            if (!resp.ok) continue;
+            const blob = await resp.blob();
+            if (!blob || blob.size <= 0) continue;
+            const checked = await classifyBlob(blob, pathVariant);
+            if (!checked.valid) continue;
+            const arrBuf = await checked.normalizedBlob.arrayBuffer();
+            const memToken = registerPdfMemoryBytes(
+              new Uint8Array(arrBuf),
+              checked.normalizedBlob.type || (checked.isImage ? 'image/png' : 'application/pdf'),
+              checked.isImage,
+              cacheKey
+            );
+            setUrlCacheEntry(cacheKey, {
+              url: memToken,
+              bucket,
+              isImage: checked.isImage,
+              isBlob: false,
+              viewOnly: true,
+              expiresAt: Date.now() + CACHE_TTL_MS,
+            });
+            return { url: memToken, bucket, isImage: checked.isImage };
+          } catch {
+            // Try next variant / fallback
+          }
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+    return null;
+  };
+
+  const tryAuthenticatedDownload = async (asMemoryToken: boolean): Promise<{
     url: string;
     bucket: string;
     isImage: boolean;
@@ -426,6 +572,24 @@ export async function resolveReliableStorageViewUrl(params: {
           if (!dlErr && blob && blob.size > 0) {
             const checked = await classifyBlob(blob, pathVariant);
             if (!checked.valid) continue;
+            if (asMemoryToken) {
+              const arrBuf = await checked.normalizedBlob.arrayBuffer();
+              const memToken = registerPdfMemoryBytes(
+                new Uint8Array(arrBuf),
+                checked.normalizedBlob.type || (checked.isImage ? 'image/png' : 'application/pdf'),
+                checked.isImage,
+                cacheKey
+              );
+              setUrlCacheEntry(cacheKey, {
+                url: memToken,
+                bucket,
+                isImage: checked.isImage,
+                isBlob: false,
+                viewOnly: true,
+                expiresAt: Date.now() + CACHE_TTL_MS,
+              });
+              return { url: memToken, bucket, isImage: checked.isImage };
+            }
             const objectUrl = URL.createObjectURL(checked.normalizedBlob);
             setUrlCacheEntry(cacheKey, {
               url: objectUrl,
@@ -444,14 +608,32 @@ export async function resolveReliableStorageViewUrl(params: {
     return null;
   };
 
-  // When retrying or explicitly requesting blob mode (mobile/CORS recovery), bypass signed URLs completely
+  // STRICT VIEW-ONLY STUDENT PATH:
+  // Never expose signed URLs, public URLs, or persistent blob URLs to students.
+  // Always stream opaque bytes into in-memory pdfmem:// store for PDF.js / Canvas rendering only.
+  if (isViewOnly) {
+    if (!preferBlob) {
+      const streamed = await tryStreamProxyMemory();
+      if (streamed) return streamed;
+    }
+    const memDownload = await tryAuthenticatedDownload(true);
+    if (memDownload) return memDownload;
+    if (preferBlob) {
+      const streamed = await tryStreamProxyMemory();
+      if (streamed) return streamed;
+    }
+    return {
+      url: null,
+      error: 'Unable to open PDF. Please try again or contact Admin.',
+    };
+  }
+
+  // Admin path: preferBlob forces authenticated binary download first
   if (preferBlob) {
-    const blobRes = await tryAuthenticatedDownload();
+    const blobRes = await tryAuthenticatedDownload(false);
     if (blobRes) return blobRes;
   }
 
-  // 1. Authenticated direct download first for standard documents or fallback after signed URL probe
-  // Probe signed URL first if not preferBlob; verify Range GET returns real PDF/image bytes (not HTML/JSON)
   if (!preferBlob) {
     const expectPdf = isPdfPath(primaryPath);
     for (const bucket of buckets) {
@@ -480,12 +662,11 @@ export async function resolveReliableStorageViewUrl(params: {
       }
     }
 
-    // 2. Authenticated direct binary download -> verified blob: URL (handles CORS, Safari, WebView, strict proxies)
-    const blobRes = await tryAuthenticatedDownload();
+    const blobRes = await tryAuthenticatedDownload(false);
     if (blobRes) return blobRes;
   }
 
-  // 3. Direct/legacy public URL fallback
+  // Admin-only public URL fallback
   const expectPdf = isPdfPath(primaryPath);
   for (const bucket of buckets) {
     for (const pathVariant of parsed.pathVariants) {

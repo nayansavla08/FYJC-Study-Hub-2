@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import PdfCard from './PdfCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { EditableButtonControl } from './EditableButtonLabel';
 import { RichTextDisplay, RichTextEditor, stripRichText } from './RichText';
 import {
   type GoogleClassroomItem,
@@ -52,6 +53,7 @@ import {
 import {
   applySavedOrder,
   fetchPdfOrder,
+  getInstantPdfOrder,
   reorderKeysByIndex,
   reorderKeysByStep,
   savePdfOrder,
@@ -74,6 +76,7 @@ interface GoogleClassroomSectionProps {
 
 interface MemoNoteCardProps {
   item: GoogleClassroomItem;
+  subjectName: string;
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
@@ -96,6 +99,7 @@ interface MemoNoteCardProps {
 
 const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
   item,
+  subjectName,
   isAdmin,
   deleting,
   togglingPublish,
@@ -146,6 +150,9 @@ const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
       title={stripPdfExtension(item.title)}
       fileName={item.fileName}
       cacheKey={`gc-note:${item.id}:${item.filePath}`}
+      buttonIdPrefix={`gc_note_${item.id}`}
+      sectionName={subjectName}
+      pdfId={item.id}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
       onView={handleView}
@@ -176,6 +183,7 @@ const MemoClassroomNoteCard = memo(function MemoClassroomNoteCard({
 
 interface MemoVideoCardProps {
   item: GoogleClassroomItem;
+  subjectName: string;
   isAdmin: boolean;
   deleting: boolean;
   togglingPublish: boolean;
@@ -198,6 +206,7 @@ interface MemoVideoCardProps {
 
 const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
   item,
+  subjectName,
   isAdmin,
   deleting,
   togglingPublish,
@@ -343,16 +352,25 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
           </p>
         )}
         {safeExternalUrl && (
-          <a
-            href={safeExternalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+          <EditableButtonControl
+            buttonId={`gc_video_${item.id}__open_link`}
+            section={subjectName}
+            pdfId={item.id}
+            defaultLabel="Open Link"
           >
-            <ExternalLink className="w-3 h-3 shrink-0" />
-            <span className="truncate">Open Link</span>
-          </a>
+            {(label) => (
+              <a
+                href={safeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span className="truncate">{label}</span>
+              </a>
+            )}
+          </EditableButtonControl>
         )}
         {isAdmin && (
           <span
@@ -401,48 +419,87 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
           </div>
 
           <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => onWatch(item)}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`gc_video_${item.id}__watch`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="Watch"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Play className="w-3 h-3 text-[#7C3AED]" />
-              <span>Watch</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => onWatch(item)}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  <Play className="w-3 h-3 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={() => onEdit(item)}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`gc_video_${item.id}__edit`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="Edit"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Pencil className="w-3 h-3 text-[#7C3AED]" />
-              <span>Edit</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => onEdit(item)}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={() => onDelete(item)}
-              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId={`gc_video_${item.id}__delete`}
+              section={subjectName}
+              pdfId={item.id}
+              defaultLabel="Delete"
+              wrapperClassName="flex items-center gap-0.5 min-w-0"
             >
-              <Trash2 className="w-3 h-3" />
-              <span>{deleting ? '...' : 'Delete'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => onDelete(item)}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{deleting ? '...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       ) : (
         <div className="flex justify-center pt-0.5">
-          <button
-            type="button"
-            onClick={() => onWatch(item)}
-            className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
-            style={{
-              background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-            }}
+          <EditableButtonControl
+            buttonId={`gc_video_${item.id}__watch`}
+            section={subjectName}
+            pdfId={item.id}
+            defaultLabel="Watch"
           >
-            <Play className="w-3.5 h-3.5 fill-white" />
-            <span>Watch</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => onWatch(item)}
+                className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       )}
     </div>
@@ -481,9 +538,13 @@ export default function GoogleClassroomSection({
   const [videosVisibleCount, setVideosVisibleCount] = useState(ITEMS_PAGE_SIZE);
 
   // Order state for Admin shuffle + SAVE ORDER
-  const [savedNotesOrder, setSavedNotesOrder] = useState<string[]>([]);
+  const [savedNotesOrder, setSavedNotesOrder] = useState<string[]>(() =>
+    getInstantPdfOrder(`gc::${subjectId}::notes`)
+  );
   const [draftNotesOrder, setDraftNotesOrder] = useState<string[] | null>(null);
-  const [savedVideosOrder, setSavedVideosOrder] = useState<string[]>([]);
+  const [savedVideosOrder, setSavedVideosOrder] = useState<string[]>(() =>
+    getInstantPdfOrder(`gc::${subjectId}::videos`)
+  );
   const [draftVideosOrder, setDraftVideosOrder] = useState<string[] | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -573,6 +634,8 @@ export default function GoogleClassroomSection({
 
   useEffect(() => {
     let active = true;
+    setSavedNotesOrder(getInstantPdfOrder(notesOrderScopeKey));
+    setSavedVideosOrder(getInstantPdfOrder(videosOrderScopeKey));
     const syncNotesOrder = async () => {
       const order = await fetchPdfOrder(notesOrderScopeKey);
       if (active && mountedRef.current) setSavedNotesOrder(order);
@@ -1183,87 +1246,118 @@ export default function GoogleClassroomSection({
                 const isActive = activeSubTab === subTab.id;
                 const isHidden = isAdmin && !subTab.isVisible;
                 return (
-                  <button
+                  <EditableButtonControl
                     key={subTab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setActiveSubTab(subTab.id);
-                      setShowAddForm(false);
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className={`px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
-                      isActive
-                        ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                        : isHidden
-                        ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
-                        : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                    }`}
-                    style={
-                      isActive
-                        ? {
-                            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                          }
-                        : undefined
-                    }
+                    buttonId={`gc_${subjectId}__subtab_${subTab.id}`}
+                    section={subjectName}
+                    defaultLabel={subTab.label}
+                    wrapperClassName="flex items-center gap-1 min-w-0"
                   >
-                    {subTab.id === 'notes' ? (
-                      <FileText className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <Film className="w-3.5 h-3.5 shrink-0" />
+                    {(label) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => {
+                          setActiveSubTab(subTab.id);
+                          setShowAddForm(false);
+                          setErrorMsg(null);
+                          setSuccessMsg(null);
+                        }}
+                        className={`flex-1 min-w-0 px-3 py-2 rounded-lg text-[12px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
+                          isActive
+                            ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                            : isHidden
+                            ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
+                            : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                        }`}
+                        style={
+                          isActive
+                            ? {
+                                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {subTab.id === 'notes' ? (
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <Film className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">{label}</span>
+                        {isHidden && (
+                          <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                            Hidden
+                          </span>
+                        )}
+                      </button>
                     )}
-                    <span className="truncate">{subTab.label}</span>
-                    {isHidden && (
-                      <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
-                        Hidden
-                      </span>
-                    )}
-                  </button>
+                  </EditableButtonControl>
                 );
               })}
             </div>
 
             {isAdmin && tabLabels && (
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingSubTabs((prev) => !prev);
-                    setNotesTabInput(tabLabels.notesTabLabel);
-                    setVideosTabInput(tabLabels.videosTabLabel);
-                    setNotesTabVisibleInput(tabLabels.notesTabVisible !== false);
-                    setVideosTabVisibleInput(tabLabels.videosTabVisible !== false);
-                    setErrorMsg(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                <EditableButtonControl
+                  buttonId={`gc_${subjectId}__${editingSubTabs ? 'close_subtabs' : 'manage_subtabs'}`}
+                  section={subjectName}
+                  defaultLabel={editingSubTabs ? 'Close Sub-Tabs' : 'Manage Sub-Tabs'}
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
-                  <span>{editingSubTabs ? 'Close Sub-Tabs' : 'Manage Sub-Tabs'}</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSubTabs((prev) => !prev);
+                        setNotesTabInput(tabLabels.notesTabLabel);
+                        setVideosTabInput(tabLabels.videosTabLabel);
+                        setNotesTabVisibleInput(tabLabels.notesTabVisible !== false);
+                        setVideosTabVisibleInput(tabLabels.videosTabVisible !== false);
+                        setErrorMsg(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddForm((prev) => !prev);
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>
-                    {showAddForm
+                <EditableButtonControl
+                  buttonId={`gc_${subjectId}__${
+                    showAddForm
+                      ? 'close_add_form'
+                      : activeSubTab === 'notes'
+                      ? 'add_pdf_note'
+                      : 'upload_video'
+                  }`}
+                  section={subjectName}
+                  defaultLabel={
+                    showAddForm
                       ? 'Close Add Form'
                       : activeSubTab === 'notes'
                       ? 'Add PDF Note'
-                      : 'Upload Video'}
-                  </span>
-                </button>
+                      : 'Upload Video'
+                  }
+                >
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddForm((prev) => !prev);
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             )}
           </div>
@@ -1358,24 +1452,40 @@ export default function GoogleClassroomSection({
             </div>
           </div>
           <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setEditingSubTabs(false)}
-              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`gc_${subjectId}__subtabs_cancel`}
+              section={subjectName}
+              defaultLabel="Cancel"
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={savingTabNames}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-              style={{
-                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-              }}
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setEditingSubTabs(false)}
+                  className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId={`gc_${subjectId}__subtabs_save`}
+              section={subjectName}
+              defaultLabel="Update & Save"
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>{savingTabNames ? 'Saving...' : 'Update & Save'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="submit"
+                  disabled={savingTabNames}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{savingTabNames ? 'Saving...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </form>
       )}
@@ -1459,23 +1569,25 @@ export default function GoogleClassroomSection({
                 <span>Publish immediately for students</span>
               </label>
 
-              <button
-                type="submit"
-                disabled={uploading}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`gc_${subjectId}__notes_${notePublishNow ? 'save_publish' : 'save_draft'}`}
+                section={subjectName}
+                defaultLabel={notePublishNow ? 'Save & Publish' : 'Save as Draft'}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>
-                  {uploading
-                    ? 'Saving...'
-                    : notePublishNow
-                    ? 'Save & Publish'
-                    : 'Save as Draft'}
-                </span>
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploading ? 'Saving...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         ) : (
@@ -1581,23 +1693,29 @@ export default function GoogleClassroomSection({
                 <span>Publish ON immediately for students (you can toggle ON/OFF anytime)</span>
               </label>
 
-              <button
-                type="submit"
-                disabled={uploading}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`gc_${subjectId}__videos_${videoPublishNow ? 'save_publish' : 'save_draft'}`}
+                section={subjectName}
+                defaultLabel={videoPublishNow ? 'Save & Publish' : 'Save as Draft'}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>
-                  {uploading
-                    ? `${videoUploadProgress?.percent ?? 0}% Processing...`
-                    : videoPublishNow
-                    ? 'Save & Publish'
-                    : 'Save as Draft'}
-                </span>
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>
+                      {uploading
+                        ? `${videoUploadProgress?.percent ?? 0}% Processing...`
+                        : label}
+                    </span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         )
@@ -1610,26 +1728,42 @@ export default function GoogleClassroomSection({
             Order changed ({activeOrderedList.length} items). Click SAVE ORDER so students see this order.
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={savingOrder}
-              onClick={() => setActiveDraftOrder(null)}
-              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId={`gc_${subjectId}__discard_order`}
+              section={subjectName}
+              defaultLabel="Discard"
             >
-              Discard
-            </button>
-            <button
-              type="button"
-              disabled={savingOrder}
-              onClick={() => void handleSaveOrder()}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
-              style={{
-                background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-              }}
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={savingOrder}
+                  onClick={() => setActiveDraftOrder(null)}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId={`gc_${subjectId}__save_order`}
+              section={subjectName}
+              defaultLabel="SAVE ORDER"
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={savingOrder}
+                  onClick={() => void handleSaveOrder()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+                  style={{
+                    background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{savingOrder ? 'Saving...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -1780,6 +1914,7 @@ export default function GoogleClassroomSection({
                     <MemoClassroomNoteCard
                       key={item.id}
                       item={item}
+                      subjectName={subjectName}
                       isAdmin={isAdmin}
                       deleting={deletingId === item.id}
                       togglingPublish={togglingPublishId === item.id}
@@ -1810,19 +1945,27 @@ export default function GoogleClassroomSection({
                   Showing {visibleNotePdfs.length} of {orderedNotePdfItems.length} PDFs
                 </span>
                 {notesVisibleCount < orderedNotePdfItems.length && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setNotesVisibleCount((prev) => prev + ITEMS_PAGE_SIZE)
-                    }
-                    className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId={`gc_${subjectId}__load_more_notes`}
+                    section={subjectName}
+                    defaultLabel="Load More"
                   >
-                    Load More ({orderedNotePdfItems.length - notesVisibleCount} more)
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotesVisibleCount((prev) => prev + ITEMS_PAGE_SIZE)
+                        }
+                        className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        {label} ({orderedNotePdfItems.length - notesVisibleCount} more)
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
               </div>
             )}
@@ -1841,6 +1984,7 @@ export default function GoogleClassroomSection({
                 <MemoClassroomVideoCard
                   key={item.id}
                   item={item}
+                  subjectName={subjectName}
                   isAdmin={isAdmin}
                   deleting={deletingId === item.id}
                   togglingPublish={togglingPublishId === item.id}
@@ -1870,19 +2014,27 @@ export default function GoogleClassroomSection({
                 Showing {visibleVideos.length} of {orderedVideosList.length} Videos
               </span>
               {videosVisibleCount < orderedVideosList.length && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setVideosVisibleCount((prev) => prev + ITEMS_PAGE_SIZE)
-                  }
-                  className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                  style={{
-                    background:
-                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId={`gc_${subjectId}__load_more_videos`}
+                  section={subjectName}
+                  defaultLabel="Load More"
                 >
-                  Load More ({orderedVideosList.length - videosVisibleCount} more)
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVideosVisibleCount((prev) => prev + ITEMS_PAGE_SIZE)
+                      }
+                      className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      {label} ({orderedVideosList.length - videosVisibleCount} more)
+                    </button>
+                  )}
+                </EditableButtonControl>
               )}
             </div>
           )}
@@ -2051,31 +2203,47 @@ export default function GoogleClassroomSection({
             )}
 
             <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={savingEdit}
-                onClick={() => {
-                  setEditingItem(null);
-                  setEditFile(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`gc_${subjectId}__edit_cancel`}
+                section={subjectName}
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => {
+                      setEditingItem(null);
+                      setEditFile(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`gc_${subjectId}__edit_save`}
+                section={subjectName}
+                defaultLabel="Save Changes"
               >
-                {savingEdit
-                  ? editUploadProgress
-                    ? `${editUploadProgress.percent}% Saving...`
-                    : 'Saving...'
-                  : 'Save Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingEdit
+                      ? editUploadProgress
+                        ? `${editUploadProgress.percent}% Saving...`
+                        : 'Saving...'
+                      : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExamPaper, StreamOption, StudentSession } from '../../types/exam';
 import { BoardCrest } from '../BoardCrest';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface ExamLoginScreenProps {
   paper: ExamPaper;
@@ -237,20 +238,36 @@ export const ExamLoginScreen: React.FC<ExamLoginScreenProps> = ({
             )}
 
             <div className="flex items-center justify-center gap-4 pt-3">
-              <button
-                type="submit"
-                disabled={verifying}
-                className="px-8 py-1.5 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] active:border-t-[#707070] active:border-l-[#707070] font-bold text-sm hover:bg-[#d5e3f7] cursor-pointer disabled:opacity-60"
+              <EditableButtonControl
+                buttonId="exam_login__login"
+                section="IT Exam"
+                defaultLabel="LOGIN"
               >
-                {verifying ? 'Checking...' : 'LOGIN'}
-              </button>
-              <button
-                type="button"
-                onClick={onExit}
-                className="px-8 py-1.5 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] font-bold text-sm hover:bg-slate-200 cursor-pointer"
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={verifying}
+                    className="px-8 py-1.5 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] active:border-t-[#707070] active:border-l-[#707070] font-bold text-sm hover:bg-[#d5e3f7] cursor-pointer disabled:opacity-60"
+                  >
+                    {verifying ? 'Checking...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="exam_login__exit"
+                section="IT Exam"
+                defaultLabel="Exit"
               >
-                Exit
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="px-8 py-1.5 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] font-bold text-sm hover:bg-slate-200 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </form>
@@ -277,14 +294,22 @@ export const ExamLoginScreen: React.FC<ExamLoginScreenProps> = ({
                   LOGIN SUCCESSFUL
                 </p>
                 <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleConfirmSuccess}
-                    className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
-                    autoFocus
+                  <EditableButtonControl
+                    buttonId="exam_login__ok"
+                    section="IT Exam"
+                    defaultLabel="OK"
                   >
-                    OK
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={handleConfirmSuccess}
+                        className="px-6 py-1 bg-[#e1e1e1] border-2 border-t-white border-l-white border-r-[#707070] border-b-[#707070] text-xs font-bold hover:bg-[#d5e3f7] cursor-pointer"
+                        autoFocus
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </div>
             </div>

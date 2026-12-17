@@ -19,6 +19,7 @@ import {
 import {
   removeLocalBlockedStudent,
 } from './lib/blockedStudents';
+import { ButtonLabelsProvider } from './components/EditableButtonLabel';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
 const AdminAuthGate = lazyWithRetry(() =>
@@ -191,6 +192,7 @@ export default function App() {
     }
     if (adminSubMode === 'marks') {
       return (
+        <ButtonLabelsProvider isAdmin={Boolean(examAdminToken)}>
         <div className="fixed inset-0 z-50 overflow-y-auto bg-[#0A1633]">
           <div className="bg-slate-900 border-b border-slate-700 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white">
             <span className="font-semibold">
@@ -223,10 +225,12 @@ export default function App() {
             <SuperAdminView />
           </Suspense>
         </div>
+        </ButtonLabelsProvider>
       );
     }
 
     return (
+      <ButtonLabelsProvider isAdmin={Boolean(examAdminToken)}>
       <div className="fixed inset-0 z-50 overflow-y-auto bg-[#f8fafc] text-slate-900">
         <Suspense
           fallback={
@@ -270,6 +274,7 @@ export default function App() {
           )}
         </Suspense>
       </div>
+      </ButtonLabelsProvider>
     );
   }
 
@@ -766,27 +771,30 @@ function MainPortalApp() {
   }, [checkingSession, admin, student]);
 
   const protectPortal = !(admin && isExplicitAdminRole(admin.role));
+  const isVerifiedAdmin = Boolean(admin && isExplicitAdminRole(admin.role));
 
   if (checkingSession) {
     return (
-      <>
+      <ButtonLabelsProvider isAdmin={false}>
         <BrowserProtection enabled={protectPortal} />
         <div className="min-h-screen w-full flex items-center justify-center bg-[#070922]">
           <div className="w-8 h-8 rounded-full border-3 border-cyan-400 border-t-transparent animate-spin" />
         </div>
-      </>
+      </ButtonLabelsProvider>
     );
   }
 
-  if (admin && isExplicitAdminRole(admin.role)) {
+  if (isVerifiedAdmin && admin) {
     return (
-      <Suspense fallback={<PortalFallbackSpinner />}>
-        <Dashboard
-          role="admin"
-          admin={admin}
-          onLogout={handleLogout}
-        />
-      </Suspense>
+      <ButtonLabelsProvider isAdmin={true}>
+        <Suspense fallback={<PortalFallbackSpinner />}>
+          <Dashboard
+            role="admin"
+            admin={admin}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      </ButtonLabelsProvider>
     );
   }
 
@@ -797,7 +805,7 @@ function MainPortalApp() {
     student.license_status !== 'deactivated'
   ) {
     return (
-      <>
+      <ButtonLabelsProvider isAdmin={false}>
         <BrowserProtection enabled={protectPortal} />
         <Suspense fallback={<PortalFallbackSpinner />}>
           <Dashboard
@@ -807,12 +815,12 @@ function MainPortalApp() {
             onLogout={handleLogout}
           />
         </Suspense>
-      </>
+      </ButtonLabelsProvider>
     );
   }
 
   return (
-    <>
+    <ButtonLabelsProvider isAdmin={false}>
       <BrowserProtection enabled={protectPortal} />
       <AuthPanel
         mode={mode}
@@ -827,6 +835,6 @@ function MainPortalApp() {
         externalSuccess={authSuccessNotice}
         onClearExternalSuccess={() => setAuthSuccessNotice(null)}
       />
-    </>
+    </ButtonLabelsProvider>
   );
 }

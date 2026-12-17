@@ -19,6 +19,7 @@ import {
   type OldPdfEntry,
   type SinglePdfCompressOutcome,
 } from '../lib/oldPdfManager';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminPdfCompressorPanelProps {
   subjects: SubjectItem[];
@@ -249,37 +250,61 @@ export default function AdminPdfCompressorPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void loadEntries()}
-            disabled={loading || isCompressingAll}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-bold bg-white dark:bg-[#11183C] border border-[#CBD5E1] dark:border-[#2C3A78] text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B2559] disabled:opacity-50 cursor-pointer"
+          <EditableButtonControl
+            buttonId="admin_pdf_compress__refresh"
+            section="PDF Compressor"
+            defaultLabel="Refresh List"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh List</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => void loadEntries()}
+                disabled={loading || isCompressingAll}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-bold bg-white dark:bg-[#11183C] border border-[#CBD5E1] dark:border-[#2C3A78] text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B2559] disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
           {isCompressingAll ? (
-            <button
-              type="button"
-              onClick={() => {
-                cancelRequestedRef.current = true;
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+            <EditableButtonControl
+              buttonId="admin_pdf_compress__stop"
+              section="PDF Compressor"
+              defaultLabel="Stop After Current"
             >
-              <X className="w-3.5 h-3.5" />
-              <span>Stop After Current</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelRequestedRef.current = true;
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           ) : (
-            <button
-              type="button"
-              onClick={() => setPermissionModalOpen(true)}
-              disabled={loading || entries.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm disabled:opacity-50 cursor-pointer"
+            <EditableButtonControl
+              buttonId="admin_pdf_compress__compress_all"
+              section="PDF Compressor"
+              defaultLabel="Compress All Old PDFs"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Compress All Old PDFs</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setPermissionModalOpen(true)}
+                  disabled={loading || entries.length === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
         </div>
       </div>
@@ -545,21 +570,37 @@ export default function AdminPdfCompressorPanel({
               <div>• Originals are never deleted if compression fails or cannot shrink further.</div>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setPermissionModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-[12.5px] font-bold border border-[#CBD5E1] dark:border-[#2C3A78] text-[#475569] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2559] cursor-pointer"
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <EditableButtonControl
+                buttonId="admin_pdf_compress__modal_cancel"
+                section="PDF Compressor"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleStartBatchCompression()}
-                className="px-4 py-2 rounded-xl text-[12.5px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm cursor-pointer"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setPermissionModalOpen(false)}
+                    className="px-4 py-2 rounded-xl text-[12.5px] font-bold border border-[#CBD5E1] dark:border-[#2C3A78] text-[#475569] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2559] cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="admin_pdf_compress__modal_confirm"
+                section="PDF Compressor"
+                defaultLabel="Yes, Compress All"
               >
-                Yes, Compress All
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartBatchCompression()}
+                    className="px-4 py-2 rounded-xl text-[12.5px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>

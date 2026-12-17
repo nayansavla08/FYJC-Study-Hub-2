@@ -51,6 +51,7 @@ import {
 import type { AdminProfile } from '../lib/supabase';
 import { downloadResultWorkbookExcel } from '../utils/resultExcelExport';
 import { ResultTable } from './ResultTable';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminStatusResponse {
   adminName: string;
@@ -740,63 +741,103 @@ export default function SuperAdminView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleDownloadExcelReport()}
-              disabled={exportingExcel}
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold px-3.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+            <EditableButtonControl
+              buttonId="super_admin__download_excel"
+              section="Super Admin Results"
+              defaultLabel="Download Excel Report"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-              {exportingExcel ? 'Preparing Excel...' : 'Download Excel Report'}
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadExcelReport()}
+                  disabled={exportingExcel}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold px-3.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  {exportingExcel ? 'Preparing Excel...' : label}
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold px-3 transition-colors whitespace-nowrap cursor-pointer"
+            <EditableButtonControl
+              buttonId="super_admin__export_csv"
+              section="Super Admin Results"
+              defaultLabel="Export CSV"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              Export CSV
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold px-3 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={handleExportJson}
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#0A1633] text-xs font-bold px-3 transition-colors whitespace-nowrap cursor-pointer"
+            <EditableButtonControl
+              buttonId="super_admin__json_backup"
+              section="Super Admin Results"
+              defaultLabel="JSON Backup"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              JSON Backup
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#0A1633] text-xs font-bold px-3 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditError(null);
-                setEditingRecord({
-                  id: '',
-                  isNew: true,
-                  student: { name: '', rollNo: '', division: 'A', batch: 'B1' },
-                  marks: createInitialTableMarks(),
-                });
-              }}
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg bg-[#0A1633] hover:bg-[#132554] text-white text-xs sm:text-sm font-bold px-4 transition-colors cursor-pointer"
+            <EditableButtonControl
+              buttonId="super_admin__add_student_result"
+              section="Super Admin Results"
+              defaultLabel="Add Student Result"
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              Add Student Result
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditError(null);
+                    setEditingRecord({
+                      id: '',
+                      isNew: true,
+                      student: { name: '', rollNo: '', division: 'A', batch: 'B1' },
+                      marks: createInitialTableMarks(),
+                    });
+                  }}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-lg bg-[#0A1633] hover:bg-[#132554] text-white text-xs sm:text-sm font-bold px-4 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
 
             {!isDashboardAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setToken(null);
-                  setPasswordInput('');
-                }}
-                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold px-3.5 transition-colors cursor-pointer"
+              <EditableButtonControl
+                buttonId="super_admin__sign_out"
+                section="Super Admin Results"
+                defaultLabel="Sign Out"
               >
-                <LogOut className="w-4 h-4" aria-hidden="true" />
-                Sign Out
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToken(null);
+                      setPasswordInput('');
+                    }}
+                    className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold px-3.5 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" aria-hidden="true" />
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
           </div>
         </header>
@@ -813,13 +854,21 @@ export default function SuperAdminView({
                   Live Marks Update Notifications ({unreadNotifications.length})
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => handleDismissNotification()}
-                className="text-xs font-bold text-amber-900 hover:underline cursor-pointer"
+              <EditableButtonControl
+                buttonId="super_admin__mark_all_read"
+                section="Super Admin Results"
+                defaultLabel="Mark All Read"
               >
-                Mark All Read
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleDismissNotification()}
+                    className="text-xs font-bold text-amber-900 hover:underline cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
             <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
               {unreadNotifications.slice(0, 6).map((notif) => (
@@ -872,13 +921,21 @@ export default function SuperAdminView({
 
           <div className="flex items-center gap-4 text-xs font-bold text-slate-600">
             <span>Total Records: {students.length}</span>
-            <button
-              type="button"
-              onClick={() => void loadStudents(token)}
-              className="text-[#0A1633] hover:underline cursor-pointer"
+            <EditableButtonControl
+              buttonId="super_admin__refresh"
+              section="Super Admin Results"
+              defaultLabel="Refresh"
             >
-              Refresh
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void loadStudents(token)}
+                  className="text-[#0A1633] hover:underline cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </section>
 
@@ -993,34 +1050,50 @@ export default function SuperAdminView({
                         </td>
                         <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditError(null);
-                                setEditingRecord({
-                                  id: rec.id,
-                                  isNew: false,
-                                  student: { ...rec.student },
-                                  marks: normalizeMarksState(rec.marks),
-                                });
-                              }}
-                              className="h-8 inline-flex items-center gap-1 rounded-md bg-[#0A1633] hover:bg-[#132554] text-white text-xs font-bold px-3 cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="super_admin__edit_all"
+                              section="Super Admin Results"
+                              defaultLabel="Edit All"
                             >
-                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                              Edit All
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditError(null);
+                                    setEditingRecord({
+                                      id: rec.id,
+                                      isNew: false,
+                                      student: { ...rec.student },
+                                      marks: normalizeMarksState(rec.marks),
+                                    });
+                                  }}
+                                  className="h-8 inline-flex items-center gap-1 rounded-md bg-[#0A1633] hover:bg-[#132554] text-white text-xs font-bold px-3 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
 
-                            <button
-                              type="button"
-                              onClick={() => setHistoryStudent(rec)}
-                              className="h-8 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold px-3 cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="super_admin__history"
+                              section="Super Admin Results"
+                              defaultLabel="History"
                             >
-                              <History
-                                className="w-3.5 h-3.5"
-                                aria-hidden="true"
-                              />
-                              History
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryStudent(rec)}
+                                  className="h-8 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold px-3 cursor-pointer"
+                                >
+                                  <History
+                                    className="w-3.5 h-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         </td>
                       </tr>
@@ -1176,21 +1249,37 @@ export default function SuperAdminView({
             )}
 
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="h-9 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold px-4 cursor-pointer"
+              <EditableButtonControl
+                buttonId="super_admin__cancel_edit"
+                section="Super Admin Results"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingEdit}
-                onClick={() => void handleSaveAdminEdit()}
-                className="h-9 rounded-lg bg-[#0A1633] hover:bg-[#132554] text-white text-sm font-bold px-5 cursor-pointer disabled:opacity-60"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setEditingRecord(null)}
+                    className="h-9 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold px-4 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="super_admin__save_changes"
+                section="Super Admin Results"
+                defaultLabel="Save Super Admin Changes"
               >
-                {savingEdit ? 'Saving...' : 'Save Super Admin Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => void handleSaveAdminEdit()}
+                    className="h-9 rounded-lg bg-[#0A1633] hover:bg-[#132554] text-white text-sm font-bold px-5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>

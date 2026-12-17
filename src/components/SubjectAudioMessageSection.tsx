@@ -52,6 +52,7 @@ import {
   updateSubjectAudioMessage,
   uploadSubjectAudioMessage,
 } from '../lib/subjectAudioMessages';
+import { AdminButtonEditTrigger, EditableButtonControl } from './EditableButtonLabel';
 
 interface SubjectAudioMessageSectionProps {
   subjectId: string;
@@ -381,85 +382,141 @@ function AudioMessagePlayerCard({
         {/* Admin-Only Item Actions */}
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={savingAction !== null}
-              onClick={() => {
-                setEditing((v) => !v);
-                setConfirmDelete(false);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId={`subj_audio_${item.id}__edit`}
+              section={`${subjectName} - Audio`}
+              defaultLabel="Edit"
             >
-              <Pencil className="w-3 h-3 text-[#7C3AED]" />
-              <span>Edit</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={savingAction !== null}
+                  onClick={() => {
+                    setEditing((v) => !v);
+                    setConfirmDelete(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                >
+                  <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              disabled={savingAction !== null}
-              onClick={() => void handleTogglePublish()}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+            <EditableButtonControl
+              buttonId={
                 item.isPublished
-                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
-                  : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
-              }`}
+                  ? `subj_audio_${item.id}__unpublish`
+                  : `subj_audio_${item.id}__publish`
+              }
+              section={`${subjectName} - Audio`}
+              defaultLabel={item.isPublished ? 'Unpublish' : 'Publish'}
             >
-              {savingAction === 'publish' ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3 h-3" />
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={savingAction !== null}
+                  onClick={() => void handleTogglePublish()}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+                    item.isPublished
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
+                      : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
+                  }`}
+                >
+                  {savingAction === 'publish' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3 h-3" />
+                  )}
+                  <span>{label}</span>
+                </button>
               )}
-              <span>{item.isPublished ? 'Unpublish' : 'Publish'}</span>
-            </button>
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              disabled={savingAction !== null}
-              onClick={() => void handleToggleHide()}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+            <EditableButtonControl
+              buttonId={
                 item.isHidden
-                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200'
-              }`}
+                  ? `subj_audio_${item.id}__show`
+                  : `subj_audio_${item.id}__hide`
+              }
+              section={`${subjectName} - Audio`}
+              defaultLabel={item.isHidden ? 'Show' : 'Hide'}
             >
-              {savingAction === 'hide' ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : item.isHidden ? (
-                <Eye className="w-3 h-3" />
-              ) : (
-                <EyeOff className="w-3 h-3" />
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={savingAction !== null}
+                  onClick={() => void handleToggleHide()}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+                    item.isHidden
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200'
+                  }`}
+                >
+                  {savingAction === 'hide' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : item.isHidden ? (
+                    <Eye className="w-3 h-3" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" />
+                  )}
+                  <span>{label}</span>
+                </button>
               )}
-              <span>{item.isHidden ? 'Show' : 'Hide'}</span>
-            </button>
+            </EditableButtonControl>
 
             {!confirmDelete ? (
-              <button
-                type="button"
-                disabled={savingAction !== null}
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11.5px] font-bold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`subj_audio_${item.id}__delete`}
+                section={`${subjectName} - Audio`}
+                defaultLabel="Delete"
               >
-                <Trash2 className="w-3 h-3" />
-                <span>Delete</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={savingAction !== null}
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11.5px] font-bold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             ) : (
               <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700">
-                <button
-                  type="button"
-                  disabled={savingAction !== null}
-                  onClick={() => void handleConfirmDelete()}
-                  className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                <EditableButtonControl
+                  buttonId={`subj_audio_${item.id}__confirm_delete`}
+                  section={`${subjectName} - Audio`}
+                  defaultLabel="Confirm"
                 >
-                  {savingAction === 'delete' ? 'Deleting...' : 'Confirm'}
-                </button>
-                <button
-                  type="button"
-                  disabled={savingAction !== null}
-                  onClick={() => setConfirmDelete(false)}
-                  className="px-2 py-0.5 rounded bg-white dark:bg-[#10173D] border border-slate-300 dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={savingAction !== null}
+                      onClick={() => void handleConfirmDelete()}
+                      className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {savingAction === 'delete' ? 'Deleting...' : label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId={`subj_audio_${item.id}__cancel_delete`}
+                  section={`${subjectName} - Audio`}
+                  defaultLabel="Cancel"
                 >
-                  Cancel
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={savingAction !== null}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-0.5 rounded bg-white dark:bg-[#10173D] border border-slate-300 dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             )}
           </div>
@@ -506,32 +563,48 @@ function AudioMessagePlayerCard({
             className="w-full px-3 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white resize-y"
           />
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(false);
-                setEditTitle(item.title);
-                setEditDescription(item.description);
-                setEditReplacementFile(null);
-              }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`subj_audio_${item.id}__cancel_edit`}
+              section={`${subjectName} - Audio`}
+              defaultLabel="Cancel"
             >
-              <X className="w-3.5 h-3.5" />
-              <span>Cancel</span>
-            </button>
-            <button
-              type="submit"
-              disabled={savingAction === 'save'}
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
-            >
-              {savingAction === 'save' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditing(false);
+                    setEditTitle(item.title);
+                    setEditDescription(item.description);
+                    setEditReplacementFile(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
               )}
-              <span>{savingAction === 'save' ? 'Saving...' : 'Save Changes'}</span>
-            </button>
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId={`subj_audio_${item.id}__save_changes`}
+              section={`${subjectName} - Audio`}
+              defaultLabel="Save Changes"
+            >
+              {(label) => (
+                <button
+                  type="submit"
+                  disabled={savingAction === 'save'}
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                  style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  {savingAction === 'save' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>{savingAction === 'save' ? 'Saving...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </form>
       )}
@@ -539,47 +612,73 @@ function AudioMessagePlayerCard({
       {/* Clean Interactive Audio Player Controls (3D Red PLAY/PAUSE Button, Seek Bar, Current/Duration, Volume) */}
       <div className="mt-3.5 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
         {/* 3D Red Play / Pause Button */}
-        <button
-          type="button"
-          onClick={handleTogglePlay}
-          onContextMenu={!isAdmin ? (e) => e.preventDefault() : undefined}
-          onDragStart={!isAdmin ? (e) => e.preventDefault() : undefined}
-          onCopy={!isAdmin ? (e) => e.preventDefault() : undefined}
-          onCut={!isAdmin ? (e) => e.preventDefault() : undefined}
-          onTouchStart={
-            !isAdmin
-              ? (e) => {
-                  if (e.currentTarget.style) {
-                    e.currentTarget.style.setProperty('-webkit-touch-callout', 'none');
-                  }
+        <div className="inline-flex items-center gap-1 shrink-0">
+          <EditableButtonControl
+            buttonId={
+              isPlaying
+                ? `subj_audio_${item.id}__pause`
+                : `subj_audio_${item.id}__play`
+            }
+            section={`${subjectName} - Audio`}
+            defaultLabel={isPlaying ? 'PAUSE' : 'PLAY'}
+          >
+            {(label) => (
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                onContextMenu={!isAdmin ? (e) => e.preventDefault() : undefined}
+                onDragStart={!isAdmin ? (e) => e.preventDefault() : undefined}
+                onCopy={!isAdmin ? (e) => e.preventDefault() : undefined}
+                onCut={!isAdmin ? (e) => e.preventDefault() : undefined}
+                onTouchStart={
+                  !isAdmin
+                    ? (e) => {
+                        if (e.currentTarget.style) {
+                          e.currentTarget.style.setProperty('-webkit-touch-callout', 'none');
+                        }
+                      }
+                    : undefined
                 }
-              : undefined
-          }
-          disabled={isBuffering}
-          aria-label={isPlaying ? `Pause ${item.title}` : `Play ${item.title}`}
-          aria-pressed={isPlaying}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-w-[112px] rounded-xl text-[13.5px] font-black tracking-wider uppercase text-white bg-gradient-to-b from-[#FF4D4D] via-[#EF4444] to-[#DC2626] hover:from-[#FF5E5E] hover:to-[#DC2626] border border-[#FCA5A5]/70 border-b-[4px] border-b-[#991B1B] shadow-[0_5px_0_#7F1D1D,0_8px_16px_rgba(185,28,28,0.35),inset_0_1px_0_rgba(255,255,255,0.45)] active:translate-y-[3px] active:shadow-[0_2px_0_#7F1D1D,0_3px_8px_rgba(185,28,28,0.28),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all duration-150 cursor-pointer disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
-        >
-          {isBuffering ? (
-            <Loader2
-              className="w-4 h-4 animate-spin text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
-              aria-hidden="true"
-            />
-          ) : isPlaying ? (
-            <Pause
-              className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
-              aria-hidden="true"
-            />
-          ) : (
-            <Play
-              className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
-              aria-hidden="true"
+                disabled={isBuffering}
+                aria-label={isPlaying ? `Pause ${item.title}` : `Play ${item.title}`}
+                aria-pressed={isPlaying}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-w-[112px] rounded-xl text-[13.5px] font-black tracking-wider uppercase text-white bg-gradient-to-b from-[#FF4D4D] via-[#EF4444] to-[#DC2626] hover:from-[#FF5E5E] hover:to-[#DC2626] border border-[#FCA5A5]/70 border-b-[4px] border-b-[#991B1B] shadow-[0_5px_0_#7F1D1D,0_8px_16px_rgba(185,28,28,0.35),inset_0_1px_0_rgba(255,255,255,0.45)] active:translate-y-[3px] active:shadow-[0_2px_0_#7F1D1D,0_3px_8px_rgba(185,28,28,0.28),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all duration-150 cursor-pointer disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                {isBuffering ? (
+                  <Loader2
+                    className="w-4 h-4 animate-spin text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+                    aria-hidden="true"
+                  />
+                ) : isPlaying ? (
+                  <Pause
+                    className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Play
+                    className="w-4 h-4 fill-current text-white shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
+                  {isBuffering ? 'LOADING' : label}
+                </span>
+              </button>
+            )}
+          </EditableButtonControl>
+          {isAdmin && (
+            <AdminButtonEditTrigger
+              buttonId={
+                isPlaying
+                  ? `subj_audio_${item.id}__play`
+                  : `subj_audio_${item.id}__pause`
+              }
+              section={`${subjectName} - Audio`}
+              defaultLabel={isPlaying ? 'PLAY' : 'PAUSE'}
+              title={isPlaying ? 'Edit PLAY button name' : 'Edit PAUSE button name'}
             />
           )}
-          <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
-            {isBuffering ? 'LOADING' : isPlaying ? 'PAUSE' : 'PLAY'}
-          </span>
-        </button>
+        </div>
 
         {/* Progress / Seek Bar + Current Time / Duration */}
         <div className="flex-1 min-w-0 flex items-center gap-2.5">
@@ -827,31 +926,43 @@ export default function SubjectAudioMessageSection({
                 ? 'Tab Visible to Students'
                 : 'Tab Hidden from Students'}
             </span>
-            <button
-              type="button"
-              disabled={tabVisibilitySaving}
-              onClick={() => {
-                void onToggleTabVisibility(!isTabVisibleToStudents);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold border transition-colors cursor-pointer disabled:opacity-55 ${
+            <EditableButtonControl
+              buttonId={
                 isTabVisibleToStudents
-                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-200'
-                  : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-sm'
-              }`}
-            >
-              {tabVisibilitySaving ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : isTabVisibleToStudents ? (
-                <EyeOff className="w-3.5 h-3.5" />
-              ) : (
-                <Eye className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {isTabVisibleToStudents
+                  ? `subj_audio_${subjectId}__hide_tab`
+                  : `subj_audio_${subjectId}__publish_tab`
+              }
+              section={`${subjectName} - Audio`}
+              defaultLabel={
+                isTabVisibleToStudents
                   ? 'Hide Tab from Students'
-                  : 'Publish Tab to Students'}
-              </span>
-            </button>
+                  : 'Publish Tab to Students'
+              }
+            >
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={tabVisibilitySaving}
+                  onClick={() => {
+                    void onToggleTabVisibility(!isTabVisibleToStudents);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold border transition-colors cursor-pointer disabled:opacity-55 ${
+                    isTabVisibleToStudents
+                      ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-200'
+                      : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-sm'
+                  }`}
+                >
+                  {tabVisibilitySaving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isTabVisibleToStudents ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         ) : (
           <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
@@ -935,34 +1046,50 @@ export default function SubjectAudioMessageSection({
 
             <div className="flex flex-wrap items-center gap-2">
               {!items.some((it) => it.isSampleTrial) && (
-                <button
-                  type="button"
-                  disabled={restoringSample || uploading}
-                  onClick={() => void handleRestoreSample()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-55"
+                <EditableButtonControl
+                  buttonId={`subj_audio_${subjectId}__add_sample`}
+                  section={`${subjectName} - Audio`}
+                  defaultLabel="Add Sample Trial Audio"
                 >
-                  {restoringSample ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RotateCcw className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={restoringSample || uploading}
+                      onClick={() => void handleRestoreSample()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-55"
+                    >
+                      {restoringSample ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      )}
+                      <span>{label}</span>
+                    </button>
                   )}
-                  <span>Add Sample Trial Audio</span>
-                </button>
+                </EditableButtonControl>
               )}
 
-              <button
-                type="submit"
-                disabled={uploading}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white shadow-sm cursor-pointer hover:brightness-105 disabled:opacity-60"
-                style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+              <EditableButtonControl
+                buttonId={`subj_audio_${subjectId}__upload`}
+                section={`${subjectName} - Audio`}
+                defaultLabel="Upload Audio"
               >
-                {uploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Upload className="w-4 h-4" />
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white shadow-sm cursor-pointer hover:brightness-105 disabled:opacity-60"
+                    style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                  >
+                    {uploading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    <span>{uploading ? 'Uploading...' : label}</span>
+                  </button>
                 )}
-                <span>{uploading ? 'Uploading...' : 'Upload Audio'}</span>
-              </button>
+              </EditableButtonControl>
             </div>
           </div>
         </form>

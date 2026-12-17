@@ -18,7 +18,9 @@ import {
   type PDFDocumentProxy,
 } from '../lib/pdfjsClient';
 import { stripPdfExtension } from '../lib/subjectResources';
-import { sanitizePdfViewUrl } from '../lib/pdfUtils';
+import { getPdfMemoryEntry, sanitizePdfViewUrl } from '../lib/pdfUtils';
+import { EditableButtonControl } from './EditableButtonLabel';
+import ProtectedCanvasImage from './ProtectedCanvasImage';
 
 interface PdfViewerModalProps {
   title: string;
@@ -300,9 +302,11 @@ export default function PdfViewerModal({
 
   const safeTitle = isAdmin ? title : stripPdfExtension(title) || 'Document';
   const safeDirectUrl = sanitizePdfViewUrl(activeUrl) || '';
+  const memEntry = safeDirectUrl ? getPdfMemoryEntry(safeDirectUrl) : null;
   const imageSrcUrl = detectedImageUrl || safeDirectUrl;
   const isImageFile =
     Boolean(detectedImageUrl) ||
+    Boolean(memEntry?.isImage) ||
     /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(safeDirectUrl) ||
     /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(fileName || '') ||
     /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(title || '');
@@ -501,9 +505,13 @@ export default function PdfViewerModal({
           return;
         }
 
-        if (result.detectedKind === 'image' && result.imageUrl) {
-          createdDetectedImageUrl = result.imageUrl;
-          setDetectedImageUrl(result.imageUrl);
+        if (result.detectedKind === 'image') {
+          if (result.imageUrl) {
+            createdDetectedImageUrl = result.imageUrl;
+            setDetectedImageUrl(result.imageUrl);
+          } else {
+            setDetectedImageUrl(targetUrl);
+          }
           return;
         }
 
@@ -613,28 +621,42 @@ export default function PdfViewerModal({
     []
   );
 
+  const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
   const handleScrollTrackPage = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container || numPages <= 1) return;
+    if (numPages <= 1 || scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const container = scrollContainerRef.current;
+      if (!container) return;
 
-    const containerTop = container.getBoundingClientRect().top;
-    const targetOffset = containerTop + container.clientHeight * 0.3;
+      const containerTop = container.getBoundingClientRect().top;
+      const targetOffset = containerTop + container.clientHeight * 0.3;
 
-    let closestPage = currentPage;
-    let smallestDist = Number.POSITIVE_INFINITY;
+      let closestPage = currentPage;
+      let smallestDist = Number.POSITIVE_INFINITY;
 
-    pageNodeMapRef.current.forEach((node, pageNum) => {
-      const rect = node.getBoundingClientRect();
-      const dist = Math.abs(rect.top - targetOffset);
-      if (dist < smallestDist) {
-        smallestDist = dist;
-        closestPage = pageNum;
+      pageNodeMapRef.current.forEach((node, pageNum) => {
+        const rect = node.getBoundingClientRect();
+        const dist = Math.abs(rect.top - targetOffset);
+        if (dist < smallestDist) {
+          smallestDist = dist;
+          closestPage = pageNum;
+        }
+      });
+
+      if (closestPage !== currentPage) {
+        setCurrentPage(closestPage);
       }
     });
-
-    if (closestPage !== currentPage) {
-      setCurrentPage(closestPage);
-    }
   }, [currentPage, numPages]);
 
   const jumpToPage = useCallback(
@@ -780,49 +802,71 @@ export default function PdfViewerModal({
             )}
 
             {/* Full Screen Toggle */}
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-              title={isFullscreen ? 'Exit full screen' : 'Full screen'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId={isFullscreen ? 'pdf_viewer__exit_full' : 'pdf_viewer__full_screen'}
+              section="PDF Viewer"
+              defaultLabel={isFullscreen ? 'Exit Full' : 'Full Screen'}
             >
-              {isFullscreen ? (
-                <Minimize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  aria-label={label}
+                  title={label}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden md:inline">{label}</span>
+                </button>
               )}
-              <span className="hidden md:inline">
-                {isFullscreen ? 'Exit Full' : 'Full Screen'}
-              </span>
-            </button>
+            </EditableButtonControl>
 
             {isAdmin && !hideDownload && safeDirectUrl && (
-              <button
-                type="button"
-                onClick={() => void handleAdminDownload()}
-                disabled={downloading}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId="pdf_viewer__download"
+                section="PDF Viewer"
+                defaultLabel="Download"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {downloading ? 'Saving...' : 'Download'}
-                </span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminDownload()}
+                    disabled={downloading}
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {downloading ? 'Saving...' : label}
+                    </span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
 
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close file viewer"
-              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId="pdf_viewer__close"
+              section="PDF Viewer"
+              defaultLabel="Close"
             >
-              <X className="w-4 h-4" />
-              <span className="hidden sm:inline">Close</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close file viewer"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
 
@@ -836,7 +880,7 @@ export default function PdfViewerModal({
               triggerProtectedNotice();
             }
           }}
-          className={`relative w-full flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-slate-100 dark:bg-[#0B102B] ${
+          className={`relative w-full flex-1 min-h-0 overflow-y-auto overflow-x-auto overscroll-contain touch-scroll-smooth bg-slate-100 dark:bg-[#0B102B] ${
             !isAdmin ? 'student-pdf-protected' : ''
           }`}
         >
@@ -857,21 +901,29 @@ export default function PdfViewerModal({
                 <div className="w-full h-full min-h-[420px] flex flex-col items-center justify-center gap-3 p-6 text-center text-[13.5px] font-medium text-[#64748B] dark:text-slate-300">
                   <AlertTriangle className="w-7 h-7 text-amber-500" />
                   <span>{loadError}</span>
-                  <button
-                    type="button"
-                    disabled={retrying}
-                    onClick={() => void handleRetry()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId="pdf_viewer__retry"
+                    section="PDF Viewer"
+                    defaultLabel="Retry"
                   >
-                    <RotateCcw
-                      className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`}
-                    />
-                    <span>{retrying ? 'Retrying...' : 'Retry'}</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={retrying}
+                        onClick={() => void handleRetry()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <RotateCcw
+                          className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`}
+                        />
+                        <span>{retrying ? 'Retrying...' : label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               ) : isImageFile && imageSrcUrl ? (
                 <div
@@ -888,30 +940,32 @@ export default function PdfViewerModal({
                     !isAdmin ? 'student-pdf-protected' : ''
                   }`}
                 >
-                  <img
-                    src={imageSrcUrl}
-                    alt={safeTitle}
-                    draggable={false}
-                    onLoad={() => setIsLoading(false)}
-                    onError={() => {
-                      setIsLoading(false);
-                      setLoadError(
-                        'Unable to open PDF. Please try again or contact Admin.'
-                      );
-                    }}
-                    className={`max-w-full max-h-[82vh] object-contain rounded-lg shadow-md select-none ${
-                      !isAdmin ? 'pointer-events-none student-pdf-protected' : ''
-                    }`}
-                  />
-                  {!isAdmin && (
-                    <div
-                      aria-hidden="true"
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        triggerProtectedNotice();
+                  {isAdmin ? (
+                    <img
+                      src={imageSrcUrl}
+                      alt={safeTitle}
+                      draggable={false}
+                      onLoad={() => setIsLoading(false)}
+                      onError={() => {
+                        setIsLoading(false);
+                        setLoadError(
+                          'Unable to open PDF. Please try again or contact Admin.'
+                        );
                       }}
-                      onDragStart={(e) => e.preventDefault()}
-                      className="absolute inset-0 z-[1] student-pdf-protected"
+                      className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-md select-none"
+                    />
+                  ) : (
+                    <ProtectedCanvasImage
+                      sourceUrl={imageSrcUrl}
+                      alt={safeTitle}
+                      onLoaded={() => setIsLoading(false)}
+                      onError={() => {
+                        setIsLoading(false);
+                        setLoadError(
+                          'Unable to open PDF. Please try again or contact Admin.'
+                        );
+                      }}
+                      onProtectedAttempt={triggerProtectedNotice}
                     />
                   )}
                 </div>

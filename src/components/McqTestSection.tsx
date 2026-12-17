@@ -66,6 +66,7 @@ import {
   interpolateMcqInstructionText,
 } from '../lib/subjectResources';
 import { createApprovedAnnouncement } from '../lib/announcements';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface McqTestSectionProps {
   mode: 'all' | 'subject';
@@ -1395,31 +1396,47 @@ export default function McqTestSection({
 
           <div className="shrink-0">
             {isLocked ? (
-              <button
-                type="button"
-                disabled={isChecking}
-                onClick={() => void startTest(test, true)}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__view_test`}
+                section={subjectLabel}
+                defaultLabel="View Test"
               >
-                <Eye className="w-3.5 h-3.5 shrink-0" />
-                <span>{isChecking ? 'Loading...' : 'View Test'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={isChecking}
+                    onClick={() => void startTest(test, true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
+                    }}
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isChecking ? 'Loading...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             ) : (
-              <button
-                type="button"
-                disabled={isChecking}
-                onClick={() => void startTest(test)}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__start_test`}
+                section={subjectLabel}
+                defaultLabel="Start Test"
               >
-                <Play className="w-3.5 h-3.5" />
-                <span>{isChecking ? 'Checking...' : 'Start Test'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={isChecking}
+                    onClick={() => void startTest(test)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>{isChecking ? 'Checking...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
           </div>
         </div>
@@ -1491,76 +1508,120 @@ export default function McqTestSection({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!canManage && isLocked ? (
             <>
-              <button
-                type="button"
-                disabled
-                aria-disabled="true"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed opacity-90"
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__completed`}
+                section={subjectLabel}
+                defaultLabel="Completed - Cannot Re-Attempt"
               >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Completed - Cannot Re-Attempt</span>
-              </button>
-              <button
-                type="button"
-                disabled={isChecking}
-                onClick={() => void startTest(test)}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed opacity-90"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__review`}
+                section={subjectLabel}
+                defaultLabel="Review"
               >
-                <Eye className="w-3.5 h-3.5 shrink-0" />
-                <span>{isChecking ? 'Loading...' : 'Review'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={isChecking}
+                    onClick={() => void startTest(test)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
+                    }}
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isChecking ? 'Loading...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </>
           ) : (
-            <button
-              type="button"
-              disabled={isChecking}
-              onClick={() => void startTest(test)}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-              style={{
-                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-              }}
+            <EditableButtonControl
+              buttonId={`mcq_test_${test.id}__start_test`}
+              section={subjectLabel}
+              defaultLabel="Start Test"
             >
-              <Play className="w-3.5 h-3.5" />
-              <span>{isChecking ? 'Checking...' : 'Start Test'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={isChecking}
+                  onClick={() => void startTest(test)}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{isChecking ? 'Checking...' : label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
 
           {canManage && (
             <>
-              <button
-                type="button"
-                onClick={() => handleToggleTestActive(test)}
-                disabled={togglingTestId === test.id}
-                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__toggle_active`}
+                section={subjectLabel}
+                defaultLabel={test.isActive ? 'Deactivate' : 'Activate'}
               >
-                {togglingTestId === test.id
-                  ? 'Updating...'
-                  : test.isActive
-                  ? 'Deactivate'
-                  : 'Activate'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleStartEditTest(test)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 hover:text-[#7C3AED] cursor-pointer"
-                aria-label="Manage Questions"
-                title="Edit Test & Manage Questions"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleTestActive(test)}
+                    disabled={togglingTestId === test.id}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                  >
+                    {togglingTestId === test.id ? 'Updating...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__manage_questions`}
+                section={subjectLabel}
+                defaultLabel="Manage Questions"
               >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Manage Questions</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteTest(test)}
-                disabled={deletingTestId === test.id}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleStartEditTest(test)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 hover:text-[#7C3AED] cursor-pointer"
+                    aria-label="Manage Questions"
+                    title="Edit Test & Manage Questions"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`mcq_test_${test.id}__delete`}
+                section={subjectLabel}
+                defaultLabel="Delete"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{deletingTestId === test.id ? 'Deleting...' : 'Delete'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTest(test)}
+                    disabled={deletingTestId === test.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingTestId === test.id ? 'Deleting...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </>
           )}
         </div>
@@ -1617,14 +1678,22 @@ export default function McqTestSection({
                   Test Result Summary
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={exitTestToList}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              <EditableButtonControl
+                buttonId="mcq_guided__back_to_list"
+                section={getMcqSubjectLabel(activeTest.subjectId)}
+                defaultLabel="Back to MCQ Test"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to MCQ Test</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={exitTestToList}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
 
             {/* PART 4: RESULT SUMMARY SCREEN WITH DIFFICULTY BIFURCATION */}
@@ -1660,19 +1729,25 @@ export default function McqTestSection({
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowDetailResultList((prev) => !prev)}
-                  className="inline-flex items-center gap-2 px-6 py-2 rounded-full text-[13.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId="mcq_guided__toggle_result_details"
+                  section={getMcqSubjectLabel(activeTest.subjectId)}
+                  defaultLabel={showDetailResultList ? 'Hide Result Details' : 'View Your Result'}
                 >
-                  <Eye className="w-4 h-4" />
-                  <span>
-                    {showDetailResultList ? 'Hide Result Details' : 'View Your Result'}
-                  </span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => setShowDetailResultList((prev) => !prev)}
+                      className="inline-flex items-center gap-2 px-6 py-2 rounded-full text-[13.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Eye className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
 
@@ -1778,14 +1853,22 @@ export default function McqTestSection({
                 })}
 
                 <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={exitTestToList}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shadow-sm"
+                  <EditableButtonControl
+                    buttonId="mcq_guided__back_to_list"
+                    section={getMcqSubjectLabel(activeTest.subjectId)}
+                    defaultLabel="Back to MCQ Test"
                   >
-                    <ArrowLeft className="w-4 h-4" />
-                    <span>Back to MCQ Test</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={exitTestToList}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer shadow-sm"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </div>
             )}
@@ -1917,18 +2000,26 @@ export default function McqTestSection({
 
                 {typeof currentAnswer === 'number' && !submittingTest && (
                   <div className="shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextAnswers = { ...selectedAnswers };
-                        delete nextAnswers[currentQ.id];
-                        setSelectedAnswers(nextAnswers);
-                        persistCurrentProgress(nextAnswers, safeIdx, remainingSeconds);
-                      }}
-                      className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white underline cursor-pointer"
+                    <EditableButtonControl
+                      buttonId="mcq_guided__clear_selection"
+                      section={getMcqSubjectLabel(activeTest.subjectId)}
+                      defaultLabel="Clear Selection"
                     >
-                      Clear Selection
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextAnswers = { ...selectedAnswers };
+                            delete nextAnswers[currentQ.id];
+                            setSelectedAnswers(nextAnswers);
+                            persistCurrentProgress(nextAnswers, safeIdx, remainingSeconds);
+                          }}
+                          className="text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white underline cursor-pointer"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   </div>
                 )}
               </div>
@@ -1937,67 +2028,91 @@ export default function McqTestSection({
               <div className="pt-2 sm:pt-2.5 border-t border-[#E2E8F0] dark:border-[#253066] flex items-center justify-between gap-2 shrink-0">
                 <div>
                   {!isFirstQuestion && (
-                    <button
-                      type="button"
-                      disabled={submittingTest}
-                      onClick={() => {
-                        const prevIdx = Math.max(0, safeIdx - 1);
-                        persistCurrentProgress(selectedAnswers, prevIdx, remainingSeconds);
-                        setActiveQuestionIdx(prevIdx);
-                        setLastSavedFeedback(null);
-                      }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] sm:text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                    <EditableButtonControl
+                      buttonId="mcq_guided__previous"
+                      section={getMcqSubjectLabel(activeTest.subjectId)}
+                      defaultLabel="Previous"
                     >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>Previous</span>
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          disabled={submittingTest}
+                          onClick={() => {
+                            const prevIdx = Math.max(0, safeIdx - 1);
+                            persistCurrentProgress(selectedAnswers, prevIdx, remainingSeconds);
+                            setActiveQuestionIdx(prevIdx);
+                            setLastSavedFeedback(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] sm:text-[13px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                          <span>{label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={submittingTest}
-                    onClick={() => {
-                      if (!isLastQuestion) {
-                        const nextIdx = Math.min(totalQuestions - 1, safeIdx + 1);
-                        persistCurrentProgress(
-                          selectedAnswers,
-                          nextIdx,
-                          remainingSeconds,
-                          'Saved'
-                        );
-                        setActiveQuestionIdx(nextIdx);
-                      } else {
-                        persistCurrentProgress(
-                          selectedAnswers,
-                          safeIdx,
-                          remainingSeconds,
-                          'Answer Saved'
-                        );
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-50"
-                    style={{
-                      background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId="mcq_guided__save_and_next"
+                    section={getMcqSubjectLabel(activeTest.subjectId)}
+                    defaultLabel="Save & Next"
                   >
-                    <span>Save &amp; Next</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={submittingTest}
+                        onClick={() => {
+                          if (!isLastQuestion) {
+                            const nextIdx = Math.min(totalQuestions - 1, safeIdx + 1);
+                            persistCurrentProgress(
+                              selectedAnswers,
+                              nextIdx,
+                              remainingSeconds,
+                              'Saved'
+                            );
+                            setActiveQuestionIdx(nextIdx);
+                          } else {
+                            persistCurrentProgress(
+                              selectedAnswers,
+                              safeIdx,
+                              remainingSeconds,
+                              'Answer Saved'
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-bold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-50"
+                        style={{
+                          background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)',
+                        }}
+                      >
+                        <span>{label}</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </EditableButtonControl>
 
                   {isLastQuestion && (
-                    <button
-                      type="button"
-                      disabled={submittingTest}
-                      onClick={() => void executeSubmitTest(false)}
-                      className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
-                      style={{
-                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                      }}
+                    <EditableButtonControl
+                      buttonId="mcq_guided__finish_test"
+                      section={getMcqSubjectLabel(activeTest.subjectId)}
+                      defaultLabel="Finish Test"
                     >
-                      <span>{submittingTest ? 'Submitting...' : 'Finish Test'}</span>
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          disabled={submittingTest}
+                          onClick={() => void executeSubmitTest(false)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-lg text-[12px] sm:text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm disabled:opacity-60"
+                          style={{
+                            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }}
+                        >
+                          <span>{submittingTest ? 'Submitting...' : label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
                 </div>
               </div>
@@ -2056,24 +2171,40 @@ export default function McqTestSection({
                   <Clock className="w-4 h-4 shrink-0" />
                   <span>{formatTimer(remainingSeconds)}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={exitTestToList}
-                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                <EditableButtonControl
+                  buttonId="mcq_standard__exit_test"
+                  section={getMcqSubjectLabel(activeTest.subjectId)}
+                  defaultLabel="Exit Test"
                 >
-                  Exit Test
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={exitTestToList}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </>
             )}
 
             {isResultView && canManage && (
-              <button
-                type="button"
-                onClick={exitTestToList}
-                className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              <EditableButtonControl
+                buttonId="mcq_standard__back_to_manage"
+                section={getMcqSubjectLabel(activeTest.subjectId)}
+                defaultLabel="Back To Manage Tests"
               >
-                Back To Manage Tests
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={exitTestToList}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
           </div>
         </div>
@@ -2165,17 +2296,25 @@ export default function McqTestSection({
                   </span>
                 </div>
                 <div className="flex justify-center">
-                  <button
-                    type="button"
-                    onClick={handleGoToDashboard}
-                    className="inline-flex items-center gap-2 px-6 py-2 rounded-full text-[13.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
-                    style={{
-                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId="mcq_standard__go_to_dashboard"
+                    section={getMcqSubjectLabel(activeTest.subjectId)}
+                    defaultLabel="Go To Dashboard"
                   >
-                    <Home className="w-4 h-4" />
-                    <span>Go To Dashboard</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={handleGoToDashboard}
+                        className="inline-flex items-center gap-2 px-6 py-2 rounded-full text-[13.5px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                        style={{
+                          background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <Home className="w-4 h-4" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </div>
             )}
@@ -2338,17 +2477,25 @@ export default function McqTestSection({
         {/* SUBMIT TEST BIG BUTTON (hidden permanently once submitted) */}
         {!isResultView && (
           <div className="pt-2 pb-1 flex justify-center sm:justify-end">
-            <button
-              type="button"
-              disabled={submittingTest}
-              onClick={handleClickSubmitTest}
-              className="w-full sm:w-auto min-w-[200px] px-7 py-2.5 rounded-full text-[14px] font-extrabold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
-              style={{
-                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-              }}
+            <EditableButtonControl
+              buttonId="mcq_standard__submit_test"
+              section={getMcqSubjectLabel(activeTest.subjectId)}
+              defaultLabel="Submit Test"
             >
-              {submittingTest ? 'Submitting Test...' : 'Submit Test'}
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={submittingTest}
+                  onClick={handleClickSubmitTest}
+                  className="w-full sm:w-auto min-w-[200px] px-7 py-2.5 rounded-full text-[14px] font-extrabold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  {submittingTest ? 'Submitting Test...' : label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         )}
 
@@ -2376,23 +2523,39 @@ export default function McqTestSection({
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowUnansweredWarning(false)}
-                  className="px-4 py-1.5 rounded-full text-[12.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                <EditableButtonControl
+                  buttonId="mcq_standard__continue_test"
+                  section={getMcqSubjectLabel(activeTest.subjectId)}
+                  defaultLabel="No, Continue Test"
                 >
-                  No, Continue Test
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void executeSubmitTest(false)}
-                  className="px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnansweredWarning(false)}
+                      className="px-4 py-1.5 rounded-full text-[12.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="mcq_standard__confirm_submit"
+                  section={getMcqSubjectLabel(activeTest.subjectId)}
+                  defaultLabel="Yes, Submit"
                 >
-                  Yes, Submit
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => void executeSubmitTest(false)}
+                      className="px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
           </div>
@@ -2425,137 +2588,185 @@ export default function McqTestSection({
 
         {canManage && (
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setAdminViewTab('tests');
-                setMcqError(null);
-              }}
-              className={`px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
-                adminViewTab === 'tests'
-                  ? 'text-white shadow-sm'
-                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
-              }`}
-              style={
-                adminViewTab === 'tests'
-                  ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                  : undefined
-              }
+            <EditableButtonControl
+              buttonId="mcq_all__manage_tests_tab"
+              section="Online MCQ Test"
+              defaultLabel="Manage Tests"
             >
-              Manage Tests
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAdminViewTab('results');
-                setMcqError(null);
-                void loadResults();
-              }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
-                adminViewTab === 'results'
-                  ? 'text-white shadow-sm'
-                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
-              }`}
-              style={
-                adminViewTab === 'results'
-                  ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                  : undefined
-              }
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminViewTab('tests');
+                    setMcqError(null);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                    adminViewTab === 'tests'
+                      ? 'text-white shadow-sm'
+                      : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+                  }`}
+                  style={
+                    adminViewTab === 'tests'
+                      ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                      : undefined
+                  }
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="mcq_all__view_results_tab"
+              section="Online MCQ Test"
+              defaultLabel="View Student Results"
             >
-              <Users className="w-3.5 h-3.5" />
-              <span>View Student Results ({allResults.length})</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminViewTab('results');
+                    setMcqError(null);
+                    void loadResults();
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                    adminViewTab === 'results'
+                      ? 'text-white shadow-sm'
+                      : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+                  }`}
+                  style={
+                    adminViewTab === 'results'
+                      ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                      : undefined
+                  }
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{label} ({allResults.length})</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         )}
       </div>
     ) : canManage ? (
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewStudentView(false);
-              setAdminViewTab('tests');
-            }}
-            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
-              adminViewTab === 'tests' && !previewStudentView
-                ? 'text-white'
-                : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
-            }`}
-            style={
-              adminViewTab === 'tests' && !previewStudentView
-                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                : undefined
-            }
+          <EditableButtonControl
+            buttonId={`mcq_${subjectId || 'subj'}__manage_tests_tab`}
+            section={subjectName || 'Online MCQ Test'}
+            defaultLabel={subjectName ? `${subjectName} Tests` : 'Manage Tests'}
           >
-            {subjectName ? `${subjectName} Tests` : 'Manage Tests'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewStudentView(false);
-              setAdminViewTab('results');
-              void loadResults();
-            }}
-            className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
-              adminViewTab === 'results'
-                ? 'text-white'
-                : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
-            }`}
-            style={
-              adminViewTab === 'results'
-                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                : undefined
-            }
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStudentView(false);
+                  setAdminViewTab('tests');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+                  adminViewTab === 'tests' && !previewStudentView
+                    ? 'text-white'
+                    : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+                }`}
+                style={
+                  adminViewTab === 'tests' && !previewStudentView
+                    ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                    : undefined
+                }
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
+          <EditableButtonControl
+            buttonId={`mcq_${subjectId || 'subj'}__student_results_tab`}
+            section={subjectName || 'Online MCQ Test'}
+            defaultLabel="Student Results"
           >
-            Student Results ({allResults.length})
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStudentView(false);
+                  setAdminViewTab('results');
+                  void loadResults();
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+                  adminViewTab === 'results'
+                    ? 'text-white'
+                    : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+                }`}
+                style={
+                  adminViewTab === 'results'
+                    ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                    : undefined
+                }
+              >
+                {label} ({allResults.length})
+              </button>
+            )}
+          </EditableButtonControl>
           {isGuidedChapterSubject(undefined, subjectId, subjectName) && (
-            <button
-              type="button"
-              onClick={() => {
-                setAdminViewTab('tests');
-                setShowBuilder(false);
-                setPreviewStudentView((prev) => !prev);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
-                previewStudentView && adminViewTab === 'tests'
-                  ? 'text-white'
-                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
-              }`}
-              style={
-                previewStudentView && adminViewTab === 'tests'
-                  ? { background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)' }
-                  : undefined
-              }
+            <EditableButtonControl
+              buttonId={`mcq_${subjectId || 'subj'}__student_view_toggle`}
+              section={subjectName || 'Online MCQ Test'}
+              defaultLabel={previewStudentView ? 'Student View (On)' : 'Student View'}
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>{previewStudentView ? 'Student View (On)' : 'Student View'}</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminViewTab('tests');
+                    setShowBuilder(false);
+                    setPreviewStudentView((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+                    previewStudentView && adminViewTab === 'tests'
+                      ? 'text-white'
+                      : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-slate-200 border border-[#E2E8F0] dark:border-[#253066]'
+                  }`}
+                  style={
+                    previewStudentView && adminViewTab === 'tests'
+                      ? { background: 'linear-gradient(90deg, #2563EB 0%, #3B82F6 100%)' }
+                      : undefined
+                  }
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setPreviewStudentView(false);
-            if (showBuilder) {
-              setShowBuilder(false);
-              resetBuilder();
-            } else {
-              resetBuilder();
-              setAdminViewTab('tests');
-              setShowBuilder(true);
-            }
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
-          style={{
-            background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-          }}
+        <EditableButtonControl
+          buttonId={`mcq_${subjectId || 'subj'}__${showBuilder ? 'close_builder' : 'add_new_test'}`}
+          section={subjectName || 'Online MCQ Test'}
+          defaultLabel={showBuilder ? 'Close Builder' : 'Add New Test'}
         >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{showBuilder ? 'Close Builder' : 'Add New Test'}</span>
-        </button>
+          {(label) => (
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewStudentView(false);
+                if (showBuilder) {
+                  setShowBuilder(false);
+                  resetBuilder();
+                } else {
+                  resetBuilder();
+                  setAdminViewTab('tests');
+                  setShowBuilder(true);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+              style={{
+                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          )}
+        </EditableButtonControl>
       </div>
     ) : null;
 
@@ -2716,25 +2927,33 @@ export default function McqTestSection({
           {/* Admin Add New Test Button in 'all' mode */}
           {canManage && mode === 'all' && (
             <div className="flex justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (showBuilder) {
-                    setShowBuilder(false);
-                    resetBuilder();
-                  } else {
-                    resetBuilder();
-                    setShowBuilder(true);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`mcq_all__${showBuilder ? 'close_builder' : 'add_new_test'}`}
+                section="Online MCQ Test"
+                defaultLabel={showBuilder ? 'Close Builder' : 'Add New Test'}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showBuilder ? 'Close Builder' : 'Add New Test'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showBuilder) {
+                        setShowBuilder(false);
+                        resetBuilder();
+                      } else {
+                        resetBuilder();
+                        setShowBuilder(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           )}
 
@@ -2942,35 +3161,47 @@ export default function McqTestSection({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormQuestions((prev) => {
-                      const next = [...prev, createEmptyQuestion()];
-                      setFormQuestionCount(String(next.length));
-                      return next;
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                <EditableButtonControl
+                  buttonId={`mcq_builder__add_question`}
+                  section={subjectName || 'Online MCQ Test'}
+                  defaultLabel="Add Question"
                 >
-                  <Plus className="w-3.5 h-3.5 text-[#7C3AED]" />
-                  <span>Add Question</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormQuestions((prev) => {
+                          const next = [...prev, createEmptyQuestion()];
+                          setFormQuestionCount(String(next.length));
+                          return next;
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
 
-                <button
-                  type="submit"
-                  disabled={savingTest}
-                  className="px-5 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId={`mcq_builder__${editingTest ? 'update_test' : 'save_test'}`}
+                  section={subjectName || 'Online MCQ Test'}
+                  defaultLabel={editingTest ? 'Update MCQ Test' : 'Save MCQ Test'}
                 >
-                  {savingTest
-                    ? 'Saving...'
-                    : editingTest
-                    ? 'Update MCQ Test'
-                    : 'Save MCQ Test'}
-                </button>
+                  {(label) => (
+                    <button
+                      type="submit"
+                      disabled={savingTest}
+                      className="px-5 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      {savingTest ? 'Saving...' : label}
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </form>
           )}
@@ -2978,22 +3209,30 @@ export default function McqTestSection({
           {/* Subject Filter Bar in All-Subjects Mode */}
           {mode === 'all' && (
             <div className="flex flex-wrap gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSelectedSubjectFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
-                  selectedSubjectFilter === 'all'
-                    ? 'text-white'
-                    : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
-                }`}
-                style={
-                  selectedSubjectFilter === 'all'
-                    ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                    : undefined
-                }
+              <EditableButtonControl
+                buttonId="mcq_all__filter_all"
+                section="Online MCQ Test"
+                defaultLabel="All Subjects"
               >
-                All Subjects
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSubjectFilter('all')}
+                    className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
+                      selectedSubjectFilter === 'all'
+                        ? 'text-white'
+                        : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                    }`}
+                    style={
+                      selectedSubjectFilter === 'all'
+                        ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                        : undefined
+                    }
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
               {MCQ_SUBJECT_OPTIONS.slice(0, 6).map((subj) => {
                 const isSelected = selectedSubjectFilter === subj.id;
                 const shortLabel =
@@ -3007,23 +3246,31 @@ export default function McqTestSection({
                     ? 'I.T.'
                     : subj.label;
                 return (
-                  <button
+                  <EditableButtonControl
                     key={subj.id}
-                    type="button"
-                    onClick={() => setSelectedSubjectFilter(subj.id)}
-                    className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'text-white'
-                        : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
-                    }`}
-                    style={
-                      isSelected
-                        ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                        : undefined
-                    }
+                    buttonId={`mcq_all__filter_${subj.id}`}
+                    section="Online MCQ Test"
+                    defaultLabel={shortLabel}
                   >
-                    {shortLabel}
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSubjectFilter(subj.id)}
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'text-white'
+                            : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                        }`}
+                        style={
+                          isSelected
+                            ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                            : undefined
+                        }
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 );
               })}
             </div>
@@ -3041,17 +3288,25 @@ export default function McqTestSection({
                   <div className="text-[12px] font-semibold text-[#475569] dark:text-slate-300">
                     IT Board Examination Controller (Create, Draft &amp; Publish Papers)
                   </div>
-                  <button
-                    type="button"
-                    onClick={onOpenExamAdmin}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                    style={{
-                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId="mcq_it__open_exam_controller"
+                    section="Information Technology"
+                    defaultLabel="Open Exam Controller"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Open Exam Controller</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={onOpenExamAdmin}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                        style={{
+                          background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               )}
 
@@ -3061,26 +3316,34 @@ export default function McqTestSection({
                 {boardPlacementTabs.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {boardPlacementTabs.map((tab) => (
-                      <button
+                      <EditableButtonControl
                         key={tab}
-                        type="button"
-                        onClick={() => setSelectedBoardPlacement(tab)}
-                        className={`px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer transition-colors ${
-                          selectedBoardPlacement === tab
-                            ? 'text-white'
-                            : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
-                        }`}
-                        style={
-                          selectedBoardPlacement === tab
-                            ? {
-                                background:
-                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                              }
-                            : undefined
-                        }
+                        buttonId={`board_exam__placement_${tab.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`}
+                        section="Information Technology"
+                        defaultLabel={tab}
                       >
-                        {tab}
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBoardPlacement(tab)}
+                            className={`px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer transition-colors ${
+                              selectedBoardPlacement === tab
+                                ? 'text-white'
+                                : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-slate-200'
+                            }`}
+                            style={
+                              selectedBoardPlacement === tab
+                                ? {
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            {label}
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     ))}
                   </div>
                 )}
@@ -3125,18 +3388,26 @@ export default function McqTestSection({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onStartBoardExam?.(paper)}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                          style={{
-                            background:
-                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                          }}
+                        <EditableButtonControl
+                          buttonId={`board_exam_${paper.paperId}__start`}
+                          section="Information Technology"
+                          defaultLabel="Start The Test"
                         >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>Start The Test</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => onStartBoardExam?.(paper)}
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                              style={{
+                                background:
+                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }}
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </div>
                   ))}
@@ -3310,25 +3581,41 @@ export default function McqTestSection({
                 )}
 
                 <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E2E8F0] dark:border-[#253066]">
-                  <button
-                    type="button"
-                    onClick={() => setStartPopup(null)}
-                    className="px-4 py-2 rounded-lg text-[13px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                  <EditableButtonControl
+                    buttonId="mcq_popup__cancel"
+                    section={getMcqSubjectLabel(startPopup.test.subjectId)}
+                    defaultLabel="Cancel"
                   >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      beginGuidedTestSession(startPopup.test, startPopup.savedProgress)
-                    }
-                    className="px-5 py-2 rounded-lg text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm"
-                    style={{
-                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => setStartPopup(null)}
+                        className="px-4 py-2 rounded-lg text-[13px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
+                  <EditableButtonControl
+                    buttonId="mcq_popup__begin_test"
+                    section={getMcqSubjectLabel(startPopup.test.subjectId)}
+                    defaultLabel="Begin Test"
                   >
-                    Begin Test
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          beginGuidedTestSession(startPopup.test, startPopup.savedProgress)
+                        }
+                        className="px-5 py-2 rounded-lg text-[13px] font-extrabold text-white cursor-pointer hover:brightness-105 shadow-sm"
+                        style={{
+                          background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </div>
             );

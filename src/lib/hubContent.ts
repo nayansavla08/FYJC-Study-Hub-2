@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { CANDIDATE_BUCKETS, resolveStorageBucket, stripPdfExtension } from './subjectResources';
 import { createApprovedAnnouncement } from './announcements';
 import { sanitizeErrorMessage } from './errorUtils';
-import { isCurrentSessionBlockedStudent } from './blockedStudents';
+import { isCurrentSessionAdmin, isCurrentSessionBlockedStudent } from './blockedStudents';
 import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 import { buildContentWithLink, parseContentWithLink } from './urlUtils';
@@ -356,6 +356,9 @@ export async function downloadHubFile(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) {
     return { ok: false, error: 'Service is currently unavailable.' };
+  }
+  if (!(await isCurrentSessionAdmin())) {
+    return { ok: false, error: 'Downloading PDFs is disabled for students.' };
   }
   if (await isCurrentSessionBlockedStudent()) {
     return { ok: false, error: 'Your Account is Blocked. Please contact Admin.' };

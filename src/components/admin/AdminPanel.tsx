@@ -29,6 +29,7 @@ import {
 import { BoardCrest } from '../BoardCrest';
 import { ExamInterface } from '../exam/ExamInterface';
 import { AdminExamBuilder } from './AdminExamBuilder';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface AdminPanelProps {
   adminToken: string;
@@ -220,24 +221,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {previewPaper.status !== 'published' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await handleTogglePublish(previewPaper);
-                  setPreviewPaper(null);
-                }}
-                className="px-3 py-1 bg-[#16a34a] hover:bg-[#15803d] text-white font-bold rounded cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_admin__publish_paper_now"
+                section="IT Exam Admin"
+                defaultLabel="Publish Paper Now"
               >
-                Publish Paper Now
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleTogglePublish(previewPaper);
+                      setPreviewPaper(null);
+                    }}
+                    className="px-3 py-1 bg-[#16a34a] hover:bg-[#15803d] text-white font-bold rounded cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
-            <button
-              type="button"
-              onClick={() => setPreviewPaper(null)}
-              className="px-3 py-1 bg-white text-slate-900 font-bold rounded hover:bg-slate-200 cursor-pointer"
+            <EditableButtonControl
+              buttonId="exam_admin__close_preview"
+              section="IT Exam Admin"
+              defaultLabel="Close Preview"
             >
-              Close Preview
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setPreviewPaper(null)}
+                  className="px-3 py-1 bg-white text-slate-900 font-bold rounded hover:bg-slate-200 cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
         <div className="flex-1">
@@ -272,51 +289,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
 
           <nav className="flex items-center gap-5 text-sm font-medium text-slate-600">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingPaper(null);
-                setIsCreatingNew(false);
-                setActiveTab('exams');
-              }}
-              className={`cursor-pointer whitespace-nowrap ${
-                activeTab === 'exams'
-                  ? 'text-[#0a368a] font-bold underline underline-offset-4'
-                  : 'hover:text-slate-900'
-              }`}
+            <EditableButtonControl
+              buttonId="exam_admin__tab_exams"
+              section="IT Exam Admin"
+              defaultLabel="Exams & Builder"
             >
-              Exams &amp; Builder ({exams.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('results')}
-              className={`cursor-pointer whitespace-nowrap ${
-                activeTab === 'results'
-                  ? 'text-[#0a368a] font-bold underline underline-offset-4'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              Student Results ({submissions.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('notifications')}
-              className={`inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                activeTab === 'notifications'
-                  ? 'text-[#0a368a] font-bold underline underline-offset-4'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <Bell className="w-4 h-4" />
-              <span>Notifications</span>
-              {unreadCount > 0 && (
-                <span className="px-1.5 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded">
-                  {unreadCount}
-                </span>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPaper(null);
+                    setIsCreatingNew(false);
+                    setActiveTab('exams');
+                  }}
+                  className={`cursor-pointer whitespace-nowrap ${
+                    activeTab === 'exams'
+                      ? 'text-[#0a368a] font-bold underline underline-offset-4'
+                      : 'hover:text-slate-900'
+                  }`}
+                >
+                  {label} ({exams.length})
+                </button>
               )}
-            </button>
+            </EditableButtonControl>
+
+            <EditableButtonControl
+              buttonId="exam_admin__tab_results"
+              section="IT Exam Admin"
+              defaultLabel="Student Results"
+            >
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('results')}
+                  className={`cursor-pointer whitespace-nowrap ${
+                    activeTab === 'results'
+                      ? 'text-[#0a368a] font-bold underline underline-offset-4'
+                      : 'hover:text-slate-900'
+                  }`}
+                >
+                  {label} ({submissions.length})
+                </button>
+              )}
+            </EditableButtonControl>
+
+            <EditableButtonControl
+              buttonId="exam_admin__tab_notifications"
+              section="IT Exam Admin"
+              defaultLabel="Notifications"
+            >
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('notifications')}
+                  className={`inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    activeTab === 'notifications'
+                      ? 'text-[#0a368a] font-bold underline underline-offset-4'
+                      : 'hover:text-slate-900'
+                  }`}
+                >
+                  <Bell className="w-4 h-4" />
+                  <span>{label}</span>
+                  {unreadCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            </EditableButtonControl>
           </nav>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -329,22 +370,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               <RefreshCw className="w-4 h-4 text-slate-700" />
             </button>
-            <button
-              type="button"
-              onClick={onBackToStudent}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 text-xs font-semibold rounded-md hover:bg-slate-100 cursor-pointer"
+            <EditableButtonControl
+              buttonId="exam_admin__student_view"
+              section="IT Exam Admin"
+              defaultLabel="Student View"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Student View</span>
-            </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-md hover:bg-slate-800 cursor-pointer"
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onBackToStudent}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 text-xs font-semibold rounded-md hover:bg-slate-100 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="exam_admin__sign_out"
+              section="IT Exam Admin"
+              defaultLabel="Sign Out"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       </header>
@@ -358,27 +415,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>NEW SUBMISSION: {liveAlert.message}</span>
             </div>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('results');
-                  handleMarkNotificationsRead(liveAlert.id);
-                  setLiveAlert(null);
-                }}
-                className="underline font-bold cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_admin__view_student_result"
+                section="IT Exam Admin"
+                defaultLabel="View Student Result"
               >
-                View Student Result
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleMarkNotificationsRead(liveAlert.id);
-                  setLiveAlert(null);
-                }}
-                className="px-2 py-0.5 bg-white/15 rounded hover:bg-white/25 cursor-pointer"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('results');
+                      handleMarkNotificationsRead(liveAlert.id);
+                      setLiveAlert(null);
+                    }}
+                    className="underline font-bold cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="exam_admin__dismiss_alert"
+                section="IT Exam Admin"
+                defaultLabel="Dismiss"
               >
-                Dismiss
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleMarkNotificationsRead(liveAlert.id);
+                      setLiveAlert(null);
+                    }}
+                    className="px-2 py-0.5 bg-white/15 rounded hover:bg-white/25 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -413,17 +486,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingPaper(null);
-                    setIsCreatingNew(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer"
+                <EditableButtonControl
+                  buttonId="exam_admin__create_new_exam"
+                  section="IT Exam Admin"
+                  defaultLabel="Create New Exam Paper"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Create New Exam Paper</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPaper(null);
+                        setIsCreatingNew(true);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
 
               <div className="grid grid-cols-1 gap-4">
@@ -479,48 +560,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewPaper(paper)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="exam_admin__preview_paper"
+                          section="IT Exam Admin"
+                          defaultLabel="Preview / Review"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Preview / Review</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsCreatingNew(false);
-                            setEditingPaper(paper);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePublish(paper)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-md cursor-pointer ${
-                            isPublished
-                              ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                              : 'bg-[#16a34a] hover:bg-[#15803d] text-white'
-                          }`}
-                        >
-                          {isPublished ? (
-                            <>
-                              <EyeOff className="w-3.5 h-3.5" />
-                              <span>Unpublish</span>
-                            </>
-                          ) : (
-                            <>
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Publish</span>
-                            </>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewPaper(paper)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
                           )}
-                        </button>
+                        </EditableButtonControl>
+
+                        <EditableButtonControl
+                          buttonId="exam_admin__edit_paper"
+                          section="IT Exam Admin"
+                          defaultLabel="Edit"
+                        >
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingNew(false);
+                                setEditingPaper(paper);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
+
+                        <EditableButtonControl
+                          buttonId={
+                            isPublished
+                              ? 'exam_admin__unpublish_paper'
+                              : 'exam_admin__publish_paper'
+                          }
+                          section="IT Exam Admin"
+                          defaultLabel={isPublished ? 'Unpublish' : 'Publish'}
+                        >
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePublish(paper)}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-md cursor-pointer ${
+                                isPublished
+                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                  : 'bg-[#16a34a] hover:bg-[#15803d] text-white'
+                              }`}
+                            >
+                              {isPublished ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
 
                         <button
                           type="button"
@@ -550,24 +654,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={submissions.length === 0}
-                  onClick={() => downloadAllResultsExcel(submissions)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
+                <EditableButtonControl
+                  buttonId="exam_admin__download_all_excel"
+                  section="IT Exam Admin"
+                  defaultLabel="Download All Results (Excel)"
                 >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>Download All Results (Excel)</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={submissions.length === 0}
-                  onClick={() => downloadAllResultsPdf(submissions)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0a368a] hover:bg-[#082c70] disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={submissions.length === 0}
+                      onClick={() => downloadAllResultsExcel(submissions)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="exam_admin__download_all_pdf"
+                  section="IT Exam Admin"
+                  defaultLabel="Download All Results (PDF)"
                 >
-                  <FileText className="w-4 h-4" />
-                  <span>Download All Results (PDF)</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={submissions.length === 0}
+                      onClick={() => downloadAllResultsPdf(submissions)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0a368a] hover:bg-[#082c70] disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
 
@@ -628,14 +748,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => downloadDetailedResultPdf(sub)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0a368a] text-[#0a368a] hover:bg-blue-50 text-xs font-bold rounded cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="exam_admin__download_student_pdf"
+                              section="IT Exam Admin"
+                              defaultLabel="Download PDF"
                             >
-                              <FileText className="w-3.5 h-3.5" />
-                              <span>Download PDF</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => downloadDetailedResultPdf(sub)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0a368a] text-[#0a368a] hover:bg-blue-50 text-xs font-bold rounded cursor-pointer"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </td>
                         </tr>
                       );
@@ -652,14 +780,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Admin Submission Notifications
               </h2>
               {unreadCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleMarkNotificationsRead()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
+                <EditableButtonControl
+                  buttonId="exam_admin__mark_all_read"
+                  section="IT Exam Admin"
+                  defaultLabel="Mark All Read"
                 >
-                  <CheckCheck className="w-4 h-4" />
-                  <span>Mark All Read</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkNotificationsRead()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold rounded-md cursor-pointer"
+                    >
+                      <CheckCheck className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               )}
             </div>
 
@@ -692,13 +828,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     </div>
                     {!n.read && (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkNotificationsRead(n.id)}
-                        className="text-xs font-semibold text-[#0a368a] underline cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="exam_admin__mark_read"
+                        section="IT Exam Admin"
+                        defaultLabel="Mark Read"
                       >
-                        Mark Read
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkNotificationsRead(n.id)}
+                            className="text-xs font-semibold text-[#0a368a] underline cursor-pointer"
+                          >
+                            {label}
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     )}
                   </div>
                 ))}

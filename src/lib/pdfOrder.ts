@@ -6,6 +6,8 @@ const LOCAL_PDF_ORDER_KEY = 'fyjc_pdf_order_v1';
 const PDF_ORDER_EVENT = 'fyjc-pdf-order-changed';
 const PDF_ORDER_CHANNEL = 'fyjc_pdf_order_updates';
 
+const memoryPdfOrderCache = new Map<string, string[]>();
+
 async function ensureSession(): Promise<boolean> {
   if (!supabase) return false;
   try {
@@ -34,6 +36,7 @@ function readLocalOrderMap(): Record<string, string[]> {
 }
 
 function writeLocalOrder(scopeKey: string, order: string[]): void {
+  memoryPdfOrderCache.set(scopeKey, order);
   if (typeof window === 'undefined') return;
   try {
     const map = readLocalOrderMap();
@@ -42,6 +45,21 @@ function writeLocalOrder(scopeKey: string, order: string[]): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function getInstantPdfOrder(scopeKey: string): string[] {
+  if (!scopeKey) return [];
+  const inMem = memoryPdfOrderCache.get(scopeKey);
+  if (inMem) return inMem;
+  const local = readLocalOrderMap()[scopeKey];
+  if (Array.isArray(local)) {
+    const clean = local
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+    memoryPdfOrderCache.set(scopeKey, clean);
+    return clean;
+  }
+  return [];
 }
 
 function broadcastOrderChange(scopeKey: string): void {
@@ -61,10 +79,10 @@ function broadcastOrderChange(scopeKey: string): void {
 export async function fetchPdfOrder(scopeKey: string): Promise<string[]> {
   if (!scopeKey) return [];
   if (!supabase) {
-    return readLocalOrderMap()[scopeKey] || [];
+    return getInstantPdfOrder(scopeKey);
   }
   if (!(await ensureSession())) {
-    return [];
+    return getInstantPdfOrder(scopeKey);
   }
 
   try {
@@ -87,9 +105,9 @@ export async function fetchPdfOrder(scopeKey: string): Promise<string[]> {
       }
     }
   } catch {
-    // Return empty array on miss
+    // Return cached/empty array on miss
   }
-  return [];
+  return memoryPdfOrderCache.get(scopeKey) ?? [];
 }
 
 export async function savePdfOrder(
@@ -330,4 +348,51 @@ export function reorderKeysByIndex(
   const [moved] = next.splice(fromIndex, 1);
   next.splice(toIndex, 0, moved);
   return next;
+}
+
+/**
+ * Deterministic fallback order for Sample Practice Papers when no Admin custom order is saved yet:
+ * Practice / Sample Question Papers always appear ABOVE Solution / Answer Keys, and older items
+ * (or lower numbered items) appear first so newly uploaded Solutions never jump above Practice Paper 1.
+ */
+export function sortSamplePapersDefault<
+  T extends { title?: string; fileName?: string; createdAt?: string; id?: string }
+>(papers: T[]): T[] {
+  if (papers.length <= 1) return papers;
+
+  const isSolutionLike = (item: T): boolean => {
+    const label = `${item.title || ''} ${item.fileName || ''}`.trim();
+    return /\b(solution|solutions|answer|answers|marking\s*scheme|key)\b/i.test(label);
+  };
+
+  const extractNumber = (item: T): number => {
+    const label = `${item.title || ''} ${item.fileName || ''}`.trim();
+    const match = label.match(/\b(?:paper|set|part|test|sample|solution)?\s*[-_#]?(\d+)\b/i);
+    if (match && match[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return Number.MAX_SAFE_INTEGER;
+  };
+
+  const toTime = (item: T): number => {
+    const ts = item.createdAt ? Date.parse(item.createdAt) : Number.NaN;
+    return Number.isFinite(ts) ? ts : 0;
+  };
+
+  return [...papers].sort((a, b) => {
+    const solA = isSolutionLike(a) ? 1 : 0;
+    const solB = isSolutionLike(b) ? 1 : 0;
+    if (solA !== solB) return solA - solB;
+
+    const numA = extractNumber(a);
+    const numB = extractNumber(b);
+    if (numA !== numB) return numA - numB;
+
+    const timeA = toTime(a);
+    const timeB = toTime(b);
+    if (timeA !== timeB) return timeA - timeB;
+
+    return String(a.title || a.id || '').localeCompare(String(b.title || b.id || ''));
+  });
 }

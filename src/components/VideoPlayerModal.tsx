@@ -18,6 +18,7 @@ import {
   type GoogleClassroomItem,
   resolveClassroomVideoStreamBlobUrl,
 } from '../lib/googleClassroom';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface VideoPlayerModalProps {
   item: GoogleClassroomItem;
@@ -293,19 +294,27 @@ export default function VideoPlayerModal({
 
           <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0 ml-auto">
             {/* Option 1: Default Size */}
-            <button
-              type="button"
-              onClick={() => void handleResetDefaultView()}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-semibold cursor-pointer ${
-                zoomFactor === 1 && !isFullscreen
-                  ? 'bg-[#7C3AED]/10 border-[#7C3AED]/40 text-[#7C3AED] dark:text-[#C4B5FD]'
-                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
-              }`}
-              title="Reset to Default Window Size"
+            <EditableButtonControl
+              buttonId="video_player__default_size"
+              section="Video Player"
+              defaultLabel="Default"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Default</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void handleResetDefaultView()}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-semibold cursor-pointer ${
+                    zoomFactor === 1 && !isFullscreen
+                      ? 'bg-[#7C3AED]/10 border-[#7C3AED]/40 text-[#7C3AED] dark:text-[#C4B5FD]'
+                      : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white'
+                  }`}
+                  title="Reset to Default Window Size"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
             {/* Option 2: Zoom In / Zoom Out */}
             <div className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B]">
@@ -339,31 +348,45 @@ export default function VideoPlayerModal({
             </div>
 
             {/* Option 3: Full Screen */}
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId={isFullscreen ? 'video_player__exit_full' : 'video_player__full_screen'}
+              section="Video Player"
+              defaultLabel={isFullscreen ? 'Exit Full' : 'Full Screen'}
             >
-              {isFullscreen ? (
-                <Minimize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  aria-label={label}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden md:inline">{label}</span>
+                </button>
               )}
-              <span className="hidden md:inline">
-                {isFullscreen ? 'Exit Full' : 'Full Screen'}
-              </span>
-            </button>
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close video player"
-              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId="video_player__close"
+              section="Video Player"
+              defaultLabel="Close"
             >
-              <X className="w-4 h-4" />
-              <span className="hidden sm:inline">Close</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close video player"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#0F172A] dark:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
 
@@ -389,17 +412,25 @@ export default function VideoPlayerModal({
             <div className="flex flex-col items-center justify-center gap-3 p-6 text-center text-[13.5px] font-medium text-slate-300">
               <AlertTriangle className="w-8 h-8 text-amber-400" />
               <span>{loadError || 'Unable to stream video.'}</span>
-              <button
-                type="button"
-                onClick={() => setRetryNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId="video_player__retry"
+                section="Video Player"
+                defaultLabel="Retry"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Retry</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setRetryNonce((n) => n + 1)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           ) : (
             <div
@@ -446,14 +477,24 @@ export default function VideoPlayerModal({
               />
 
               {autoplayMutedNotice && (
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/75 text-white border border-white/20 text-[12px] font-bold cursor-pointer hover:bg-black"
-                >
-                  <VolumeX className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Tap to Unmute Audio</span>
-                </button>
+                <div className="absolute top-3 left-3 z-20 inline-flex items-center gap-1">
+                  <EditableButtonControl
+                    buttonId="video_player__unmute"
+                    section="Video Player"
+                    defaultLabel="Tap to Unmute Audio"
+                  >
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={toggleMute}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/75 text-white border border-white/20 text-[12px] font-bold cursor-pointer hover:bg-black"
+                      >
+                        <VolumeX className="w-3.5 h-3.5 text-amber-400" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
+                </div>
               )}
             </div>
           )}
@@ -488,37 +529,61 @@ export default function VideoPlayerModal({
             {/* Playback & Audio Controls */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={togglePlayPause}
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-110"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId={isPlaying ? 'video_player__pause' : 'video_player__play'}
+                  section="Video Player"
+                  defaultLabel={isPlaying ? 'Pause' : 'Play'}
                 >
-                  {isPlaying ? (
-                    <Pause className="w-3.5 h-3.5" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5" />
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={togglePlayPause}
+                      aria-label={label}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-110"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
+                      <span>{label}</span>
+                    </button>
                   )}
-                  <span>{isPlaying ? 'Pause' : 'Play'}</span>
-                </button>
+                </EditableButtonControl>
 
-                <button
-                  type="button"
-                  onClick={() => skipSeconds(-10)}
-                  className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold cursor-pointer"
+                <EditableButtonControl
+                  buttonId="video_player__back_10s"
+                  section="Video Player"
+                  defaultLabel="-10s"
                 >
-                  -10s
-                </button>
-                <button
-                  type="button"
-                  onClick={() => skipSeconds(10)}
-                  className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold cursor-pointer"
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => skipSeconds(-10)}
+                      className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="video_player__forward_10s"
+                  section="Video Player"
+                  defaultLabel="+10s"
                 >
-                  +10s
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => skipSeconds(10)}
+                      className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
 
                 <div className="flex items-center gap-1.5 ml-1">
                   <button

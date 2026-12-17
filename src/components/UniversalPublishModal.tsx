@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 export interface UniversalPublishPreview {
   contentTitle: string;
@@ -241,71 +242,107 @@ export default function UniversalPublishModal({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{warningMsg}</span>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId="publish_modal__done"
+              section="Publish Modal"
+              defaultLabel="Done"
             >
-              Done
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         )}
 
         {/* Action Buttons */}
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onClose}
-            className="px-3.5 py-2 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="publish_modal__cancel"
+            section="Publish Modal"
+            defaultLabel="Cancel"
           >
-            Cancel
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
 
           {onSaveAsDraft && (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={handleSaveDraft}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId="publish_modal__save_draft"
+              section="Publish Modal"
+              defaultLabel="Save As Draft"
             >
-              <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>
-                {busyAction === 'draft' ? 'Saving Draft...' : 'Save As Draft'}
-              </span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleSaveDraft}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-50"
+                >
+                  <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>
+                    {busyAction === 'draft' ? 'Saving Draft...' : label}
+                  </span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
 
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={handlePublishWithoutAnnouncement}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#7C3AED]/50 text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/10 cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="publish_modal__publish_only"
+            section="Publish Modal"
+            defaultLabel="Publish Without Announcement"
           >
-            <Check className="w-3.5 h-3.5" />
-            <span>
-              {busyAction === 'publish_only'
-                ? 'Publishing...'
-                : 'Publish Without Announcement'}
-            </span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handlePublishWithoutAnnouncement}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#7C3AED]/50 text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/10 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {busyAction === 'publish_only' ? 'Publishing...' : label}
+                </span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={handlePublishAndAnnounce}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
-            style={{
-              background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-            }}
+          <EditableButtonControl
+            buttonId="publish_modal__publish_announce"
+            section="Publish Modal"
+            defaultLabel="Publish + Announce"
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>
-              {busyAction === 'announce'
-                ? 'Publishing...'
-                : 'Publish + Announce'}
-            </span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handlePublishAndAnnounce}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {busyAction === 'announce' ? 'Publishing...' : label}
+                </span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
     </div>

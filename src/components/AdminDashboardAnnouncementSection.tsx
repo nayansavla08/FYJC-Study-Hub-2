@@ -20,6 +20,7 @@ import {
   type DashboardAnnouncementConfig,
   type DashboardAnnouncementItem,
 } from '../lib/dashboardAnnouncement';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminDashboardAnnouncementSectionProps {
   config: DashboardAnnouncementConfig;
@@ -223,15 +224,23 @@ export default function AdminDashboardAnnouncementSection({
                   PUBLISHED ON STUDENT DASHBOARD ({publishedItems.length})
                 </span>
               </span>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleUnpublishAll()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId="admin_dash_ann__unpublish_all"
+                section="Dashboard Announcement"
+                defaultLabel="Unpublish All"
               >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Unpublish All</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleUnpublishAll()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300">
@@ -301,23 +310,39 @@ export default function AdminDashboardAnnouncementSection({
         />
 
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleAdd(false)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="admin_dash_ann__save_draft"
+            section="Dashboard Announcement"
+            defaultLabel="Save"
           >
-            <Save className="w-3.5 h-3.5 text-[#7C3AED]" />
-            <span>Save</span>
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-bold text-white shadow-sm cursor-pointer disabled:opacity-50"
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleAdd(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5 text-[#7C3AED]" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
+          <EditableButtonControl
+            buttonId="admin_dash_ann__publish_new"
+            section="Dashboard Announcement"
+            defaultLabel="Publish"
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>{saving ? 'Publishing...' : 'Publish'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-bold text-white shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{saving ? 'Publishing...' : label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </form>
 
@@ -356,36 +381,60 @@ export default function AdminDashboardAnnouncementSection({
                         disabled={saving}
                       />
                       <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => {
-                            setEditingId(null);
-                            setEditContent('');
-                          }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="admin_dash_ann__cancel_edit"
+                          section="Dashboard Announcement"
+                          defaultLabel="Cancel"
                         >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Cancel</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleSaveEdit(false)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7C3AED] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditContent('');
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
+                        <EditableButtonControl
+                          buttonId="admin_dash_ann__save_edit"
+                          section="Dashboard Announcement"
+                          defaultLabel="Save"
                         >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Save</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleSaveEdit(true)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleSaveEdit(false)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7C3AED] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
+                        <EditableButtonControl
+                          buttonId="admin_dash_ann__save_publish_edit"
+                          section="Dashboard Announcement"
+                          defaultLabel="Save & Publish"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>Save &amp; Publish</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleSaveEdit(true)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </div>
                   ) : (
@@ -405,72 +454,116 @@ export default function AdminDashboardAnnouncementSection({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleTogglePublish(item)}
-                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+                          <EditableButtonControl
+                            buttonId={
                               item.isPublished
-                                ? 'bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-200'
-                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            }`}
+                                ? `admin_dash_ann_${item.id}__unpublish`
+                                : `admin_dash_ann_${item.id}__publish`
+                            }
+                            section="Dashboard Announcement"
+                            defaultLabel={item.isPublished ? 'Unpublish' : 'Publish'}
                           >
-                            {item.isPublished ? (
-                              <>
-                                <EyeOff className="w-3 h-3" />
-                                <span>Unpublish</span>
-                              </>
-                            ) : (
-                              <>
-                                <Eye className="w-3 h-3" />
-                                <span>Publish</span>
-                              </>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleTogglePublish(item)}
+                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-bold cursor-pointer disabled:opacity-50 ${
+                                  item.isPublished
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-200'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
+                              >
+                                {item.isPublished ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>{label}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="w-3 h-3" />
+                                    <span>{label}</span>
+                                  </>
+                                )}
+                              </button>
                             )}
-                          </button>
+                          </EditableButtonControl>
 
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => {
-                              setEditingId(item.id);
-                              setEditContent(item.content);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                          <EditableButtonControl
+                            buttonId={`admin_dash_ann_${item.id}__edit`}
+                            section="Dashboard Announcement"
+                            defaultLabel="Edit"
                           >
-                            <Pencil className="w-3 h-3 text-[#7C3AED]" />
-                            <span>Edit</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setEditingId(item.id);
+                                  setEditContent(item.content);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                              >
+                                <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
 
                           {isConfirmingDelete ? (
                             <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => void handleDelete(item.id)}
-                                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              <EditableButtonControl
+                                buttonId={`admin_dash_ann_${item.id}__confirm_remove`}
+                                section="Dashboard Announcement"
+                                defaultLabel="Confirm Remove"
                               >
-                                Confirm Remove
-                              </button>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleDelete(item.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {label}
+                                  </button>
+                                )}
+                              </EditableButtonControl>
+                              <EditableButtonControl
+                                buttonId={`admin_dash_ann_${item.id}__cancel_remove`}
+                                section="Dashboard Announcement"
+                                defaultLabel="Cancel"
                               >
-                                Cancel
-                              </button>
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                                  >
+                                    {label}
+                                  </button>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                            <EditableButtonControl
+                              buttonId={`admin_dash_ann_${item.id}__remove`}
+                              section="Dashboard Announcement"
+                              defaultLabel="Remove"
                             >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Remove</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => setConfirmDeleteId(item.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         </div>
                       </div>

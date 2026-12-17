@@ -28,6 +28,7 @@ import {
   updateAdminRegistrationBanner,
   type RegistrationClosedBanner,
 } from '../lib/registrationBanners';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminAdvertisementSectionProps {
   isAdmin: boolean;
@@ -490,24 +491,40 @@ export default function AdminAdvertisementSection({
         />
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] px-4 py-2 text-[12.5px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+          <EditableButtonControl
+            buttonId="admin_ad__add_publish_popup"
+            section="Advertisement"
+            defaultLabel="Add & Publish Popup"
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Add &amp; Publish Popup</span>
-          </button>
+            {(label) => (
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] px-4 py-2 text-[12.5px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleAdd(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#161F4D] px-4 py-2 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1D285E] transition-colors cursor-pointer disabled:opacity-60"
+          <EditableButtonControl
+            buttonId="admin_ad__save_draft_popup"
+            section="Advertisement"
+            defaultLabel="Save as Unpublished Draft"
           >
-            <EyeOff className="w-3.5 h-3.5" />
-            <span>Save as Unpublished Draft</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleAdd(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#161F4D] px-4 py-2 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1D285E] transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </form>
 
@@ -569,74 +586,118 @@ export default function AdminAdvertisementSection({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => void handleTogglePublish(ad)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                      <EditableButtonControl
+                        buttonId={
                           ad.isPublished
-                            ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
-                            : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
-                        }`}
+                            ? `admin_ad_${ad.id}__unpublish`
+                            : `admin_ad_${ad.id}__publish`
+                        }
+                        section="Advertisement"
+                        defaultLabel={ad.isPublished ? 'Unpublish' : 'Publish'}
                       >
-                        {ad.isPublished ? (
-                          <>
-                            <EyeOff className="w-3.5 h-3.5" />
-                            <span>Unpublish</span>
-                          </>
-                        ) : (
-                          <>
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Publish</span>
-                          </>
+                        {(label) => (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleTogglePublish(ad)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                              ad.isPublished
+                                ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
+                                : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
+                            }`}
+                          >
+                            {ad.isPublished ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </>
+                            )}
+                          </button>
                         )}
-                      </button>
+                      </EditableButtonControl>
 
                       {!isEditing && (
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => {
-                            setEditingId(ad.id);
-                            setEditText(ad.text);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-200 text-[11.5px] font-semibold cursor-pointer"
+                        <EditableButtonControl
+                          buttonId={`admin_ad_${ad.id}__edit`}
+                          section="Advertisement"
+                          defaultLabel="Edit"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                setEditingId(ad.id);
+                                setEditText(ad.text);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-200 text-[11.5px] font-semibold cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       )}
 
                       {isConfirmingDelete ? (
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleDelete(ad.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-[11.5px] font-semibold cursor-pointer"
+                          <EditableButtonControl
+                            buttonId={`admin_ad_${ad.id}__confirm_delete`}
+                            section="Advertisement"
+                            defaultLabel="Confirm Delete"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Confirm Delete</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleDelete(ad.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-[11.5px] font-semibold cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId={`admin_ad_${ad.id}__cancel_delete`}
+                            section="Advertisement"
+                            defaultLabel="Cancel"
                           >
-                            Cancel
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => setConfirmDeleteId(ad.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+                        <EditableButtonControl
+                          buttonId={`admin_ad_${ad.id}__delete`}
+                          section="Advertisement"
+                          defaultLabel="Delete"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => setConfirmDeleteId(ad.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       )}
                     </div>
                   </div>
@@ -649,27 +710,43 @@ export default function AdminAdvertisementSection({
                         onChange={(e) => setEditText(e.target.value)}
                         className="w-full rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#11183C] px-3 py-2 text-[13px] text-[#0F172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
                       />
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleSaveEdit(ad)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
+                      <div className="flex flex-wrap items-center gap-2">
+                        <EditableButtonControl
+                          buttonId="admin_ad__save_changes"
+                          section="Advertisement"
+                          defaultLabel="Save Changes"
                         >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Save Changes</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(null);
-                            setEditText('');
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-200 dark:bg-slate-700 px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleSaveEdit(ad)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
+                        <EditableButtonControl
+                          buttonId="admin_ad__cancel_edit"
+                          section="Advertisement"
+                          defaultLabel="Cancel"
                         >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Cancel</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditText('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-200 dark:bg-slate-700 px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </div>
                   ) : (
@@ -803,15 +880,23 @@ export default function AdminAdvertisementSection({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setNewBannerText(formatBannerDateTimeSentence(newBannerDate, newBannerTime))
-              }
-              className="rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:border-amber-500/35 dark:hover:bg-amber-500/25 px-3 py-2 text-[12px] font-semibold text-amber-900 dark:text-amber-200 transition-colors cursor-pointer"
+            <EditableButtonControl
+              buttonId="admin_banner__use_date_time"
+              section="Registration Banner"
+              defaultLabel="Use Selected Date & Time"
             >
-              Use Selected Date &amp; Time
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewBannerText(formatBannerDateTimeSentence(newBannerDate, newBannerTime))
+                  }
+                  className="rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:border-amber-500/35 dark:hover:bg-amber-500/25 px-3 py-2 text-[12px] font-semibold text-amber-900 dark:text-amber-200 transition-colors cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
 
           <input
@@ -823,24 +908,40 @@ export default function AdminAdvertisementSection({
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="submit"
-              disabled={bannerSaving}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] px-4 py-2 text-[12.5px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+            <EditableButtonControl
+              buttonId="admin_banner__add_publish"
+              section="Registration Banner"
+              defaultLabel="Add & Publish Banner"
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Add &amp; Publish Banner</span>
-            </button>
+              {(label) => (
+                <button
+                  type="submit"
+                  disabled={bannerSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] px-4 py-2 text-[12.5px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              disabled={bannerSaving}
-              onClick={() => void handleAddBanner(false)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#161F4D] px-4 py-2 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1D285E] transition-colors cursor-pointer disabled:opacity-60"
+            <EditableButtonControl
+              buttonId="admin_banner__save_unpublished"
+              section="Registration Banner"
+              defaultLabel="Save as Unpublished"
             >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span>Save as Unpublished</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={bannerSaving}
+                  onClick={() => void handleAddBanner(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#161F4D] px-4 py-2 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1D285E] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </form>
 
@@ -891,76 +992,120 @@ export default function AdminAdvertisementSection({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={bannerSaving}
-                          onClick={() => void handleToggleBannerPublish(banner)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                        <EditableButtonControl
+                          buttonId={
                             banner.isPublished
-                              ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
-                              : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
-                          }`}
+                              ? `admin_banner_${banner.id}__unpublish`
+                              : `admin_banner_${banner.id}__publish`
+                          }
+                          section="Registration Banner"
+                          defaultLabel={banner.isPublished ? 'Unpublish' : 'Publish'}
                         >
-                          {banner.isPublished ? (
-                            <>
-                              <EyeOff className="w-3.5 h-3.5" />
-                              <span>Unpublish</span>
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Publish</span>
-                            </>
+                          {(label) => (
+                            <button
+                              type="button"
+                              disabled={bannerSaving}
+                              onClick={() => void handleToggleBannerPublish(banner)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                                banner.isPublished
+                                  ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
+                                  : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
+                              }`}
+                            >
+                              {banner.isPublished ? (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </>
+                              )}
+                            </button>
                           )}
-                        </button>
+                        </EditableButtonControl>
 
                         {!isEditingBanner && (
-                          <button
-                            type="button"
-                            disabled={bannerSaving}
-                            onClick={() => {
-                              setEditingBannerId(banner.id);
-                              setEditBannerText(banner.text);
-                              setEditBannerDate(banner.bannerDate || '2026-12-12');
-                              setEditBannerTime(banner.bannerTime || '20:00');
-                              setConfirmDeleteBannerId(null);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-200 text-[11.5px] font-semibold cursor-pointer"
+                          <EditableButtonControl
+                            buttonId={`admin_banner_${banner.id}__edit`}
+                            section="Registration Banner"
+                            defaultLabel="Edit Text / Date & Time"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>Edit Text / Date &amp; Time</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={bannerSaving}
+                                onClick={() => {
+                                  setEditingBannerId(banner.id);
+                                  setEditBannerText(banner.text);
+                                  setEditBannerDate(banner.bannerDate || '2026-12-12');
+                                  setEditBannerTime(banner.bannerTime || '20:00');
+                                  setConfirmDeleteBannerId(null);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-200 text-[11.5px] font-semibold cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
 
                         {isDeletingBanner ? (
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={bannerSaving}
-                              onClick={() => void handleDeleteBanner(banner.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-[11.5px] font-semibold cursor-pointer"
+                            <EditableButtonControl
+                              buttonId={`admin_banner_${banner.id}__confirm_delete`}
+                              section="Registration Banner"
+                              defaultLabel="Confirm Delete"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Confirm Delete</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteBannerId(null)}
-                              className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  disabled={bannerSaving}
+                                  onClick={() => void handleDeleteBanner(banner.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-[11.5px] font-semibold cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                            <EditableButtonControl
+                              buttonId={`admin_banner_${banner.id}__cancel_delete`}
+                              section="Registration Banner"
+                              defaultLabel="Cancel"
                             >
-                              Cancel
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteBannerId(null)}
+                                  className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={bannerSaving}
-                            onClick={() => setConfirmDeleteBannerId(banner.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+                          <EditableButtonControl
+                            buttonId={`admin_banner_${banner.id}__delete`}
+                            section="Registration Banner"
+                            defaultLabel="Delete"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={bannerSaving}
+                                onClick={() => setConfirmDeleteBannerId(banner.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
                       </div>
                     </div>
@@ -1002,17 +1147,25 @@ export default function AdminAdvertisementSection({
                               className="w-full rounded-lg border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#11183C] px-2.5 py-1.5 text-[12.5px] text-[#0F172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
                             />
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditBannerText(
-                                formatBannerDateTimeSentence(editBannerDate, editBannerTime)
-                              )
-                            }
-                            className="rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:border-amber-500/35 px-3 py-1.5 text-[12px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="admin_banner__apply_date_time"
+                            section="Registration Banner"
+                            defaultLabel="Apply Date & Time"
                           >
-                            Apply Date &amp; Time
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditBannerText(
+                                    formatBannerDateTimeSentence(editBannerDate, editBannerTime)
+                                  )
+                                }
+                                className="rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:border-amber-500/35 px-3 py-1.5 text-[12px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
 
                         <input
@@ -1022,27 +1175,43 @@ export default function AdminAdvertisementSection({
                           className="w-full rounded-xl border border-[#CBD5E1] dark:border-[#2B3770] bg-white dark:bg-[#11183C] px-3 py-2 text-[13px] text-[#0F172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
                         />
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={bannerSaving}
-                            onClick={() => void handleSaveBannerEdit(banner)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
+                        <div className="flex flex-wrap items-center gap-2">
+                          <EditableButtonControl
+                            buttonId="admin_banner__save_banner"
+                            section="Registration Banner"
+                            defaultLabel="Save Banner"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Save Banner</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingBannerId(null);
-                              setEditBannerText('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-200 dark:bg-slate-700 px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={bannerSaving}
+                                onClick={() => void handleSaveBannerEdit(banner)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId="admin_banner__cancel_edit"
+                            section="Registration Banner"
+                            defaultLabel="Cancel"
                           >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Cancel</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBannerId(null);
+                                  setEditBannerText('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-200 dark:bg-slate-700 px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
                       </div>
                     ) : (

@@ -21,6 +21,7 @@ import {
   saveProfileInstructionConfig,
   type ProfileInstructionConfig,
 } from '../lib/profileInstruction';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminProfileInstructionEditorProps {
   config: ProfileInstructionConfig;
@@ -215,47 +216,79 @@ export default function AdminProfileInstructionEditor({
             disabled={saving}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleRestoreDefault}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId="admin_profile_inst__restore_default"
+              section="Profile Instruction"
+              defaultLabel="Restore Default"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore Default</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleRestoreDefault}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  setIsEditing(false);
-                  setDraftText(config.text || '');
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+              <EditableButtonControl
+                buttonId="admin_profile_inst__cancel_edit"
+                section="Profile Instruction"
+                defaultLabel="Cancel"
               >
-                <X className="w-3.5 h-3.5" />
-                <span>Cancel</span>
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setIsEditing(false);
+                      setDraftText(config.text || '');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="admin_profile_inst__save_edit"
+                section="Profile Instruction"
+                defaultLabel="Save"
               >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save</span>
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="admin_profile_inst__publish_edit"
+                section="Profile Instruction"
+                defaultLabel="Publish"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>{saving ? 'Publishing...' : 'Publish'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{saving ? 'Publishing...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -275,91 +308,155 @@ export default function AdminProfileInstructionEditor({
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleStartEdit}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+            <EditableButtonControl
+              buttonId="admin_profile_inst__edit"
+              section="Profile Instruction"
+              defaultLabel="Edit"
             >
-              <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>Edit</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleStartEdit}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
             {(config.isDeleted || !hasText) && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleRestoreDefault}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId="admin_profile_inst__restore_default_view"
+                section="Profile Instruction"
+                defaultLabel="Restore Default"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Restore Default</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleRestoreDefault}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
 
             {hasText && !config.isDeleted && (
               <>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSave(false)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                <EditableButtonControl
+                  buttonId="admin_profile_inst__save"
+                  section="Profile Instruction"
+                  defaultLabel="Save"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Save</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSave(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
 
                 {config.isPublished ? (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleUnpublish()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-[12px] font-bold hover:bg-amber-200 cursor-pointer disabled:opacity-50"
+                  <EditableButtonControl
+                    buttonId="admin_profile_inst__unpublish"
+                    section="Profile Instruction"
+                    defaultLabel="Unpublish"
                   >
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span>Unpublish</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleUnpublish()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-[12px] font-bold hover:bg-amber-200 cursor-pointer disabled:opacity-50"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSave(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                  <EditableButtonControl
+                    buttonId="admin_profile_inst__publish"
+                    section="Profile Instruction"
+                    defaultLabel="Publish"
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Publish</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSave(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
 
                 {confirmDelete ? (
                   <div className="inline-flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleDelete()}
-                      className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                    <EditableButtonControl
+                      buttonId="admin_profile_inst__confirm_delete"
+                      section="Profile Instruction"
+                      defaultLabel="Confirm Delete"
                     >
-                      Confirm Delete
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                      {(label) => (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleDelete()}
+                          className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
+                    <EditableButtonControl
+                      buttonId="admin_profile_inst__cancel_delete"
+                      section="Profile Instruction"
+                      defaultLabel="Cancel"
                     >
-                      Cancel
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => setConfirmDelete(false)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#CBD5E1] dark:border-[#2A356B] text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[12px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                  <EditableButtonControl
+                    buttonId="admin_profile_inst__delete"
+                    section="Profile Instruction"
+                    defaultLabel="Delete"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete</span>
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setConfirmDelete(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[12px] font-semibold text-[#EF4444] hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
               </>
             )}

@@ -11,6 +11,7 @@ import type { ExamAttemptResult, ExamPaper } from '../../types/exam';
 import { formatTimeHMS } from '../../utils/examStorage';
 import { downloadDetailedResultPdf } from '../../utils/pdfExport';
 import { BoardCrest } from '../BoardCrest';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface ExamResultScreenProps {
   paper: ExamPaper;
@@ -30,32 +31,56 @@ export const ExamResultScreen: React.FC<ExamResultScreenProps> = ({
     <div className="min-h-screen bg-[#f8fafc] text-slate-900">
       <header className="bg-white border-b border-slate-200 px-6 py-4 no-print">
         <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={onBackToDashboard}
-            className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 hover:text-[#0a368a] cursor-pointer"
+          <EditableButtonControl
+            buttonId="exam_result__back_to_dashboard"
+            section="IT Exam Result"
+            defaultLabel="Back to Student Dashboard"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to Student Dashboard</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={onBackToDashboard}
+                className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 hover:text-[#0a368a] cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => downloadDetailedResultPdf(result)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#16a34a] text-white hover:bg-[#15803d] rounded-md cursor-pointer"
+            <EditableButtonControl
+              buttonId="exam_result__download_pdf"
+              section="IT Exam Result"
+              defaultLabel="Download Detailed Result PDF"
             >
-              <Download className="w-4 h-4" />
-              <span>Download Detailed Result PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0a368a] text-white hover:bg-[#082c70] rounded-md cursor-pointer"
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => downloadDetailedResultPdf(result)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#16a34a] text-white hover:bg-[#15803d] rounded-md cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="exam_result__print"
+              section="IT Exam Result"
+              defaultLabel="Print"
             >
-              <Printer className="w-4 h-4" />
-              <span>Print</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0a368a] text-white hover:bg-[#082c70] rounded-md cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       </header>
@@ -146,14 +171,22 @@ export const ExamResultScreen: React.FC<ExamResultScreenProps> = ({
               </strong>{' '}
               Download your structured PDF containing Maharashtra State Board header, every question response, correct answer key, and awarded marks.
             </div>
-            <button
-              type="button"
-              onClick={() => downloadDetailedResultPdf(result)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer shrink-0"
+            <EditableButtonControl
+              buttonId="exam_result__download_pdf"
+              section="IT Exam Result"
+              defaultLabel="Download Detailed Result PDF"
             >
-              <Download className="w-4 h-4" />
-              <span>Download Detailed Result PDF</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => downloadDetailedResultPdf(result)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
 
           {/* Section-wise Breakdown Table */}

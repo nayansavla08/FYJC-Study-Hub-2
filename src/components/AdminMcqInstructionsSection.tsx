@@ -17,6 +17,7 @@ import {
   type McqTestInstructionItem,
   type McqTestInstructionsConfig,
 } from '../lib/subjectResources';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminMcqInstructionsSectionProps {
   isAdmin: boolean;
@@ -214,27 +215,43 @@ export default function AdminMcqInstructionsSection({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={saving || loading}
-            onClick={handleResetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-semibold text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="mcq_inst__reset_default"
+            section="MCQ Instructions"
+            defaultLabel="Reset Default"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Default</span>
-          </button>
-          <button
-            type="button"
-            disabled={saving || loading}
-            onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
-            style={{
-              background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-            }}
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving || loading}
+                onClick={handleResetDefaults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-semibold text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
+          <EditableButtonControl
+            buttonId="mcq_inst__save_changes"
+            section="MCQ Instructions"
+            defaultLabel="Save Changes"
           >
-            <Check className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                disabled={saving || loading}
+                onClick={() => void handleSave()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105 disabled:opacity-60 shadow-sm"
+                style={{
+                  background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                }}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
 
@@ -396,16 +413,24 @@ export default function AdminMcqInstructionsSection({
                   placeholder="Add new instruction line..."
                   className="flex-1 min-w-[200px] h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
                 />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                <EditableButtonControl
+                  buttonId="mcq_inst__add_instruction"
+                  section="MCQ Instructions"
+                  defaultLabel="Add Instruction"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Instruction</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </form>
             </div>
           </div>

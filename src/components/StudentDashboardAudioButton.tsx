@@ -10,6 +10,7 @@ import {
   toggleBackgroundAudioTrack,
   useBackgroundAudio,
 } from '../lib/backgroundAudioManager';
+import { useResolvedButtonLabel } from './EditableButtonLabel';
 
 interface StudentDashboardAudioButtonProps {
   config: AudioClipConfig;
@@ -21,6 +22,8 @@ export default function StudentDashboardAudioButton({
   config,
 }: StudentDashboardAudioButtonProps) {
   const playable = isStudentAudioPlayable(config);
+  const playLabel = useResolvedButtonLabel('dashboard_audio_play', 'PLAY');
+  const pauseLabel = useResolvedButtonLabel('dashboard_audio_pause', 'PAUSE');
   const bgAudio = useBackgroundAudio();
   const [preloadedUrl, setPreloadedUrl] = useState<string | null>(() =>
     playable ? peekCachedAudioClipBlobUrl(config) : null
@@ -119,7 +122,7 @@ export default function StudentDashboardAudioButton({
         />
       )}
       <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
-        {isBuffering ? 'LOADING' : isPlaying ? 'PAUSE' : 'PLAY'}
+        {isBuffering ? 'LOADING' : isPlaying ? pauseLabel : playLabel}
       </span>
     </button>
   );

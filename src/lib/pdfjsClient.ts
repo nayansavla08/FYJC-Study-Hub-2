@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfLegacyWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { getPdfMemoryEntry } from './pdfUtils';
 
 if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfLegacyWorkerUrl;
@@ -97,6 +98,8 @@ export interface LoadedPdfHandle {
   task: { destroy: () => Promise<void> };
   detectedKind: 'pdf' | 'image';
   imageUrl?: string;
+  memoryBytes?: Uint8Array;
+  memoryMimeType?: string;
 }
 
 /**
@@ -129,6 +132,64 @@ export async function loadPdfDocumentCrossBrowser(params: {
       throw err;
     }
   };
+
+  // Attempt 0: Opaque in-memory pdfmem:// bytes (zero network or persistent blob URL exposure)
+  if (url.startsWith('pdfmem://')) {
+    const mem = getPdfMemoryEntry(url);
+    if (!mem || mem.bytes.byteLength === 0) {
+      throw new Error('Memory PDF entry unavailable');
+    }
+    const kind = detectBinaryFileKind(mem.bytes);
+    if (kind === 'error-text') {
+      throw new Error('Received error payload instead of PDF binary');
+    }
+    if (kind === 'image' || mem.isImage) {
+      return {
+        doc: null as unknown as PDFDocumentProxy,
+        task: { destroy: async () => undefined },
+        detectedKind: 'image',
+        memoryBytes: mem.bytes,
+        memoryMimeType: mem.mimeType,
+      };
+    }
+
+    const copyPdfBytes = () => new Uint8Array(mem.bytes);
+
+    try {
+      const { doc, task } = await tryOpenTask({
+        data: copyPdfBytes(),
+        ...PDFJS_ASSET_OPTIONS,
+        disableWorkerRendering,
+        disableAutoFetch: minimal,
+      });
+      return { doc, task, detectedKind: 'pdf' };
+    } catch {
+      if (isCancelled?.()) throw new Error('Cancelled');
+    }
+
+    await ensureMainThreadWorkerFallback();
+    try {
+      const { doc, task } = await tryOpenTask({
+        data: copyPdfBytes(),
+        ...PDFJS_ASSET_OPTIONS,
+        disableWorkerRendering: true,
+        disableAutoFetch: minimal,
+      });
+      return { doc, task, detectedKind: 'pdf' };
+    } catch {
+      if (isCancelled?.()) throw new Error('Cancelled');
+    }
+
+    const { doc, task } = await tryOpenTask({
+      data: copyPdfBytes(),
+      ...PDFJS_ASSET_OPTIONS,
+      useWasm: false,
+      disableFontFace: true,
+      disableWorkerRendering: true,
+      disableAutoFetch: minimal,
+    });
+    return { doc, task, detectedKind: 'pdf' };
+  }
 
   // Attempt 1: Load from URL (works best for blob: URLs without duplicating huge buffers in JS heap)
   if (!url.startsWith('blob:')) {

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import PdfCard from './PdfCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { EditableButtonControl } from './EditableButtonLabel';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
 import {
   type TabTextBlock,
@@ -46,6 +47,7 @@ import {
 import {
   applySavedOrder,
   fetchPdfOrder,
+  getInstantPdfOrder,
   reorderKeysByIndex,
   reorderKeysByStep,
   savePdfOrder,
@@ -59,6 +61,7 @@ const PDF_PAGE_SIZE = 9;
 
 interface MemoCustomTabPdfCardProps {
   item: TabPdfItem;
+  tabTitle: string;
   isAdmin: boolean;
   deleting: boolean;
   canMoveLeft: boolean;
@@ -80,6 +83,7 @@ interface MemoCustomTabPdfCardProps {
 
 const MemoCustomTabPdfCard = memo(function MemoCustomTabPdfCard({
   item,
+  tabTitle,
   isAdmin,
   deleting,
   canMoveLeft,
@@ -133,6 +137,9 @@ const MemoCustomTabPdfCard = memo(function MemoCustomTabPdfCard({
       fileName={item.fileName}
       externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.filePath}`}
+      buttonIdPrefix={`custom_tab_pdf_${item.id}`}
+      sectionName={tabTitle}
+      pdfId={item.id}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
       onView={handleView}
@@ -208,7 +215,9 @@ export default function CustomTabContentView({
 
   // Admin PDF order state (persisted in Supabase)
   const orderScopeKey = `customtab::${tabId}`;
-  const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>([]);
+  const [savedPdfOrder, setSavedPdfOrder] = useState<string[]>(() =>
+    getInstantPdfOrder(`customtab::${tabId}`)
+  );
   const [draftPdfOrder, setDraftPdfOrder] = useState<string[] | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [draggingPdfId, setDraggingPdfId] = useState<string | null>(null);
@@ -244,7 +253,7 @@ export default function CustomTabContentView({
 
   useEffect(() => {
     let mounted = true;
-    setSavedPdfOrder([]);
+    setSavedPdfOrder(getInstantPdfOrder(orderScopeKey));
     setDraftPdfOrder(null);
     setDraggingPdfId(null);
     setDragOverPdfId(null);
@@ -751,21 +760,29 @@ export default function CustomTabContentView({
                 {editingTextId ? `Edit ${tabTitle} Instruction` : `Add ${tabTitle} Instruction`}
               </div>
               {editingTextId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingTextId(null);
-                    setHeadingInput('');
-                    setParagraphInput('');
-                    setTextLinkInput('');
-                    setTextPdfFile(null);
-                    setFeedback(null);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                <EditableButtonControl
+                  buttonId={`custom_tab_${tabId}__add_new`}
+                  section={tabTitle}
+                  defaultLabel="Add New"
                 >
-                  <Plus className="w-3 h-3" />
-                  <span>Add New</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTextId(null);
+                        setHeadingInput('');
+                        setParagraphInput('');
+                        setTextLinkInput('');
+                        setTextPdfFile(null);
+                        setFeedback(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -835,40 +852,64 @@ export default function CustomTabContentView({
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 {editingTextId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingTextId(null);
-                      setHeadingInput('');
-                      setParagraphInput('');
-                      setTextLinkInput('');
-                      setTextPdfFile(null);
-                    }}
-                    className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                  <EditableButtonControl
+                    buttonId={`custom_tab_${tabId}__cancel_text`}
+                    section={tabTitle}
+                    defaultLabel="Cancel"
                   >
-                    Cancel
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTextId(null);
+                          setHeadingInput('');
+                          setParagraphInput('');
+                          setTextLinkInput('');
+                          setTextPdfFile(null);
+                        }}
+                        className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 )}
-                <button
-                  type="button"
-                  disabled={savingText}
-                  onClick={() => void saveTextWithPublishState(false)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-60"
+                <EditableButtonControl
+                  buttonId={`custom_tab_${tabId}__save_draft`}
+                  section={tabTitle}
+                  defaultLabel="Save"
                 >
-                  <Save className="w-3.5 h-3.5 text-[#7C3AED]" />
-                  <span>{savingText ? 'Saving...' : 'Save'}</span>
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingText}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                  {(label) => (
+                    <button
+                      type="button"
+                      disabled={savingText}
+                      onClick={() => void saveTextWithPublishState(false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      <span>{savingText ? 'Saving...' : label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId={`custom_tab_${tabId}__publish_text`}
+                  section={tabTitle}
+                  defaultLabel="Publish"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{savingText ? 'Publishing...' : 'Publish'}</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="submit"
+                      disabled={savingText}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{savingText ? 'Publishing...' : label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
           </form>
@@ -926,17 +967,25 @@ export default function CustomTabContentView({
             </div>
 
             <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={uploadingPdf}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`custom_tab_${tabId}__add_pdf`}
+                section={tabTitle}
+                defaultLabel="Add"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingPdf ? 'Saving...' : 'Add'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={uploadingPdf}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingPdf ? 'Saving...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>
@@ -1015,46 +1064,70 @@ export default function CustomTabContentView({
 
                       {isAdmin && (
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={togglingPublishId === block.id}
-                            onClick={() => void handleTogglePublishText(block)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer disabled:opacity-50"
-                            aria-label={block.isPublished === false ? 'Publish info item' : 'Unpublish info item'}
+                          <EditableButtonControl
+                            buttonId={`custom_tab_${tabId}__text_${block.id}_toggle_publish`}
+                            section={tabTitle}
+                            defaultLabel={block.isPublished === false ? 'Publish' : 'Unpublish'}
                           >
-                            {block.isPublished === false ? (
-                              <Eye className="w-3 h-3 text-emerald-600" />
-                            ) : (
-                              <EyeOff className="w-3 h-3 text-amber-600" />
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={togglingPublishId === block.id}
+                                onClick={() => void handleTogglePublishText(block)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer disabled:opacity-50"
+                                aria-label={block.isPublished === false ? 'Publish info item' : 'Unpublish info item'}
+                              >
+                                {block.isPublished === false ? (
+                                  <Eye className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <EyeOff className="w-3 h-3 text-amber-600" />
+                                )}
+                                <span>{label}</span>
+                              </button>
                             )}
-                            <span>{block.isPublished === false ? 'Publish' : 'Unpublish'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingTextId(block.id);
-                              setHeadingInput(block.heading);
-                              setParagraphInput(block.content);
-                              setTextLinkInput(block.linkUrl || '');
-                              setTextPdfFile(null);
-                              setFeedback(null);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
-                            aria-label="Edit info item"
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId={`custom_tab_${tabId}__text_${block.id}_edit`}
+                            section={tabTitle}
+                            defaultLabel="Edit"
                           >
-                            <Pencil className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingTextId === block.id}
-                            onClick={() => handleRequestDeleteText(block)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] cursor-pointer disabled:opacity-50"
-                            aria-label="Delete info item"
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingTextId(block.id);
+                                  setHeadingInput(block.heading);
+                                  setParagraphInput(block.content);
+                                  setTextLinkInput(block.linkUrl || '');
+                                  setTextPdfFile(null);
+                                  setFeedback(null);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:text-[#7C3AED] cursor-pointer"
+                                aria-label="Edit info item"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId={`custom_tab_${tabId}__text_${block.id}_delete`}
+                            section={tabTitle}
+                            defaultLabel="Delete"
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Delete</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={deletingTextId === block.id}
+                                onClick={() => handleRequestDeleteText(block)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                aria-label="Delete info item"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
                       )}
                     </div>
@@ -1068,15 +1141,23 @@ export default function CustomTabContentView({
 
                     {safeLink && (
                       <div>
-                        <a
-                          href={safeLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                        <EditableButtonControl
+                          buttonId={`custom_tab_text_${block.id}__open_link`}
+                          section={tabTitle}
+                          defaultLabel="Open Link"
                         >
-                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                          <span>Open Link</span>
-                        </a>
+                          {(label) => (
+                            <a
+                              href={safeLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-semibold text-[#2979FF] hover:border-[#2979FF]/60 transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                              <span>{label}</span>
+                            </a>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     )}
                   </div>
@@ -1098,26 +1179,42 @@ export default function CustomTabContentView({
                   </div>
                   {hasOrderChanges && (
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={savingOrder}
-                        onClick={() => setDraftPdfOrder(null)}
-                        className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                      <EditableButtonControl
+                        buttonId={`custom_tab_${tabId}__discard_order`}
+                        section={tabTitle}
+                        defaultLabel="Discard"
                       >
-                        Discard
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingOrder}
-                        onClick={() => void handleSavePdfOrder()}
-                        className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                        style={{
-                          background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                        }}
+                        {(label) => (
+                          <button
+                            type="button"
+                            disabled={savingOrder}
+                            onClick={() => setDraftPdfOrder(null)}
+                            className="px-3 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                          >
+                            {label}
+                          </button>
+                        )}
+                      </EditableButtonControl>
+                      <EditableButtonControl
+                        buttonId={`custom_tab_${tabId}__save_order`}
+                        section={tabTitle}
+                        defaultLabel="SAVE ORDER"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{savingOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            disabled={savingOrder}
+                            onClick={() => void handleSavePdfOrder()}
+                            className="inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{
+                              background: 'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                            }}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{savingOrder ? 'Saving...' : label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   )}
                 </div>
@@ -1134,6 +1231,7 @@ export default function CustomTabContentView({
                   <MemoCustomTabPdfCard
                     key={item.id}
                     item={item}
+                    tabTitle={tabTitle}
                     isAdmin={isAdmin}
                     deleting={deletingPdfId === item.id}
                     canMoveLeft={isAdmin && idx > 0}
@@ -1161,17 +1259,25 @@ export default function CustomTabContentView({
                     Showing {visiblePdfItems.length} of {orderedPdfItems.length} PDFs
                   </span>
                   {visiblePdfCount < orderedPdfItems.length && (
-                    <button
-                      type="button"
-                      onClick={() => setVisiblePdfCount((prev) => prev + PDF_PAGE_SIZE)}
-                      className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                      style={{
-                        background:
-                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                      }}
+                    <EditableButtonControl
+                      buttonId={`custom_tab_${tabId}__load_more`}
+                      section={tabTitle}
+                      defaultLabel="Load More PDFs"
                     >
-                      Load More PDFs ({orderedPdfItems.length - visiblePdfCount} more)
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => setVisiblePdfCount((prev) => prev + PDF_PAGE_SIZE)}
+                          className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }}
+                        >
+                          {label} ({orderedPdfItems.length - visiblePdfCount} more)
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
                 </div>
               )}
@@ -1274,28 +1380,44 @@ export default function CustomTabContentView({
             </div>
 
             <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPdf(null);
-                  setEditPdfTitle('');
-                  setEditPdfLink('');
-                  setEditPdfNewFile(null);
-                }}
-                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId={`custom_tab_${tabId}__modal_cancel`}
+                section={tabTitle}
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingPdfEdit}
-                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPdf(null);
+                      setEditPdfTitle('');
+                      setEditPdfLink('');
+                      setEditPdfNewFile(null);
+                    }}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={`custom_tab_${tabId}__modal_save`}
+                section={tabTitle}
+                defaultLabel="Save Changes"
               >
-                {savingPdfEdit ? 'Saving...' : 'Save Changes'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingPdfEdit}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingPdfEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>

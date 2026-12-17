@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExamPaper, SavedExamProgress, StudentSession } from '../../types/exam';
 import { BoardCrest } from '../BoardCrest';
+import { EditableButtonControl } from '../EditableButtonLabel';
 
 interface ExamInstructionsScreenProps {
   paper: ExamPaper;
@@ -30,13 +31,21 @@ export const ExamInstructionsScreen: React.FC<ExamInstructionsScreenProps> = ({
         {/* Window Title Bar */}
         <div className="bg-[#f0f0f0] border-b border-slate-300 px-3 py-1.5 flex items-center justify-between text-xs text-slate-700">
           <span className="font-semibold">Instructions</span>
-          <button
-            type="button"
-            onClick={onBackToLogin}
-            className="px-2 py-0.5 border border-slate-400 bg-white hover:bg-slate-100 cursor-pointer"
+          <EditableButtonControl
+            buttonId="exam_instructions__back_to_login"
+            section="IT Exam"
+            defaultLabel="Back to Login"
           >
-            Back to Login
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={onBackToLogin}
+                className="px-2 py-0.5 border border-slate-400 bg-white hover:bg-slate-100 cursor-pointer"
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
 
         {/* Board Header */}
@@ -114,13 +123,21 @@ export const ExamInstructionsScreen: React.FC<ExamInstructionsScreenProps> = ({
             <p className="text-xl font-bold text-slate-900">
               All The Best For Exam !!!!
             </p>
-            <button
-              type="button"
-              onClick={onStartExam}
-              className="px-8 py-2.5 bg-[#4ade80] hover:bg-[#22c55e] text-slate-950 font-bold text-base border-2 border-[#166534] shadow-sm cursor-pointer transition-colors"
+            <EditableButtonControl
+              buttonId="exam_instructions__start_exam"
+              section="IT Exam"
+              defaultLabel="START EXAM"
             >
-              START EXAM
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onStartExam}
+                  className="px-8 py-2.5 bg-[#4ade80] hover:bg-[#22c55e] text-slate-950 font-bold text-base border-2 border-[#166534] shadow-sm cursor-pointer transition-colors"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       </div>

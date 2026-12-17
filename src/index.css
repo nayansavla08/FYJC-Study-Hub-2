@@ -100,6 +100,11 @@ body.student-copy-shield [role="textbox"] {
   -webkit-user-drag: none !important;
 }
 
+.touch-scroll-smooth {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
 input.no-spinner::-webkit-outer-spin-button,
 input.no-spinner::-webkit-inner-spin-button {
   -webkit-appearance: none;

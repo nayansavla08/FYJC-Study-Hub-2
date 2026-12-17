@@ -58,6 +58,7 @@ import {
   Music,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
+import { EditableButtonControl } from './EditableButtonLabel';
 const SubjectAudioMessageSection = lazyWithRetry(() => import('./SubjectAudioMessageSection'));
 const CustomTabContentView = lazyWithRetry(() => import('./CustomTabContentView'));
 const StudentResultView = lazyWithRetry(() => import('./StudentResultView'));
@@ -214,6 +215,7 @@ import {
   downloadHubFile,
 } from '../lib/hubContent';
 const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
+import ProtectedCanvasImage from './ProtectedCanvasImage';
 import PdfCard from './PdfCard';
 import {
   stripPdfExtension,
@@ -301,6 +303,7 @@ import { clearStaleCustomTabCache } from '../lib/customTabContent';
 import {
   applySavedOrder,
   fetchPdfOrder,
+  getInstantPdfOrder,
   reorderKeysByIndex,
   reorderKeysByStep,
   savePdfOrder,
@@ -459,6 +462,9 @@ const MemoEvsPdfCard = memo(function MemoEvsPdfCard({
       fileName={item.file_name}
       externalUrl={item.linkUrl}
       cacheKey={`${item.id}:${item.file_path || ''}`}
+      buttonIdPrefix={`evs_pdf_${item.id}`}
+      sectionName="EVS"
+      pdfId={item.id}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
       onView={handleView}
@@ -534,6 +540,9 @@ const MemoExamTimetablePdfCard = memo(function MemoExamTimetablePdfCard({
       title={cardTitle}
       fileName={item.file_name}
       cacheKey={`${item.id}:${item.file_path || ''}`}
+      buttonIdPrefix={`exam_timetable_${item.id}`}
+      sectionName="Examination"
+      pdfId={item.id}
       resolveUrl={handleResolveUrl}
       isAdmin={isAdmin}
       onView={handleView}
@@ -1045,7 +1054,9 @@ export default function Dashboard(props: DashboardProps) {
   const [editEvsFileLink, setEditEvsFileLink] = useState('');
   const [editEvsNewFile, setEditEvsNewFile] = useState<File | null>(null);
   const [savingEvsFileEdit, setSavingEvsFileEdit] = useState(false);
-  const [savedEvsPdfOrder, setSavedEvsPdfOrder] = useState<string[]>([]);
+  const [savedEvsPdfOrder, setSavedEvsPdfOrder] = useState<string[]>(() =>
+    getInstantPdfOrder('evs::files')
+  );
   const [draftEvsPdfOrder, setDraftEvsPdfOrder] = useState<string[] | null>(null);
   const [savingEvsOrder, setSavingEvsOrder] = useState(false);
   const [draggingEvsId, setDraggingEvsId] = useState<string | null>(null);
@@ -5178,59 +5189,68 @@ export default function Dashboard(props: DashboardProps) {
               item.id !== 'license' &&
               !(item.id === 'profile' && !isProfileCompleted);
             return (
-              <button
+              <EditableButtonControl
                 key={item.id}
-                type="button"
-                onClick={() => handleSelectNav(item.id)}
-                aria-disabled={isTabLocked}
-                title={
-                  isTabLocked
-                    ? 'Available after profile completion and Admin approval'
-                    : undefined
-                }
-                className={`w-full flex items-center justify-between px-3 py-2 xl:py-2 rounded-xl text-[13px] font-semibold transition-all whitespace-nowrap ${
-                  isActive
-                    ? 'text-white shadow-[0_6px_18px_rgba(124,58,237,0.35)] cursor-pointer'
-                    : isTabLocked
-                    ? 'text-[#94A3B8] dark:text-slate-500 cursor-not-allowed opacity-70'
-                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 cursor-pointer'
-                }`}
-                style={
-                  isActive
-                    ? {
-                        background:
-                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                      }
-                    : undefined
-                }
+                buttonId={`nav_${item.id}`}
+                section="Sidebar Navigation"
+                defaultLabel={item.label}
+                wrapperClassName="w-full flex items-center gap-1"
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon
-                    className={`w-[17px] h-[17px] shrink-0 ${
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav(item.id)}
+                    aria-disabled={isTabLocked}
+                    title={
+                      isTabLocked
+                        ? 'Available after profile completion and Admin approval'
+                        : undefined
+                    }
+                    className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 xl:py-2 rounded-xl text-[13px] font-semibold transition-all whitespace-nowrap ${
                       isActive
-                        ? 'text-white'
+                        ? 'text-white shadow-[0_6px_18px_rgba(124,58,237,0.35)] cursor-pointer'
                         : isTabLocked
-                        ? 'text-[#94A3B8] dark:text-slate-500'
-                        : item.id === 'live_announcement'
-                        ? 'text-red-500'
-                        : 'text-[#475569] dark:text-slate-300'
+                        ? 'text-[#94A3B8] dark:text-slate-500 cursor-not-allowed opacity-70'
+                        : 'text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 cursor-pointer'
                     }`}
-                  />
-                  <span>{item.label}</span>
-                </span>
-                {isTabLocked ? (
-                  <Lock className="w-3.5 h-3.5 text-[#94A3B8] dark:text-slate-500 shrink-0" />
-                ) : item.id === 'live_announcement' && publishedTickerLines.length > 0 ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-extrabold tracking-wider uppercase shrink-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                    LIVE
-                  </span>
-                ) : item.badge !== undefined ? (
-                  <span className="w-4 h-4 rounded-full bg-[#EF4444] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
+                    style={
+                      isActive
+                        ? {
+                            background:
+                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-[17px] h-[17px] shrink-0 ${
+                          isActive
+                            ? 'text-white'
+                            : isTabLocked
+                            ? 'text-[#94A3B8] dark:text-slate-500'
+                            : item.id === 'live_announcement'
+                            ? 'text-red-500'
+                            : 'text-[#475569] dark:text-slate-300'
+                        }`}
+                      />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    {isTabLocked ? (
+                      <Lock className="w-3.5 h-3.5 text-[#94A3B8] dark:text-slate-500 shrink-0" />
+                    ) : item.id === 'live_announcement' && publishedTickerLines.length > 0 ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-extrabold tracking-wider uppercase shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                        LIVE
+                      </span>
+                    ) : item.badge !== undefined ? (
+                      <span className="w-4 h-4 rounded-full bg-[#EF4444] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                )}
+              </EditableButtonControl>
             );
           })}
         </nav>
@@ -5238,19 +5258,28 @@ export default function Dashboard(props: DashboardProps) {
         {/* Unique Golden 3D Founders Signature Button centered cleanly in the gap between My Profile and Logout */}
         {!isBlockedStudent && (
           <div className="flex-1 min-h-[54px] flex items-center justify-center py-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleSelectNav('founders_signature')}
-              aria-current={activeTab === 'founders_signature' ? 'page' : undefined}
-              className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[13px] font-bold text-black whitespace-nowrap cursor-pointer transition-all duration-150 border border-[#B8860B] bg-gradient-to-b from-[#FFF176] via-[#FFD54F] to-[#E6A100] shadow-[0_4px_0_0_#9A6B00,0_8px_18px_-2px_rgba(234,179,8,0.45),inset_0_1px_1px_rgba(255,255,255,0.85)] hover:brightness-105 hover:-translate-y-[1px] active:translate-y-[2px] active:shadow-[0_2px_0_0_#9A6B00,0_4px_10px_-2px_rgba(234,179,8,0.4)] ${
-                activeTab === 'founders_signature'
-                  ? 'ring-2 ring-[#9A6B00] ring-offset-1 ring-offset-white dark:ring-offset-[#10173D]'
-                  : ''
-              }`}
+            <EditableButtonControl
+              buttonId="nav_founders_signature"
+              section="Sidebar Navigation"
+              defaultLabel="Founder's Signature"
+              wrapperClassName="w-full flex items-center gap-1"
             >
-              <Fingerprint className="w-[17px] h-[17px] text-black shrink-0" />
-              <span>Founder&apos;s Signature</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => handleSelectNav('founders_signature')}
+                  aria-current={activeTab === 'founders_signature' ? 'page' : undefined}
+                  className={`flex-1 min-w-0 flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[13px] font-bold text-black whitespace-nowrap cursor-pointer transition-all duration-150 border border-[#B8860B] bg-gradient-to-b from-[#FFF176] via-[#FFD54F] to-[#E6A100] shadow-[0_4px_0_0_#9A6B00,0_8px_18px_-2px_rgba(234,179,8,0.45),inset_0_1px_1px_rgba(255,255,255,0.85)] hover:brightness-105 hover:-translate-y-[1px] active:translate-y-[2px] active:shadow-[0_2px_0_0_#9A6B00,0_4px_10px_-2px_rgba(234,179,8,0.4)] ${
+                    activeTab === 'founders_signature'
+                      ? 'ring-2 ring-[#9A6B00] ring-offset-1 ring-offset-white dark:ring-offset-[#10173D]'
+                      : ''
+                  }`}
+                >
+                  <Fingerprint className="w-[17px] h-[17px] text-black shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         )}
       </div>
@@ -5258,36 +5287,54 @@ export default function Dashboard(props: DashboardProps) {
       {/* Admin-Only Manage Menu & Tabs + Bottom Logout */}
       <div className="pt-2 space-y-1.5">
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              handleOpenMenuEditor();
-            }}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] bg-purple-50/90 dark:bg-[#7C3AED]/15 border border-purple-200 dark:border-[#7C3AED]/35 hover:bg-purple-100/80 dark:hover:bg-[#7C3AED]/25 transition-colors cursor-pointer"
+          <EditableButtonControl
+            buttonId="nav_edit_menu"
+            section="Sidebar Navigation"
+            defaultLabel="Edit Menu & Tabs"
+            wrapperClassName="w-full flex items-center gap-1"
           >
-            <span className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 shrink-0" />
-              <span>Edit Menu & Tabs</span>
-            </span>
-            {menuConfig.hiddenIds.length > 0 ? (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#7C3AED] text-white tabular-nums">
-                {menuConfig.hiddenIds.length} hidden
-              </span>
-            ) : (
-              <Plus className="w-3.5 h-3.5 shrink-0" />
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleOpenMenuEditor();
+                }}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] bg-purple-50/90 dark:bg-[#7C3AED]/15 border border-purple-200 dark:border-[#7C3AED]/35 hover:bg-purple-100/80 dark:hover:bg-[#7C3AED]/25 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </span>
+                {menuConfig.hiddenIds.length > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#7C3AED] text-white tabular-nums shrink-0">
+                    {menuConfig.hiddenIds.length} hidden
+                  </span>
+                ) : (
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
             )}
-          </button>
+          </EditableButtonControl>
         )}
 
-        <button
-          type="button"
-          onClick={onLogout}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-semibold text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 transition-colors cursor-pointer border-t border-[#E2E8F0] dark:border-[#232D61] pt-3"
+        <EditableButtonControl
+          buttonId="nav_logout"
+          section="Sidebar Navigation"
+          defaultLabel="Logout"
+          wrapperClassName="w-full flex items-center gap-1 border-t border-[#E2E8F0] dark:border-[#232D61] pt-1"
         >
-          <LogOut className="w-[17px] h-[17px] text-[#475569] dark:text-slate-300" />
-          <span>Logout</span>
-        </button>
+          {(label) => (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-semibold text-[#0F172A] dark:text-slate-200 hover:bg-[#F5F7FA] dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-[17px] h-[17px] text-[#475569] dark:text-slate-300 shrink-0" />
+              <span className="truncate">{label}</span>
+            </button>
+          )}
+        </EditableButtonControl>
       </div>
     </div>
   );
@@ -5472,41 +5519,68 @@ export default function Dashboard(props: DashboardProps) {
               </button>
 
               {profileMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#253066] shadow-lg py-1 z-30">
+                <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#131A40] border border-[#E2E8F0] dark:border-[#253066] shadow-lg py-1 z-30">
                   {!isAdmin && (isBlockedStudent || isApprovedStudent || !isProfileCompleted) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        handleSelectNav('profile');
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                    <EditableButtonControl
+                      buttonId="topbar_my_profile"
+                      section="Top Bar"
+                      defaultLabel="My Profile"
+                      wrapperClassName="w-full flex items-center gap-1 pr-1.5"
                     >
-                      My Profile
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            handleSelectNav('profile');
+                          }}
+                          className="flex-1 min-w-0 text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
                   {!isBlockedStudent && (isAdmin || isApprovedStudent) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        handleSelectNav('rules');
-                      }}
-                      className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                    <EditableButtonControl
+                      buttonId="topbar_rules"
+                      section="Top Bar"
+                      defaultLabel="Rules & Regulations"
+                      wrapperClassName="w-full flex items-center gap-1 pr-1.5"
                     >
-                      Rules &amp; Regulations
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            handleSelectNav('rules');
+                          }}
+                          className="flex-1 min-w-0 text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileMenuOpen(false);
-                      onLogout();
-                    }}
-                    className="w-full text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#EF4444] hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                  <EditableButtonControl
+                    buttonId="topbar_logout"
+                    section="Top Bar"
+                    defaultLabel="Logout"
+                    wrapperClassName="w-full flex items-center gap-1 pr-1.5"
                   >
-                    Logout
-                  </button>
+                    {(label) => (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          onLogout();
+                        }}
+                        className="flex-1 min-w-0 text-left px-3.5 py-2 text-[12.5px] font-semibold text-[#EF4444] hover:bg-[#F5F7FA] dark:hover:bg-white/10"
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </EditableButtonControl>
                 </div>
               )}
             </div>
@@ -5623,47 +5697,71 @@ export default function Dashboard(props: DashboardProps) {
                       <span className="text-[11px] font-bold text-indigo-100 mr-1 whitespace-nowrap">
                         Theme Setting:
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftGlobalTheme('dark');
-                          setThemeFeedback(null);
-                        }}
-                        aria-pressed={draftGlobalTheme === 'dark'}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
-                          draftGlobalTheme === 'dark'
-                            ? 'bg-[#0F172A] text-white shadow-sm ring-1 ring-[#C4B5FD]/60'
-                            : 'text-indigo-100 hover:bg-white/10'
-                        }`}
+                      <EditableButtonControl
+                        buttonId="admin_theme_night"
+                        section="Admin Dashboard"
+                        defaultLabel="Night Mode"
                       >
-                        <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
-                        <span>Night Mode</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftGlobalTheme('light');
-                          setThemeFeedback(null);
-                        }}
-                        aria-pressed={draftGlobalTheme === 'light'}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
-                          draftGlobalTheme === 'light'
-                            ? 'bg-white text-[#0F172A] shadow-sm'
-                            : 'text-indigo-100 hover:bg-white/10'
-                        }`}
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftGlobalTheme('dark');
+                              setThemeFeedback(null);
+                            }}
+                            aria-pressed={draftGlobalTheme === 'dark'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
+                              draftGlobalTheme === 'dark'
+                                ? 'bg-[#0F172A] text-white shadow-sm ring-1 ring-[#C4B5FD]/60'
+                                : 'text-indigo-100 hover:bg-white/10'
+                            }`}
+                          >
+                            <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
+                      <EditableButtonControl
+                        buttonId="admin_theme_day"
+                        section="Admin Dashboard"
+                        defaultLabel="Day Mode"
                       >
-                        <Sun className="w-3.5 h-3.5 text-[#F59E0B]" />
-                        <span>Day Mode</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveGlobalTheme()}
-                        disabled={themeSaving}
-                        className="ml-0.5 inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-extrabold text-white bg-[#10B981] hover:bg-[#059669] shadow-sm cursor-pointer disabled:opacity-60"
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftGlobalTheme('light');
+                              setThemeFeedback(null);
+                            }}
+                            aria-pressed={draftGlobalTheme === 'light'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
+                              draftGlobalTheme === 'light'
+                                ? 'bg-white text-[#0F172A] shadow-sm'
+                                : 'text-indigo-100 hover:bg-white/10'
+                            }`}
+                          >
+                            <Sun className="w-3.5 h-3.5 text-[#F59E0B]" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
+                      <EditableButtonControl
+                        buttonId="admin_theme_save"
+                        section="Admin Dashboard"
+                        defaultLabel="Save"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{themeSaving ? 'Saving...' : 'Save'}</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveGlobalTheme()}
+                            disabled={themeSaving}
+                            className="ml-0.5 inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11.5px] font-extrabold text-white bg-[#10B981] hover:bg-[#059669] shadow-sm cursor-pointer disabled:opacity-60"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{themeSaving ? 'Saving...' : label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                     {themeFeedback && (
                       <span
@@ -5704,43 +5802,67 @@ export default function Dashboard(props: DashboardProps) {
                         />
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setProfileInstructionModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#EA580C]/60 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="admin_students_profile_instruction"
+                        section="Manage Students"
+                        defaultLabel="Profile Instruction"
                       >
-                        <AlertTriangle className="w-3.5 h-3.5 text-[#EA580C]" />
-                        <span>Profile Instruction</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => setProfileInstructionModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#EA580C]/60 cursor-pointer"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 text-[#EA580C]" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !auditLogsOpen;
-                          setAuditLogsOpen(next);
-                          if (next) void loadAuditLogs();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/60 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId={auditLogsOpen ? 'admin_students_hide_audit_log' : 'admin_students_audit_log'}
+                        section="Manage Students"
+                        defaultLabel={auditLogsOpen ? 'Hide Audit Log' : 'Audit Log'}
                       >
-                        <ClipboardCheck className="w-3.5 h-3.5 text-[#7C3AED]" />
-                        <span>{auditLogsOpen ? 'Hide Audit Log' : 'Audit Log'}</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !auditLogsOpen;
+                              setAuditLogsOpen(next);
+                              if (next) void loadAuditLogs();
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/60 cursor-pointer"
+                          >
+                            <ClipboardCheck className="w-3.5 h-3.5 text-[#7C3AED]" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleExportStudentsExcel()}
-                        disabled={filteredStudents.length === 0 || exportingStudentsExcel}
-                        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #059669 0%, #10B981 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId="admin_students_download_excel"
+                        section="Manage Students"
+                        defaultLabel="Download Excel"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          {exportingStudentsExcel ? 'Preparing Excel...' : 'Download Excel'}
-                        </span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => void handleExportStudentsExcel()}
+                            disabled={filteredStudents.length === 0 || exportingStudentsExcel}
+                            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[12px] font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #059669 0%, #10B981 100%)',
+                            }}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>
+                              {exportingStudentsExcel ? 'Preparing Excel...' : label}
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   </div>
 
@@ -5762,13 +5884,21 @@ export default function Dashboard(props: DashboardProps) {
                         <span className="text-[12px] font-bold text-[#0F172A] dark:text-white">
                           Recent Admin Activity Log
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => void loadAuditLogs()}
-                          className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="admin_audit_log_refresh"
+                          section="Manage Students"
+                          defaultLabel="Refresh"
                         >
-                          Refresh
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => void loadAuditLogs()}
+                              className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                            >
+                              {label}
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                       {auditLogsLoading ? (
                         <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
@@ -6016,80 +6146,120 @@ export default function Dashboard(props: DashboardProps) {
                                     {isAdmin && (
                                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                                         {approvalState !== 'approved' && !isBlocked && (
-                                          <button
-                                            type="button"
-                                            disabled={isApproving}
-                                            onClick={() => void handleApproveStudent(item)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          <EditableButtonControl
+                                            buttonId="admin_student_approve"
+                                            section="Manage Students"
+                                            defaultLabel="Approve"
                                           >
-                                            <CheckCircle2 className="w-3.5 h-3.5" />
-                                            <span>{isApproving ? 'Approving...' : 'Approve'}</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={isApproving}
+                                                onClick={() => void handleApproveStudent(item)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                              >
+                                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                                <span>{isApproving ? 'Approving...' : label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         )}
 
                                         {approvalState !== 'rejected' && !isBlocked && (
-                                          <button
-                                            type="button"
-                                            disabled={isRejecting}
-                                            onClick={() => void handleRejectStudent(item)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          <EditableButtonControl
+                                            buttonId="admin_student_reject"
+                                            section="Manage Students"
+                                            defaultLabel="Reject"
                                           >
-                                            <XCircle className="w-3.5 h-3.5" />
-                                            <span>{isRejecting ? 'Rejecting...' : 'Reject'}</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={isRejecting}
+                                                onClick={() => void handleRejectStudent(item)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                              >
+                                                <XCircle className="w-3.5 h-3.5" />
+                                                <span>{isRejecting ? 'Rejecting...' : label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         )}
 
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            if (isEditingStudent) {
-                                              setEditingStudentId(null);
-                                            } else {
-                                              const parts = (item.full_name || '').trim().split(/\s+/);
-                                              setEditingStudentId(rowKey);
-                                              setAdminEditFirstName(item.first_name || parts[0] || '');
-                                              setAdminEditSurname(
-                                                item.surname || parts.slice(1).join(' ') || ''
-                                              );
-                                              setAdminEditClass(
-                                                getNormalizedDivision(item.division || item.class_name) || 'A'
-                                              );
-                                              setAdminEditBatch(getNormalizedBatch(item.batch) || '');
-                                              setAdminEditRollNo(item.roll_no || '');
-                                              setAdminEditPhone(item.phone || '');
-                                              setAdminEditSubjectStream(item.subject_stream || '');
-                                            }
-                                          }}
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                        <EditableButtonControl
+                                          buttonId={isEditingStudent ? 'admin_student_close' : 'admin_student_edit'}
+                                          section="Manage Students"
+                                          defaultLabel={isEditingStudent ? 'Close' : 'Edit'}
                                         >
-                                          <Pencil className="w-3 h-3 text-[#7C3AED]" />
-                                          <span>{isEditingStudent ? 'Close' : 'Edit'}</span>
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (isEditingStudent) {
+                                                  setEditingStudentId(null);
+                                                } else {
+                                                  const parts = (item.full_name || '').trim().split(/\s+/);
+                                                  setEditingStudentId(rowKey);
+                                                  setAdminEditFirstName(item.first_name || parts[0] || '');
+                                                  setAdminEditSurname(
+                                                    item.surname || parts.slice(1).join(' ') || ''
+                                                  );
+                                                  setAdminEditClass(
+                                                    getNormalizedDivision(item.division || item.class_name) || 'A'
+                                                  );
+                                                  setAdminEditBatch(getNormalizedBatch(item.batch) || '');
+                                                  setAdminEditRollNo(item.roll_no || '');
+                                                  setAdminEditPhone(item.phone || '');
+                                                  setAdminEditSubjectStream(item.subject_stream || '');
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                            >
+                                              <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
 
                                         {isBlocked ? (
-                                          <button
-                                            type="button"
-                                            disabled={isBlocking}
-                                            onClick={() =>
-                                              setConfirmBlockAction({ student: item, mode: 'unblock' })
-                                            }
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          <EditableButtonControl
+                                            buttonId="admin_student_unblock"
+                                            section="Manage Students"
+                                            defaultLabel="Unblock"
                                           >
-                                            <ShieldCheck className="w-3.5 h-3.5" />
-                                            <span>Unblock</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={isBlocking}
+                                                onClick={() =>
+                                                  setConfirmBlockAction({ student: item, mode: 'unblock' })
+                                                }
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                              >
+                                                <ShieldCheck className="w-3.5 h-3.5" />
+                                                <span>{label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         ) : (
-                                          <button
-                                            type="button"
-                                            disabled={isBlocking}
-                                            onClick={() =>
-                                              setConfirmBlockAction({ student: item, mode: 'block' })
-                                            }
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          <EditableButtonControl
+                                            buttonId="admin_student_block"
+                                            section="Manage Students"
+                                            defaultLabel="Block"
                                           >
-                                            <ShieldBan className="w-3.5 h-3.5" />
-                                            <span>Block</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={isBlocking}
+                                                onClick={() =>
+                                                  setConfirmBlockAction({ student: item, mode: 'block' })
+                                                }
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                              >
+                                                <ShieldBan className="w-3.5 h-3.5" />
+                                                <span>{label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         )}
 
                                         {item.profile_locked && (
@@ -6186,25 +6356,41 @@ export default function Dashboard(props: DashboardProps) {
                                           className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white"
                                         />
                                         <div className="sm:col-span-12 flex justify-end gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() => setEditingStudentId(null)}
-                                            className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                          <EditableButtonControl
+                                            buttonId="admin_student_edit_cancel"
+                                            section="Manage Students"
+                                            defaultLabel="Cancel"
                                           >
-                                            Cancel
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={adminStudentSaving}
-                                            onClick={() => handleSaveAdminStudentEdit(item)}
-                                            className="h-8 px-4 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                                            style={{
-                                              background:
-                                                'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
-                                            }}
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingStudentId(null)}
+                                                className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                              >
+                                                {label}
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
+                                          <EditableButtonControl
+                                            buttonId="admin_student_edit_save"
+                                            section="Manage Students"
+                                            defaultLabel="Save Changes"
                                           >
-                                            {adminStudentSaving ? 'Saving...' : 'Save Changes'}
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={adminStudentSaving}
+                                                onClick={() => handleSaveAdminStudentEdit(item)}
+                                                className="h-8 px-4 rounded-lg text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                                style={{
+                                                  background:
+                                                    'linear-gradient(90deg, #16A34A 0%, #15803D 100%)',
+                                                }}
+                                              >
+                                                {adminStudentSaving ? 'Saving...' : label}
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         </div>
                                       </div>
                                     </td>
@@ -6243,20 +6429,28 @@ export default function Dashboard(props: DashboardProps) {
                           Please Complete Your Profile
                         </h2>
                         <div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleSelectNav('profile');
-                            }}
-                            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-bold text-white shadow-[0_8px_20px_rgba(124,58,237,0.35)] hover:brightness-105 cursor-pointer"
-                            style={{
-                              background:
-                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                            }}
+                          <EditableButtonControl
+                            buttonId="student_complete_profile"
+                            section="Dashboard"
+                            defaultLabel="Complete Profile"
                           >
-                            <span>Complete Profile</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectNav('profile');
+                                }}
+                                className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-bold text-white shadow-[0_8px_20px_rgba(124,58,237,0.35)] hover:brightness-105 cursor-pointer"
+                                style={{
+                                  background:
+                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                }}
+                              >
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </div>
                       </div>
                     ) : isRejectedStudent ? (
@@ -6334,18 +6528,26 @@ export default function Dashboard(props: DashboardProps) {
                       <p className="text-[11px] xl:text-[12px] font-medium text-indigo-100 leading-snug">
                         Welcome back to your study hub.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectNav('subjects')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] xl:text-[11.5px] font-bold text-white shadow-[0_6px_16px_rgba(124,58,237,0.45)] hover:brightness-110 transition-all cursor-pointer whitespace-nowrap"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId="dashboard_explore_subjects"
+                        section="Dashboard"
+                        defaultLabel="Explore Subjects"
                       >
-                        <span>Explore Subjects</span>
-                        <ArrowRight className="w-3 h-3 shrink-0" />
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectNav('subjects')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] xl:text-[11.5px] font-bold text-white shadow-[0_6px_16px_rgba(124,58,237,0.45)] hover:brightness-110 transition-all cursor-pointer whitespace-nowrap"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }}
+                          >
+                            <span>{label}</span>
+                            <ArrowRight className="w-3 h-3 shrink-0" />
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   </div>
 
@@ -6425,14 +6627,22 @@ export default function Dashboard(props: DashboardProps) {
                         Your Subjects
                       </h2>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectNav('subjects')}
-                      className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    <EditableButtonControl
+                      buttonId="dashboard_subjects_view_all"
+                      section="Dashboard"
+                      defaultLabel="View All"
                     >
-                      <span>View All</span>
-                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectNav('subjects')}
+                          className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <span>{label}</span>
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 xl:gap-6 py-2 sm:py-3">
@@ -6440,26 +6650,36 @@ export default function Dashboard(props: DashboardProps) {
                       const isYellow = subject.id === 'physical-education';
                       const isLongName = subject.name.length >= 19;
                       return (
-                        <button
+                        <EditableButtonControl
                           key={subject.id}
-                          type="button"
-                          onClick={() => handleOpenSubject(subject.id)}
-                          className={`group relative h-[76px] sm:h-[80px] xl:h-[84px] w-full rounded-xl px-3 py-2.5 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer overflow-hidden ${
-                            isYellow ? 'text-[#0F172A]' : 'text-white'
-                          }`}
-                          style={{ background: subject.gradient }}
+                          buttonId={`dashboard_subject_${subject.id}`}
+                          section="Dashboard"
+                          defaultLabel={subject.name}
+                          wrapperClassName="relative block"
+                          pencilClassName="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-slate-300/90 bg-white/95 text-slate-700 hover:text-indigo-700 hover:bg-white shadow-sm transition cursor-pointer"
                         >
-                          <SubjectCardLogo iconKey={subject.iconKey} size="md" />
-                          <span
-                            className={`font-extrabold leading-tight whitespace-nowrap ${
-                              isLongName
-                                ? 'text-[13px] sm:text-[13.5px] lg:text-[11.5px] xl:text-[12.5px] 2xl:text-[14px] tracking-[-0.02em]'
-                                : 'text-[14.5px] sm:text-[15px] lg:text-[12.5px] xl:text-[14px] 2xl:text-[15.5px] tracking-[-0.01em]'
-                            } ${isYellow ? 'text-[#0F172A]' : 'text-white'}`}
-                          >
-                            {subject.name}
-                          </span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSubject(subject.id)}
+                              className={`group relative h-[76px] sm:h-[80px] xl:h-[84px] w-full rounded-xl px-3 py-2.5 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer overflow-hidden ${
+                                isYellow ? 'text-[#0F172A]' : 'text-white'
+                              }`}
+                              style={{ background: subject.gradient }}
+                            >
+                              <SubjectCardLogo iconKey={subject.iconKey} size="md" />
+                              <span
+                                className={`font-extrabold leading-tight whitespace-nowrap ${
+                                  isLongName
+                                    ? 'text-[13px] sm:text-[13.5px] lg:text-[11.5px] xl:text-[12.5px] 2xl:text-[14px] tracking-[-0.02em]'
+                                    : 'text-[14.5px] sm:text-[15px] lg:text-[12.5px] xl:text-[14px] 2xl:text-[15.5px] tracking-[-0.01em]'
+                                } ${isYellow ? 'text-[#0F172A]' : 'text-white'}`}
+                              >
+                                {label}
+                              </span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       );
                     })}
                   </div>
@@ -6516,14 +6736,22 @@ export default function Dashboard(props: DashboardProps) {
                           Latest Announcements
                         </h2>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectNav('announcements')}
-                        className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      <EditableButtonControl
+                        buttonId="dashboard_announcements_view_all"
+                        section="Dashboard"
+                        defaultLabel="View All"
                       >
-                        <span>View All</span>
-                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectNav('announcements')}
+                            className="inline-flex items-center gap-1 text-[12px] xl:text-[13px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <span>{label}</span>
+                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
 
                     <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] divide-y divide-[#E2E8F0] dark:divide-[#253066] relative overflow-hidden">
@@ -6604,36 +6832,46 @@ export default function Dashboard(props: DashboardProps) {
                     ].map((tab) => {
                       const isActive = evsTab === tab.id;
                       return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          onClick={() => {
-                            setEvsTab(tab.id);
-                            setEvsFeedback(null);
-                            setEvsFilesVisibleCount(EVS_PDF_PAGE_SIZE);
-                          }}
-                          className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
-                            isActive
-                              ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                              : tab.hidden
-                              ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
-                              : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                          }`}
-                          style={
-                            isActive
-                              ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                              : undefined
-                          }
-                        >
-                          <span>{tab.label}</span>
-                          {tab.hidden && (
-                            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
-                              Hidden
-                            </span>
-                          )}
-                        </button>
+                        <div key={tab.id} className="flex items-center gap-1 min-w-0">
+                          <EditableButtonControl
+                            buttonId={`evs_tab_${tab.id}`}
+                            section="EVS"
+                            defaultLabel={tab.label}
+                            wrapperClassName="flex items-center gap-1 flex-1 min-w-0"
+                          >
+                            {(label) => (
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={isActive}
+                                onClick={() => {
+                                  setEvsTab(tab.id);
+                                  setEvsFeedback(null);
+                                  setEvsFilesVisibleCount(EVS_PDF_PAGE_SIZE);
+                                }}
+                                className={`flex-1 min-w-0 px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
+                                  isActive
+                                    ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                                    : tab.hidden
+                                    ? 'text-[#64748B] dark:text-slate-400 hover:bg-white/70 dark:hover:bg-white/10'
+                                    : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                                }`}
+                                style={
+                                  isActive
+                                    ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                                    : undefined
+                                }
+                              >
+                                <span className="truncate">{label}</span>
+                                {tab.hidden && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 shrink-0">
+                                    Hidden
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                        </div>
                       );
                     })}
                   </div>
@@ -6645,43 +6883,59 @@ export default function Dashboard(props: DashboardProps) {
                       isEvsAudioTabVisible ? 'sm:grid-cols-2' : ''
                     } gap-2 p-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] shrink-0`}
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={evsStudentTab === 'info'}
-                      onClick={() => setEvsStudentTab('info')}
-                      className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
-                        evsStudentTab === 'info'
-                          ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                          : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                      }`}
-                      style={
-                        evsStudentTab === 'info'
-                          ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                          : undefined
-                      }
+                    <EditableButtonControl
+                      buttonId="evs_student_tab_info"
+                      section="EVS"
+                      defaultLabel="EVS Project - Information"
                     >
-                      EVS Project - Information
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={evsStudentTab === 'info'}
+                          onClick={() => setEvsStudentTab('info')}
+                          className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                            evsStudentTab === 'info'
+                              ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                              : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                          }`}
+                          style={
+                            evsStudentTab === 'info'
+                              ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                              : undefined
+                          }
+                        >
+                          {label}
+                        </button>
+                      )}
+                    </EditableButtonControl>
                     {isEvsAudioTabVisible && (
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={evsStudentTab === 'audio_message'}
-                        onClick={() => setEvsStudentTab('audio_message')}
-                        className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
-                          evsStudentTab === 'audio_message'
-                            ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                            : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                        }`}
-                        style={
-                          evsStudentTab === 'audio_message'
-                            ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                            : undefined
-                        }
+                      <EditableButtonControl
+                        buttonId="evs_tab_audio_message"
+                        section="EVS"
+                        defaultLabel="Audio Message"
                       >
-                        Audio Message
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={evsStudentTab === 'audio_message'}
+                            onClick={() => setEvsStudentTab('audio_message')}
+                            className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
+                              evsStudentTab === 'audio_message'
+                                ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                                : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                            }`}
+                            style={
+                              evsStudentTab === 'audio_message'
+                                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                                : undefined
+                            }
+                          >
+                            {label}
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     )}
                   </div>
                 )}
@@ -6753,21 +7007,30 @@ export default function Dashboard(props: DashboardProps) {
                                       {cleanTitle}
                                     </div>
                                     {item.file_path && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleOpenHubFile(
-                                            item.file_path as string,
-                                            cleanTitle,
-                                            item.storage_bucket
-                                          )
-                                        }
-                                        aria-label="View Guidelines"
-                                        className="shrink-0 inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                                      <EditableButtonControl
+                                        buttonId={`evs_instruction_${item.id}__view_guidelines`}
+                                        section="EVS"
+                                        pdfId={item.id}
+                                        defaultLabel="View Guidelines"
                                       >
-                                        <Eye className="w-3.5 h-3.5 shrink-0" />
-                                        <span>View Guidelines</span>
-                                      </button>
+                                        {(label) => (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleOpenHubFile(
+                                                item.file_path as string,
+                                                cleanTitle,
+                                                item.storage_bucket
+                                              )
+                                            }
+                                            aria-label={label}
+                                            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                                          >
+                                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                                            <span>{label}</span>
+                                          </button>
+                                        )}
+                                      </EditableButtonControl>
                                     )}
                                   </div>
                                   {item.content && (
@@ -6778,15 +7041,24 @@ export default function Dashboard(props: DashboardProps) {
                                   )}
                                   {safeUrl && (
                                     <div className="pt-0.5">
-                                      <a
-                                        href={safeUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                      <EditableButtonControl
+                                        buttonId={`evs_instruction_${item.id}__open_link`}
+                                        section="EVS"
+                                        pdfId={item.id}
+                                        defaultLabel="Open Link"
                                       >
-                                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                        <span className="truncate max-w-[260px]">Open Link</span>
-                                      </a>
+                                        {(label) => (
+                                          <a
+                                            href={safeUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                          >
+                                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                            <span className="truncate max-w-[260px]">{label}</span>
+                                          </a>
+                                        )}
+                                      </EditableButtonControl>
                                     </div>
                                   )}
                                 </div>
@@ -6815,15 +7087,23 @@ export default function Dashboard(props: DashboardProps) {
                             </div>
                             {orderedEvsFileItems.length > evsFilesVisibleCount && (
                               <div className="flex justify-center pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
-                                  }
-                                  className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                                <EditableButtonControl
+                                  buttonId="evs_load_more_pdfs"
+                                  section="EVS"
+                                  defaultLabel="Load More PDFs"
                                 >
-                                  Load More PDFs ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
-                                </button>
+                                  {(label) => (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
+                                      }
+                                      className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                                    >
+                                      {label} ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
+                                    </button>
+                                  )}
+                                </EditableButtonControl>
                               </div>
                             )}
                           </>
@@ -6908,48 +7188,80 @@ export default function Dashboard(props: DashboardProps) {
                         {evsInstructionFile &&
                           (evsInstructionFile.type === 'application/pdf' ||
                             evsInstructionFile.name.toLowerCase().endsWith('.pdf')) && (
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
-                              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="evs_preview_pdf"
+                              section="EVS"
+                              defaultLabel="Preview PDF"
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Preview PDF</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
+                                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         {evsInstructionFile && (
-                          <button
-                            type="button"
-                            onClick={() => setEvsInstructionFile(null)}
-                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="evs_clear_file"
+                            section="EVS"
+                            defaultLabel="Clear File"
                           >
-                            Clear File
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setEvsInstructionFile(null)}
+                                className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
                         {editingEvsId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingEvsId(null);
-                              setEvsTitle('');
-                              setEvsContent('');
-                              setEvsLink('');
-                              setEvsInstructionFile(null);
-                            }}
-                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="evs_cancel_instruction"
+                            section="EVS"
+                            defaultLabel="Cancel"
                           >
-                            Cancel
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEvsId(null);
+                                  setEvsTitle('');
+                                  setEvsContent('');
+                                  setEvsLink('');
+                                  setEvsInstructionFile(null);
+                                }}
+                                className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
-                        <button
-                          type="submit"
-                          disabled={evsSaving}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                          style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                        <EditableButtonControl
+                          buttonId={editingEvsId ? 'evs_save_instruction' : 'evs_publish_instruction'}
+                          section="EVS"
+                          defaultLabel={editingEvsId ? 'Save' : 'Publish'}
                         >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>{evsSaving ? 'Saving...' : editingEvsId ? 'Save' : 'Publish'}</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="submit"
+                              disabled={evsSaving}
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{evsSaving ? 'Saving...' : label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </form>
 
@@ -7017,35 +7329,53 @@ export default function Dashboard(props: DashboardProps) {
                               )}
                               {safeUrl && (
                                 <div className="pt-0.5">
-                                  <a
-                                    href={safeUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                  <EditableButtonControl
+                                    buttonId={`evs_instruction_${item.id}__open_link`}
+                                    section="EVS"
+                                    pdfId={item.id}
+                                    defaultLabel="Open Link"
                                   >
-                                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                    <span className="truncate max-w-[260px]">Open Link</span>
-                                  </a>
+                                    {(label) => (
+                                      <a
+                                        href={safeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#2563EB] dark:text-[#60A5FA] hover:border-[#2563EB] transition-colors"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate max-w-[260px]">{label}</span>
+                                      </a>
+                                    )}
+                                  </EditableButtonControl>
                                 </div>
                               )}
                               {item.file_path && (
                                 <div className="pt-0.5 flex flex-wrap items-center justify-end gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleOpenHubFile(
-                                        item.file_path as string,
-                                        stripPdfExtension(item.display_title || item.title) ||
-                                          'EVS Guidelines',
-                                        item.storage_bucket
-                                      )
-                                    }
-                                    aria-label="View Guidelines"
-                                    className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                                  <EditableButtonControl
+                                    buttonId={`evs_instruction_${item.id}__view_guidelines`}
+                                    section="EVS"
+                                    pdfId={item.id}
+                                    defaultLabel="View Guidelines"
                                   >
-                                    <Eye className="w-3.5 h-3.5 shrink-0" />
-                                    <span>View Guidelines</span>
-                                  </button>
+                                    {(label) => (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenHubFile(
+                                            item.file_path as string,
+                                            stripPdfExtension(item.display_title || item.title) ||
+                                              'EVS Guidelines',
+                                            item.storage_bucket
+                                          )
+                                        }
+                                        aria-label={label}
+                                        className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                                      >
+                                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{label}</span>
+                                      </button>
+                                    )}
+                                  </EditableButtonControl>
                                 </div>
                               )}
                             </div>
@@ -7118,33 +7448,57 @@ export default function Dashboard(props: DashboardProps) {
                         {evsFile &&
                           (evsFile.type === 'application/pdf' ||
                             evsFile.name.toLowerCase().endsWith('.pdf')) && (
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewLocalHubFile(evsFile)}
-                              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="evs_preview_pdf"
+                              section="EVS"
+                              defaultLabel="Preview PDF"
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Preview PDF</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewLocalHubFile(evsFile)}
+                                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           )}
                         {evsFile && (
-                          <button
-                            type="button"
-                            onClick={() => setEvsFile(null)}
-                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="evs_clear_file"
+                            section="EVS"
+                            defaultLabel="Clear File"
                           >
-                            Clear File
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setEvsFile(null)}
+                                className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
-                        <button
-                          type="submit"
-                          disabled={evsSaving}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                          style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                        <EditableButtonControl
+                          buttonId="evs_publish_file"
+                          section="EVS"
+                          defaultLabel="Publish"
                         >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{evsSaving ? 'Saving...' : 'Publish'}</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="submit"
+                              disabled={evsSaving}
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>{evsSaving ? 'Saving...' : label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </form>
 
@@ -7157,23 +7511,39 @@ export default function Dashboard(props: DashboardProps) {
                         </span>
                         {hasEvsOrderChanges && (
                           <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setDraftEvsPdfOrder(null)}
-                              disabled={savingEvsOrder}
-                              className="px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="evs_reset_order"
+                              section="EVS"
+                              defaultLabel="Reset"
                             >
-                              Reset
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleSaveEvsOrder()}
-                              disabled={savingEvsOrder}
-                              className="inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-[12px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer disabled:opacity-60"
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => setDraftEvsPdfOrder(null)}
+                                  disabled={savingEvsOrder}
+                                  className="px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                >
+                                  {label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                            <EditableButtonControl
+                              buttonId="evs_save_order"
+                              section="EVS"
+                              defaultLabel="SAVE ORDER"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{savingEvsOrder ? 'Saving...' : 'SAVE ORDER'}</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveEvsOrder()}
+                                  disabled={savingEvsOrder}
+                                  className="inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-[12px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer disabled:opacity-60"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{savingEvsOrder ? 'Saving...' : label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         )}
                       </div>
@@ -7241,15 +7611,23 @@ export default function Dashboard(props: DashboardProps) {
                         </div>
                         {orderedEvsFileItems.length > evsFilesVisibleCount && (
                           <div className="flex justify-center pt-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
-                              }
-                              className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                            <EditableButtonControl
+                              buttonId="evs_load_more_pdfs"
+                              section="EVS"
+                              defaultLabel="Load More PDFs"
                             >
-                              Load More PDFs ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
+                                  }
+                                  className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
+                                >
+                                  {label} ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         )}
                       </>
@@ -7285,32 +7663,41 @@ export default function Dashboard(props: DashboardProps) {
                   ].map((tab) => {
                     const isActive = examTab === tab.id;
                     return (
-                      <button
+                      <EditableButtonControl
                         key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        onClick={() => {
-                          setExamTab(tab.id);
-                          setEditingExamId(null);
-                          setExamTitle('');
-                          setExamNotes('');
-                          setExamFile(null);
-                          setExamFeedback(null);
-                        }}
-                        className={`px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center ${
-                          isActive
-                            ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
-                            : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
-                        }`}
-                        style={
-                          isActive
-                            ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
-                            : undefined
-                        }
+                        buttonId={`exam_tab_${tab.id}`}
+                        section="Examination"
+                        defaultLabel={tab.label}
+                        wrapperClassName="flex items-center gap-1 min-w-0"
                       >
-                        {tab.label}
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              setExamTab(tab.id);
+                              setEditingExamId(null);
+                              setExamTitle('');
+                              setExamNotes('');
+                              setExamFile(null);
+                              setExamFeedback(null);
+                            }}
+                            className={`flex-1 min-w-0 px-3 py-2 rounded-lg text-[12.5px] font-bold transition-all cursor-pointer text-center truncate ${
+                              isActive
+                                ? 'text-white shadow-[0_4px_12px_rgba(124,58,237,0.35)]'
+                                : 'text-[#0F172A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                            }`}
+                            style={
+                              isActive
+                                ? { background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }
+                                : undefined
+                            }
+                          >
+                            {label}
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     );
                   })}
                 </div>
@@ -7385,48 +7772,80 @@ export default function Dashboard(props: DashboardProps) {
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       {examFile && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handlePreviewLocalHubFile(examFile)}
-                            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                          <EditableButtonControl
+                            buttonId="exam_preview_pdf"
+                            section="Examination"
+                            defaultLabel="Preview PDF"
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Preview PDF</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setExamFile(null)}
-                            className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewLocalHubFile(examFile)}
+                                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId="exam_clear_pdf"
+                            section="Examination"
+                            defaultLabel="Clear PDF"
                           >
-                            Clear PDF
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => setExamFile(null)}
+                                className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         </>
                       )}
                       {editingExamId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingExamId(null);
-                            setExamTitle('');
-                            setExamNotes('');
-                            setExamFile(null);
-                          }}
-                          className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="exam_cancel_edit"
+                          section="Examination"
+                          defaultLabel="Cancel"
                         >
-                          Cancel
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingExamId(null);
+                                setExamTitle('');
+                                setExamNotes('');
+                                setExamFile(null);
+                              }}
+                              className="px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              {label}
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       )}
-                      <button
-                        type="submit"
-                        disabled={examSaving}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                        style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                      <EditableButtonControl
+                        buttonId={editingExamId ? 'exam_update_timetable' : 'exam_publish_timetable'}
+                        section="Examination"
+                        defaultLabel={editingExamId ? 'Update' : 'Publish'}
                       >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>
-                          {examSaving ? 'Saving...' : editingExamId ? 'Update' : 'Publish'}
-                        </span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="submit"
+                            disabled={examSaving}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {examSaving ? 'Saving...' : label}
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   </form>
                 )}
@@ -7613,48 +8032,72 @@ export default function Dashboard(props: DashboardProps) {
                     </div>
 
                     {isAdmin && (
-                      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066]">
-                        <button
-                          type="button"
-                          onClick={() => setSubjectsSubTab('list')}
-                          className={`px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
-                            subjectsSubTab === 'list'
-                              ? 'bg-[#7C3AED] text-white shadow-sm'
-                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-                          }`}
+                      <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066]">
+                        <EditableButtonControl
+                          buttonId="subjects_subtab_list"
+                          section="Subjects"
+                          defaultLabel="Subjects"
                         >
-                          Subjects
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSubjectsSubTab('manage');
-                            setSubjectCatalogFeedback(null);
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
-                            subjectsSubTab === 'manage'
-                              ? 'bg-[#7C3AED] text-white shadow-sm'
-                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-                          }`}
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => setSubjectsSubTab('list')}
+                              className={`px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                                subjectsSubTab === 'list'
+                                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                                  : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          )}
+                        </EditableButtonControl>
+                        <EditableButtonControl
+                          buttonId="subjects_subtab_manage"
+                          section="Subjects"
+                          defaultLabel="Manage Subjects"
                         >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          <span>Manage Subjects</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSubjectsSubTab('pdf_compress');
-                            setSubjectCatalogFeedback(null);
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
-                            subjectsSubTab === 'pdf_compress'
-                              ? 'bg-[#7C3AED] text-white shadow-sm'
-                              : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-                          }`}
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubjectsSubTab('manage');
+                                setSubjectCatalogFeedback(null);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                                subjectsSubTab === 'manage'
+                                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                                  : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
+                        <EditableButtonControl
+                          buttonId="subjects_subtab_pdf_compress"
+                          section="Subjects"
+                          defaultLabel="Compress Old PDFs"
                         >
-                          <Archive className="w-3.5 h-3.5" />
-                          <span>Compress Old PDFs</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubjectsSubTab('pdf_compress');
+                                setSubjectCatalogFeedback(null);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-bold transition-colors cursor-pointer ${
+                                subjectsSubTab === 'pdf_compress'
+                                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                                  : 'text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                              }`}
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>{label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     )}
                   </div>
@@ -7714,18 +8157,27 @@ export default function Dashboard(props: DashboardProps) {
                             ))}
                           </select>
                           <div className="sm:col-span-3 flex items-center justify-end gap-2">
-                            <button
-                              type="submit"
-                              disabled={subjectCatalogSaving}
-                              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-                              style={{
-                                background:
-                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                              }}
+                            <EditableButtonControl
+                              buttonId="subjects_add_subject"
+                              section="Subjects"
+                              defaultLabel="Add Subject"
+                              wrapperClassName="w-full sm:w-auto flex items-center gap-1"
                             >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>{subjectCatalogSaving ? 'Adding...' : 'Add Subject'}</span>
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="submit"
+                                  disabled={subjectCatalogSaving}
+                                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                  style={{
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>{subjectCatalogSaving ? 'Adding...' : label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -7791,22 +8243,38 @@ export default function Dashboard(props: DashboardProps) {
                                       ))}
                                     </select>
                                     <div className="sm:col-span-3 flex items-center justify-end gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={subjectCatalogSaving}
-                                        onClick={() => void handleSaveEditedSubject(subject.id)}
-                                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                      <EditableButtonControl
+                                        buttonId="subjects_edit_save"
+                                        section="Subjects"
+                                        defaultLabel="Save"
                                       >
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>Save</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingSubjectId(null)}
-                                        className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                        {(label) => (
+                                          <button
+                                            type="button"
+                                            disabled={subjectCatalogSaving}
+                                            onClick={() => void handleSaveEditedSubject(subject.id)}
+                                            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                                          >
+                                            <Check className="w-3.5 h-3.5" />
+                                            <span>{label}</span>
+                                          </button>
+                                        )}
+                                      </EditableButtonControl>
+                                      <EditableButtonControl
+                                        buttonId="subjects_edit_cancel"
+                                        section="Subjects"
+                                        defaultLabel="Cancel"
                                       >
-                                        Cancel
-                                      </button>
+                                        {(label) => (
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingSubjectId(null)}
+                                            className="h-8 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 cursor-pointer"
+                                          >
+                                            {label}
+                                          </button>
+                                        )}
+                                      </EditableButtonControl>
                                     </div>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2">
@@ -7854,36 +8322,60 @@ export default function Dashboard(props: DashboardProps) {
                                   </div>
 
                                   <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenSubject(subject.id)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                    <EditableButtonControl
+                                      buttonId="subjects_manage_open"
+                                      section="Subjects"
+                                      defaultLabel="Open"
                                     >
-                                      <span>Open</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingSubjectId(subject.id);
-                                        setEditSubjectName(subject.name);
-                                        setEditSubjectIconKey(subject.iconKey);
-                                        setEditSubjectGradient(subject.gradient);
-                                        setSubjectCatalogFeedback(null);
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenSubject(subject.id)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                        >
+                                          <span>{label}</span>
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
+                                    <EditableButtonControl
+                                      buttonId="subjects_manage_edit"
+                                      section="Subjects"
+                                      defaultLabel="Edit"
                                     >
-                                      <Pencil className="w-3 h-3 text-[#7C3AED]" />
-                                      <span>Edit</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={subjectCatalogSaving || subjectsCatalog.length <= 1}
-                                      onClick={() => void handleDeleteSubject(subject)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-bold text-[#DC2626] cursor-pointer disabled:opacity-45"
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingSubjectId(subject.id);
+                                            setEditSubjectName(subject.name);
+                                            setEditSubjectIconKey(subject.iconKey);
+                                            setEditSubjectGradient(subject.gradient);
+                                            setSubjectCatalogFeedback(null);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+                                        >
+                                          <Pencil className="w-3 h-3 text-[#7C3AED]" />
+                                          <span>{label}</span>
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
+                                    <EditableButtonControl
+                                      buttonId="subjects_manage_delete"
+                                      section="Subjects"
+                                      defaultLabel="Delete"
                                     >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>Delete</span>
-                                    </button>
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          disabled={subjectCatalogSaving || subjectsCatalog.length <= 1}
+                                          onClick={() => void handleDeleteSubject(subject)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-bold text-[#DC2626] cursor-pointer disabled:opacity-45"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>{label}</span>
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
                                   </div>
                                 </div>
                               )}
@@ -7899,40 +8391,60 @@ export default function Dashboard(props: DashboardProps) {
                           subject.gradient.includes('#FACC15') ||
                           subject.id === 'physical-education';
                         return (
-                          <button
+                          <EditableButtonControl
                             key={subject.id}
-                            type="button"
-                            onClick={() => handleOpenSubject(subject.id)}
-                            className={`group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden ${
-                              isYellow ? 'text-[#0F172A]' : 'text-white'
-                            }`}
-                            style={{ background: subject.gradient }}
+                            buttonId={`subjects_card_${subject.id}`}
+                            section="Subjects"
+                            defaultLabel={subject.name}
+                            wrapperClassName="relative block"
+                            pencilClassName="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-slate-300/90 bg-white/95 text-slate-700 hover:text-indigo-700 hover:bg-white shadow-sm transition cursor-pointer"
                           >
-                            <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
-                            <span
-                              className={`text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight ${
-                                isYellow ? 'text-[#0F172A]' : 'text-white'
-                              }`}
-                            >
-                              {subject.name}
-                            </span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenSubject(subject.id)}
+                                className={`group w-full rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden ${
+                                  isYellow ? 'text-[#0F172A]' : 'text-white'
+                                }`}
+                                style={{ background: subject.gradient }}
+                              >
+                                <SubjectCardLogo iconKey={subject.iconKey} size="sm" />
+                                <span
+                                  className={`text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight ${
+                                    isYellow ? 'text-[#0F172A]' : 'text-white'
+                                  }`}
+                                >
+                                  {label}
+                                </span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         );
                       })}
-                      <button
-                        type="button"
-                        onClick={() => handleSelectNav('evs_project')}
-                        className="group rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden text-white"
-                        style={{
-                          background:
-                            'linear-gradient(135deg, #059669 0%, #047857 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId="subjects_card_evs_project"
+                        section="EVS"
+                        defaultLabel="EVS Project"
+                        wrapperClassName="relative block"
+                        pencilClassName="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-slate-300/90 bg-white/95 text-slate-700 hover:text-indigo-700 hover:bg-white shadow-sm transition cursor-pointer"
                       >
-                        <SubjectLogo iconKey="evs" size="sm" />
-                        <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
-                          EVS Project
-                        </span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectNav('evs_project')}
+                            className="group w-full rounded-xl px-3 py-4 flex items-center gap-2.5 text-left shadow-sm hover:brightness-105 cursor-pointer overflow-hidden text-white"
+                            style={{
+                              background:
+                                'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                            }}
+                          >
+                            <SubjectLogo iconKey="evs" size="sm" />
+                            <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
+                              {label}
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   )}
                 </section>
@@ -8018,34 +8530,60 @@ export default function Dashboard(props: DashboardProps) {
 
                   {isAdmin ? (
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectNav('live_announcement')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="announcements_live_announcement"
+                        section="Announcements"
+                        defaultLabel="Live Announcement"
                       >
-                        <Radio className="w-3.5 h-3.5" />
-                        <span>Live Announcement</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowDraftsSection((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectNav('live_announcement')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                          >
+                            <Radio className="w-3.5 h-3.5" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
+                      <EditableButtonControl
+                        buttonId="announcements_saved_drafts"
+                        section="Announcements"
+                        defaultLabel="Saved Drafts"
                       >
-                        <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
-                        <span>Saved Drafts ({contentDrafts.length})</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={() => setShowDraftsSection((prev) => !prev)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+                          >
+                            <Bookmark className="w-3.5 h-3.5 text-[#7C3AED]" />
+                            <span>
+                              {label} ({contentDrafts.length})
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     </div>
                   ) : (
                     isApprovedStudent &&
                     unreadApprovedAnnouncements.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleMarkAllAnnouncementsAsRead}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#7C3AED]/50 cursor-pointer"
+                      <EditableButtonControl
+                        buttonId="announcements_mark_all_read"
+                        section="Announcements"
+                        defaultLabel="Mark all as read"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Mark all as read</span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="button"
+                            onClick={handleMarkAllAnnouncementsAsRead}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#7C3AED]/50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{label}</span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                     )
                   )}
                 </div>
@@ -8112,18 +8650,26 @@ export default function Dashboard(props: DashboardProps) {
                             </button>
                           )}
                         </div>
-                        <button
-                          type="submit"
-                          disabled={publishingAnnouncement}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-                          style={{
-                            background:
-                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                          }}
+                        <EditableButtonControl
+                          buttonId="announcements_publish"
+                          section="Announcements"
+                          defaultLabel="PUBLISH"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>{publishingAnnouncement ? 'Publishing...' : 'PUBLISH'}</span>
-                        </button>
+                          {(label) => (
+                            <button
+                              type="submit"
+                              disabled={publishingAnnouncement}
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                              style={{
+                                background:
+                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                              }}
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{publishingAnnouncement ? 'Publishing...' : label}</span>
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       </div>
                     </form>
 
@@ -8214,26 +8760,42 @@ export default function Dashboard(props: DashboardProps) {
                                         minRows={2}
                                       />
                                       <div className="flex flex-wrap items-center gap-2">
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleSaveDraftEdit(draft.id)}
-                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                                          style={{
-                                            background:
-                                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                          }}
+                                        <EditableButtonControl
+                                          buttonId="announcements_draft_save"
+                                          section="Announcements"
+                                          defaultLabel="Save Draft"
                                         >
-                                          Save Draft
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => setEditingDraftId(null)}
-                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleSaveDraftEdit(draft.id)}
+                                              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                              style={{
+                                                background:
+                                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                              }}
+                                            >
+                                              {label}
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
+                                        <EditableButtonControl
+                                          buttonId="announcements_draft_cancel"
+                                          section="Announcements"
+                                          defaultLabel="Cancel"
                                         >
-                                          Cancel
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => setEditingDraftId(null)}
+                                              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                            >
+                                              {label}
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       </div>
                                     </div>
                                   ) : (
@@ -8260,42 +8822,66 @@ export default function Dashboard(props: DashboardProps) {
                                         </div>
                                       )}
                                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleStartPublishDraft(draft)}
-                                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                                          style={{
-                                            background:
-                                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                          }}
+                                        <EditableButtonControl
+                                          buttonId="announcements_draft_publish_now"
+                                          section="Announcements"
+                                          defaultLabel="Publish Now"
                                         >
-                                          <Send className="w-3 h-3" />
-                                          <span>Publish Now</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => {
-                                            setEditingDraftId(draft.id);
-                                            setDraftEditTitle(draft.title);
-                                            setDraftEditContent(draft.content);
-                                            setDraftEditAnnouncement(draft.announcement_message);
-                                          }}
-                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleStartPublishDraft(draft)}
+                                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                              style={{
+                                                background:
+                                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                              }}
+                                            >
+                                              <Send className="w-3 h-3" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
+                                        <EditableButtonControl
+                                          buttonId="announcements_draft_edit"
+                                          section="Announcements"
+                                          defaultLabel="Edit"
                                         >
-                                          <Pencil className="w-3 h-3" />
-                                          <span>Edit</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleDiscardDraft(draft)}
-                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => {
+                                                setEditingDraftId(draft.id);
+                                                setDraftEditTitle(draft.title);
+                                                setDraftEditContent(draft.content);
+                                                setDraftEditAnnouncement(draft.announcement_message);
+                                              }}
+                                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
+                                        <EditableButtonControl
+                                          buttonId="announcements_draft_discard"
+                                          section="Announcements"
+                                          defaultLabel="Discard"
                                         >
-                                          <Trash2 className="w-3 h-3" />
-                                          <span>Discard</span>
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleDiscardDraft(draft)}
+                                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       </div>
                                     </>
                                   )}
@@ -8344,34 +8930,58 @@ export default function Dashboard(props: DashboardProps) {
                                 minRows={2}
                               />
                               <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleApproveAnnouncement(item)}
-                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-                                  style={{
-                                    background:
-                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                  }}
+                                <EditableButtonControl
+                                  buttonId="announcements_pending_publish"
+                                  section="Announcements"
+                                  defaultLabel="PUBLISH"
                                 >
-                                  PUBLISH
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleRejectAnnouncement(item.id)}
-                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-60"
+                                  {(label) => (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleApproveAnnouncement(item)}
+                                      className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                      style={{
+                                        background:
+                                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                      }}
+                                    >
+                                      {label}
+                                    </button>
+                                  )}
+                                </EditableButtonControl>
+                                <EditableButtonControl
+                                  buttonId="announcements_pending_reject"
+                                  section="Announcements"
+                                  defaultLabel="REJECT"
                                 >
-                                  REJECT
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleDeleteAnnouncement(item)}
-                                  className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-60"
+                                  {(label) => (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleRejectAnnouncement(item.id)}
+                                      className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer disabled:opacity-60"
+                                    >
+                                      {label}
+                                    </button>
+                                  )}
+                                </EditableButtonControl>
+                                <EditableButtonControl
+                                  buttonId="announcements_pending_delete"
+                                  section="Announcements"
+                                  defaultLabel="DELETE"
                                 >
-                                  DELETE
-                                </button>
+                                  {(label) => (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDeleteAnnouncement(item)}
+                                      className="px-4 py-1.5 rounded-full text-[12px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-60"
+                                    >
+                                      {label}
+                                    </button>
+                                  )}
+                                </EditableButtonControl>
                               </div>
                             </div>
                           );
@@ -8450,52 +9060,84 @@ export default function Dashboard(props: DashboardProps) {
                                         />
                                       </label>
                                       {item.attachment_path && !removeEditAnnouncementFile && !editAnnouncementFile && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setRemoveEditAnnouncementFile(true)}
-                                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer"
+                                        <EditableButtonControl
+                                          buttonId="announcements_edit_remove_attachment"
+                                          section="Announcements"
+                                          defaultLabel="Remove Attachment"
                                         >
-                                          Remove Attachment
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() => setRemoveEditAnnouncementFile(true)}
+                                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[#EF4444] cursor-pointer"
+                                            >
+                                              {label}
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       )}
                                       {editAnnouncementFile && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditAnnouncementFile(null)}
-                                          className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] cursor-pointer"
+                                        <EditableButtonControl
+                                          buttonId="announcements_edit_clear_file"
+                                          section="Announcements"
+                                          defaultLabel="Clear File"
                                         >
-                                          Clear File
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditAnnouncementFile(null)}
+                                              className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] cursor-pointer"
+                                            >
+                                              {label}
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       )}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleSaveEditedAnnouncement(item)
-                                        }
-                                        className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                                        style={{
-                                          background:
-                                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                        }}
+                                      <EditableButtonControl
+                                        buttonId="announcements_edit_save"
+                                        section="Announcements"
+                                        defaultLabel="SAVE"
                                       >
-                                        SAVE
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => {
-                                          setEditingAnnouncementId(null);
-                                          setEditAnnouncementText('');
-                                          setEditAnnouncementFile(null);
-                                          setRemoveEditAnnouncementFile(false);
-                                        }}
-                                        className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                        {(label) => (
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() =>
+                                              handleSaveEditedAnnouncement(item)
+                                            }
+                                            className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                                            style={{
+                                              background:
+                                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                            }}
+                                          >
+                                            {label}
+                                          </button>
+                                        )}
+                                      </EditableButtonControl>
+                                      <EditableButtonControl
+                                        buttonId="announcements_edit_cancel"
+                                        section="Announcements"
+                                        defaultLabel="CANCEL"
                                       >
-                                        CANCEL
-                                      </button>
+                                        {(label) => (
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => {
+                                              setEditingAnnouncementId(null);
+                                              setEditAnnouncementText('');
+                                              setEditAnnouncementFile(null);
+                                              setRemoveEditAnnouncementFile(false);
+                                            }}
+                                            className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                                          >
+                                            {label}
+                                          </button>
+                                        )}
+                                      </EditableButtonControl>
                                     </div>
                                   </div>
                                 ) : (
@@ -8517,34 +9159,50 @@ export default function Dashboard(props: DashboardProps) {
                                             {item.attachment_name || 'Attachment'}
                                           </span>
                                         </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleOpenHubFile(
-                                              item.attachment_path!,
-                                              item.attachment_name || 'Attachment',
-                                              item.attachment_bucket
-                                            )
-                                          }
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                                        <EditableButtonControl
+                                          buttonId={`announcements_managed_${item.id}__view`}
+                                          section="Announcements"
+                                          defaultLabel="View"
                                         >
-                                          <Eye className="w-3 h-3 text-[#7C3AED]" />
-                                          <span>View</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            downloadHubFile(
-                                              item.attachment_path!,
-                                              item.attachment_name || 'Attachment',
-                                              item.attachment_bucket
-                                            )
-                                          }
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleOpenHubFile(
+                                                  item.attachment_path!,
+                                                  item.attachment_name || 'Attachment',
+                                                  item.attachment_bucket
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                                            >
+                                              <Eye className="w-3 h-3 text-[#7C3AED]" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
+                                        <EditableButtonControl
+                                          buttonId={`announcements_managed_${item.id}__download`}
+                                          section="Announcements"
+                                          defaultLabel="Download"
                                         >
-                                          <Download className="w-3 h-3" />
-                                          <span>Download</span>
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                downloadHubFile(
+                                                  item.attachment_path!,
+                                                  item.attachment_name || 'Attachment',
+                                                  item.attachment_bucket
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                                            >
+                                              <Download className="w-3 h-3" />
+                                              <span>{label}</span>
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       </div>
                                     )}
                                   </>
@@ -8552,44 +9210,72 @@ export default function Dashboard(props: DashboardProps) {
 
                                 {!isEditingThis && (
                                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() =>
+                                    <EditableButtonControl
+                                      buttonId={
                                         isRevoked
-                                          ? handleApproveAgainAnnouncement(item)
-                                          : handleRevokeAnnouncement(item.id)
+                                          ? 'announcements_managed_publish'
+                                          : 'announcements_managed_published_hide'
                                       }
-                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-45"
-                                      style={{
-                                        background: isRevoked
-                                          ? 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)'
-                                          : 'linear-gradient(90deg, #059669 0%, #10B981 100%)',
-                                      }}
+                                      section="Announcements"
+                                      defaultLabel={isRevoked ? 'PUBLISH' : 'PUBLISHED (HIDE)'}
                                     >
-                                      {isRevoked ? 'PUBLISH' : 'PUBLISHED (HIDE)'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => {
-                                        setEditingAnnouncementId(item.id);
-                                        setEditAnnouncementText(item.message);
-                                        setEditAnnouncementFile(null);
-                                        setRemoveEditAnnouncementFile(false);
-                                      }}
-                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-60"
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            isRevoked
+                                              ? handleApproveAgainAnnouncement(item)
+                                              : handleRevokeAnnouncement(item.id)
+                                          }
+                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer disabled:opacity-45"
+                                          style={{
+                                            background: isRevoked
+                                              ? 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)'
+                                              : 'linear-gradient(90deg, #059669 0%, #10B981 100%)',
+                                          }}
+                                        >
+                                          {label}
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
+                                    <EditableButtonControl
+                                      buttonId="announcements_managed_edit"
+                                      section="Announcements"
+                                      defaultLabel="EDIT"
                                     >
-                                      EDIT
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => handleDeleteAnnouncement(item)}
-                                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-45"
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => {
+                                            setEditingAnnouncementId(item.id);
+                                            setEditAnnouncementText(item.message);
+                                            setEditAnnouncementFile(null);
+                                            setRemoveEditAnnouncementFile(false);
+                                          }}
+                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer disabled:opacity-60"
+                                        >
+                                          {label}
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
+                                    <EditableButtonControl
+                                      buttonId="announcements_managed_delete"
+                                      section="Announcements"
+                                      defaultLabel="DELETE"
                                     >
-                                      DELETE
-                                    </button>
+                                      {(label) => (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleDeleteAnnouncement(item)}
+                                          className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-45"
+                                        >
+                                          {label}
+                                        </button>
+                                      )}
+                                    </EditableButtonControl>
                                   </div>
                                 )}
                               </div>
@@ -8669,34 +9355,28 @@ export default function Dashboard(props: DashboardProps) {
                                   {item.attachment_name || 'Attachment'}
                                 </span>
                               </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleOpenHubFile(
-                                    item.attachment_path!,
-                                    item.attachment_name || 'Attachment',
-                                    item.attachment_bucket
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                              <EditableButtonControl
+                                buttonId={`announcements_student_${item.id}__view_attachment`}
+                                section="Announcements"
+                                defaultLabel="View Attachment"
                               >
-                                <Eye className="w-3 h-3 text-[#7C3AED]" />
-                                <span>View Attachment</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  downloadHubFile(
-                                    item.attachment_path!,
-                                    item.attachment_name || 'Attachment',
-                                    item.attachment_bucket
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Download</span>
-                              </button>
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenHubFile(
+                                        item.attachment_path!,
+                                        item.attachment_name || 'Attachment',
+                                        item.attachment_bucket
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3 text-[#7C3AED]" />
+                                    <span>{label}</span>
+                                  </button>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           )}
                         </div>
@@ -8736,19 +9416,27 @@ export default function Dashboard(props: DashboardProps) {
                       </div>
                     </div>
                   </div>
-                  <a
-                    href="https://myaccount.somaiya.edu/#/login"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-bold text-white shrink-0"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                    }}
+                  <EditableButtonControl
+                    buttonId="svv_open_official_portal"
+                    section="Somaiya SVV Login"
+                    defaultLabel="Open Official Portal"
                   >
-                    <span>Open Official Portal</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </a>
+                    {(label) => (
+                      <a
+                        href="https://myaccount.somaiya.edu/#/login"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-bold text-white shrink-0"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      >
+                        <span>{label}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </a>
+                    )}
+                  </EditableButtonControl>
                 </div>
               </section>
             ) : activeTab === 'queries' ? (
@@ -8851,15 +9539,23 @@ export default function Dashboard(props: DashboardProps) {
                       }}
                     />
 
-                    <button
-                      type="button"
-                      disabled={isSuperAdmin && !resolvedTargetQueryGlobal}
-                      onClick={() => headerAttachInputRef.current?.click()}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer disabled:opacity-50"
+                    <EditableButtonControl
+                      buttonId="doubt_desk_attachment_btn"
+                      section="Doubt Desk"
+                      defaultLabel="Attachment (JPG / PNG / PDF)"
                     >
-                      <Paperclip className="w-4 h-4 text-[#7C3AED]" />
-                      <span>Attachment (JPG / PNG / PDF)</span>
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          disabled={isSuperAdmin && !resolvedTargetQueryGlobal}
+                          onClick={() => headerAttachInputRef.current?.click()}
+                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Paperclip className="w-4 h-4 text-[#7C3AED]" />
+                          <span>{label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
 
                     {activeComposerFile && (
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#7C3AED]/12 border border-[#7C3AED]/30 text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] max-w-[240px]">
@@ -9197,37 +9893,53 @@ export default function Dashboard(props: DashboardProps) {
                                       )}
                                       <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5">
                                         {!hasReply && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setEditingDoubtAttachment({
-                                                queryId: q.id,
-                                                file: null,
-                                              })
-                                            }
-                                            className="inline-flex items-center gap-1 text-[10.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
+                                          <EditableButtonControl
+                                            buttonId="doubt_desk_add_attachment"
+                                            section="Doubt Desk"
+                                            defaultLabel="Add Attachment"
                                           >
-                                            <Plus className="w-3 h-3" />
-                                            <span>Add Attachment</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditingDoubtAttachment({
+                                                    queryId: q.id,
+                                                    file: null,
+                                                  })
+                                                }
+                                                className="inline-flex items-center gap-1 text-[10.5px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
+                                              >
+                                                <Plus className="w-3 h-3" />
+                                                <span>{label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         )}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setActiveReplyQueryId(q.id);
-                                            window.setTimeout(
-                                              () => adminReplyInputRef.current?.focus(),
-                                              20
-                                            );
-                                          }}
-                                          className={`text-[10.5px] font-bold cursor-pointer transition-colors ${
-                                            isTarget
-                                              ? 'text-[#7C3AED] dark:text-[#C4B5FD]'
-                                              : 'text-[#64748B] dark:text-slate-300 hover:text-[#7C3AED]'
-                                          }`}
+                                        <EditableButtonControl
+                                          buttonId={isTarget ? 'doubt_desk_replying_below' : 'doubt_desk_reply'}
+                                          section="Doubt Desk"
+                                          defaultLabel={isTarget ? 'Replying Below' : 'Reply'}
                                         >
-                                          {isTarget ? 'Replying Below' : 'Reply'}
-                                        </button>
+                                          {(label) => (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setActiveReplyQueryId(q.id);
+                                                window.setTimeout(
+                                                  () => adminReplyInputRef.current?.focus(),
+                                                  20
+                                                );
+                                              }}
+                                              className={`text-[10.5px] font-bold cursor-pointer transition-colors ${
+                                                isTarget
+                                                  ? 'text-[#7C3AED] dark:text-[#C4B5FD]'
+                                                  : 'text-[#64748B] dark:text-slate-300 hover:text-[#7C3AED]'
+                                              }`}
+                                            >
+                                              {label}
+                                            </button>
+                                          )}
+                                        </EditableButtonControl>
                                       </div>
                                     </div>
                                   </div>
@@ -9256,20 +9968,29 @@ export default function Dashboard(props: DashboardProps) {
                                               Nayan (You)
                                             </span>
                                             {!rep.attachment_path && !isAddingToThisReply && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setEditingDoubtAttachment({
-                                                    queryId: q.id,
-                                                    replyId: rep.id,
-                                                    file: null,
-                                                  })
-                                                }
-                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white cursor-pointer"
+                                              <EditableButtonControl
+                                                buttonId="doubt_desk_add_attachment"
+                                                section="Doubt Desk"
+                                                defaultLabel="Add Attachment"
+                                                pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
                                               >
-                                                <Plus className="w-2.5 h-2.5" />
-                                                <span>Add Attachment</span>
-                                              </button>
+                                                {(label) => (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setEditingDoubtAttachment({
+                                                        queryId: q.id,
+                                                        replyId: rep.id,
+                                                        file: null,
+                                                      })
+                                                    }
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white cursor-pointer"
+                                                  >
+                                                    <Plus className="w-2.5 h-2.5" />
+                                                    <span>{label}</span>
+                                                  </button>
+                                                )}
+                                              </EditableButtonControl>
                                             )}
                                           </div>
 
@@ -9309,22 +10030,40 @@ export default function Dashboard(props: DashboardProps) {
                                                 </label>
                                               </div>
                                               <div className="flex items-center justify-end gap-1.5">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setEditingDoubtAttachment(null)}
-                                                  className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                                <EditableButtonControl
+                                                  buttonId="doubt_desk_attachment_cancel"
+                                                  section="Doubt Desk"
+                                                  defaultLabel="Cancel"
+                                                  pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
                                                 >
-                                                  Cancel
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
-                                                  onClick={() => void handleSaveDoubtAttachmentEdit(q)}
-                                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                                  {(label) => (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setEditingDoubtAttachment(null)}
+                                                      className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                                    >
+                                                      {label}
+                                                    </button>
+                                                  )}
+                                                </EditableButtonControl>
+                                                <EditableButtonControl
+                                                  buttonId="doubt_desk_attachment_save"
+                                                  section="Doubt Desk"
+                                                  defaultLabel="Save"
+                                                  pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
                                                 >
-                                                  <Check className="w-3 h-3" />
-                                                  <span>{savingDoubtAttachment ? 'Saving...' : 'Save'}</span>
-                                                </button>
+                                                  {(label) => (
+                                                    <button
+                                                      type="button"
+                                                      disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
+                                                      onClick={() => void handleSaveDoubtAttachmentEdit(q)}
+                                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                                    >
+                                                      <Check className="w-3 h-3" />
+                                                      <span>{savingDoubtAttachment ? 'Saving...' : label}</span>
+                                                    </button>
+                                                  )}
+                                                </EditableButtonControl>
                                               </div>
                                             </div>
                                           ) : null}
@@ -9443,22 +10182,40 @@ export default function Dashboard(props: DashboardProps) {
                                               />
                                             </label>
                                             <div className="flex items-center justify-end gap-1.5">
-                                              <button
-                                                type="button"
-                                                onClick={() => setEditingDoubtAttachment(null)}
-                                                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                              <EditableButtonControl
+                                                buttonId="doubt_desk_attachment_cancel"
+                                                section="Doubt Desk"
+                                                defaultLabel="Cancel"
+                                                pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
                                               >
-                                                Cancel
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
-                                                onClick={() => void handleSaveDoubtAttachmentEdit(q)}
-                                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                                {(label) => (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setEditingDoubtAttachment(null)}
+                                                    className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                                                  >
+                                                    {label}
+                                                  </button>
+                                                )}
+                                              </EditableButtonControl>
+                                              <EditableButtonControl
+                                                buttonId="doubt_desk_attachment_save"
+                                                section="Doubt Desk"
+                                                defaultLabel="Save"
+                                                pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
                                               >
-                                                <Check className="w-3 h-3" />
-                                                <span>{savingDoubtAttachment ? 'Saving...' : 'Save'}</span>
-                                              </button>
+                                                {(label) => (
+                                                  <button
+                                                    type="button"
+                                                    disabled={savingDoubtAttachment || !editingDoubtAttachment.file}
+                                                    onClick={() => void handleSaveDoubtAttachmentEdit(q)}
+                                                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    <Check className="w-3 h-3" />
+                                                    <span>{savingDoubtAttachment ? 'Saving...' : label}</span>
+                                                  </button>
+                                                )}
+                                              </EditableButtonControl>
                                             </div>
                                           </div>
                                         </div>
@@ -9489,13 +10246,21 @@ export default function Dashboard(props: DashboardProps) {
                                   </strong>
                                 </span>
                                 {activeReplyQueryId && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setActiveReplyQueryId(null)}
-                                    className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] shrink-0 cursor-pointer hover:underline"
+                                  <EditableButtonControl
+                                    buttonId="doubt_desk_reply_reset"
+                                    section="Doubt Desk"
+                                    defaultLabel="Reset"
                                   >
-                                    Reset
-                                  </button>
+                                    {(label) => (
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveReplyQueryId(null)}
+                                        className="text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] shrink-0 cursor-pointer hover:underline"
+                                      >
+                                        {label}
+                                      </button>
+                                    )}
+                                  </EditableButtonControl>
                                 )}
                               </div>
                               <div className="flex items-end gap-2">
@@ -9529,22 +10294,30 @@ export default function Dashboard(props: DashboardProps) {
                                   placeholder={`Reply to ${activeStudentProfile?.full_name || 'student'}...`}
                                   className="flex-1 min-h-[40px] max-h-28 px-3.5 py-2.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] leading-snug text-[#0F172A] dark:text-white shadow-inner resize-none overflow-y-auto"
                                 />
-                                <button
-                                  type="submit"
-                                  disabled={replySubmittingId === resolvedTargetQuery.id}
-                                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
-                                  style={{
-                                    background:
-                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                  }}
+                                <EditableButtonControl
+                                  buttonId="doubt_desk_admin_send"
+                                  section="Doubt Desk"
+                                  defaultLabel="Send"
                                 >
-                                  <Send className="w-3.5 h-3.5" />
-                                  <span>
-                                    {replySubmittingId === resolvedTargetQuery.id
-                                      ? 'Sending...'
-                                      : 'Send'}
-                                  </span>
-                                </button>
+                                  {(label) => (
+                                    <button
+                                      type="submit"
+                                      disabled={replySubmittingId === resolvedTargetQuery.id}
+                                      className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
+                                      style={{
+                                        background:
+                                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                      }}
+                                    >
+                                      <Send className="w-3.5 h-3.5" />
+                                      <span>
+                                        {replySubmittingId === resolvedTargetQuery.id
+                                          ? 'Sending...'
+                                          : label}
+                                      </span>
+                                    </button>
+                                  )}
+                                </EditableButtonControl>
                               </div>
                             </form>
                           )}
@@ -9712,15 +10485,23 @@ export default function Dashboard(props: DashboardProps) {
                                               Nayan
                                             </span>
                                             {isLastReply && !q.reply_seen_at && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  handleDismissReplyNotification(q.id)
-                                                }
-                                                className="text-[10.5px] font-bold text-[#7C3AED] hover:underline cursor-pointer"
+                                              <EditableButtonControl
+                                                buttonId="doubt_desk_mark_read"
+                                                section="Doubt Desk"
+                                                defaultLabel="Mark Read"
                                               >
-                                                Mark Read
-                                              </button>
+                                                {(label) => (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleDismissReplyNotification(q.id)
+                                                    }
+                                                    className="text-[10.5px] font-bold text-[#7C3AED] hover:underline cursor-pointer"
+                                                  >
+                                                    {label}
+                                                  </button>
+                                                )}
+                                              </EditableButtonControl>
                                             )}
                                           </div>
                                           {rep.text && (
@@ -9830,18 +10611,26 @@ export default function Dashboard(props: DashboardProps) {
                                 placeholder="Type your message to Nayan..."
                                 className="flex-1 min-h-[40px] max-h-28 px-3.5 py-2.5 rounded-xl bg-[#F5F7FA] dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] leading-snug text-[#0F172A] dark:text-white shadow-inner resize-none overflow-y-auto"
                               />
-                              <button
-                                type="submit"
-                                disabled={querySending}
-                                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
-                                style={{
-                                  background:
-                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                }}
+                              <EditableButtonControl
+                                buttonId="doubt_desk_student_send"
+                                section="Doubt Desk"
+                                defaultLabel="Send"
                               >
-                                <Send className="w-3.5 h-3.5" />
-                                <span>{querySending ? 'Sending...' : 'Send'}</span>
-                              </button>
+                                {(label) => (
+                                  <button
+                                    type="submit"
+                                    disabled={querySending}
+                                    className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 shadow-[0_10px_20px_-8px_rgba(124,58,237,0.65)] active:translate-y-[1px] transition-transform shrink-0"
+                                    style={{
+                                      background:
+                                        'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                    }}
+                                  >
+                                    <Send className="w-3.5 h-3.5" />
+                                    <span>{querySending ? 'Sending...' : label}</span>
+                                  </button>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           </div>
                         </form>
@@ -9900,32 +10689,44 @@ export default function Dashboard(props: DashboardProps) {
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={holidaySubmitting}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId={editingHolidayId ? 'holidays_update_holiday' : 'holidays_add_holiday'}
+                        section="Holidays"
+                        defaultLabel={editingHolidayId ? 'Update Holiday' : 'Add Holiday'}
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>
-                          {holidaySubmitting
-                            ? 'Saving...'
-                            : editingHolidayId
-                            ? 'Update Holiday'
-                            : 'Add Holiday'}
-                        </span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="submit"
+                            disabled={holidaySubmitting}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {holidaySubmitting ? 'Saving...' : label}
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                       {editingHolidayId && (
-                        <button
-                          type="button"
-                          onClick={handleCancelEditHoliday}
-                          className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="holidays_cancel_edit"
+                          section="Holidays"
+                          defaultLabel="Cancel"
                         >
-                          Cancel
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={handleCancelEditHoliday}
+                              className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              {label}
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       )}
                       {holidayFeedback && (
                         <span
@@ -10017,30 +10818,46 @@ export default function Dashboard(props: DashboardProps) {
                                           <Pencil className="w-3.5 h-3.5" />
                                         </button>
                                         {isWithdrawn ? (
-                                          <button
-                                            type="button"
-                                            disabled={restoringHolidayId === item.id}
-                                            onClick={() => handleRestoreHoliday(item.id)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
-                                            aria-label="Restore holiday"
+                                          <EditableButtonControl
+                                            buttonId="holidays_restore"
+                                            section="Holidays"
+                                            defaultLabel="Restore"
                                           >
-                                            <RotateCcw className="w-3 h-3" />
-                                            <span>
-                                              {restoringHolidayId === item.id ? 'Restoring...' : 'Restore'}
-                                            </span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={restoringHolidayId === item.id}
+                                                onClick={() => handleRestoreHoliday(item.id)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+                                                aria-label={label}
+                                              >
+                                                <RotateCcw className="w-3 h-3" />
+                                                <span>
+                                                  {restoringHolidayId === item.id ? 'Restoring...' : label}
+                                                </span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         ) : (
-                                          <button
-                                            type="button"
-                                            disabled={deletingHolidayId === item.id}
-                                            onClick={() =>
-                                              setConfirmWithdrawHoliday(item)
-                                            }
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50"
-                                            aria-label="Withdraw holiday"
+                                          <EditableButtonControl
+                                            buttonId="holidays_withdraw"
+                                            section="Holidays"
+                                            defaultLabel="Withdraw"
                                           >
-                                            <span>Withdraw</span>
-                                          </button>
+                                            {(label) => (
+                                              <button
+                                                type="button"
+                                                disabled={deletingHolidayId === item.id}
+                                                onClick={() =>
+                                                  setConfirmWithdrawHoliday(item)
+                                                }
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+                                                aria-label={label}
+                                              >
+                                                <span>{label}</span>
+                                              </button>
+                                            )}
+                                          </EditableButtonControl>
                                         )}
                                       </div>
                                     </td>
@@ -10093,32 +10910,44 @@ export default function Dashboard(props: DashboardProps) {
                       minRows={2}
                     />
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={ruleSubmitting}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                        }}
+                      <EditableButtonControl
+                        buttonId={editingRuleId ? 'rules_update_rule' : 'rules_add_rule'}
+                        section="Rules & Regulations"
+                        defaultLabel={editingRuleId ? 'Update Rule' : 'Add Rule'}
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>
-                          {ruleSubmitting
-                            ? 'Saving...'
-                            : editingRuleId
-                            ? 'Update Rule'
-                            : 'Add Rule'}
-                        </span>
-                      </button>
+                        {(label) => (
+                          <button
+                            type="submit"
+                            disabled={ruleSubmitting}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                            style={{
+                              background:
+                                'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {ruleSubmitting ? 'Saving...' : label}
+                            </span>
+                          </button>
+                        )}
+                      </EditableButtonControl>
                       {editingRuleId && (
-                        <button
-                          type="button"
-                          onClick={handleCancelEditRule}
-                          className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                        <EditableButtonControl
+                          buttonId="rules_cancel_edit"
+                          section="Rules & Regulations"
+                          defaultLabel="Cancel"
                         >
-                          Cancel
-                        </button>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={handleCancelEditRule}
+                              className="px-3 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer"
+                            >
+                              {label}
+                            </button>
+                          )}
+                        </EditableButtonControl>
                       )}
                       {ruleFeedback && (
                         <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-300">
@@ -10459,17 +11288,25 @@ export default function Dashboard(props: DashboardProps) {
                       <div className="flex flex-col gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#253066]">
                         {!isProfileSaved ? (
                           <div className="flex items-center justify-end">
-                            <button
-                              type="submit"
-                              disabled={profileSaving}
-                              className="px-6 py-2 rounded-full text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-[0_6px_16px_rgba(124,58,237,0.3)] hover:brightness-105 transition-all"
-                              style={{
-                                background:
-                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                              }}
+                            <EditableButtonControl
+                              buttonId="profile_save"
+                              section="My Profile"
+                              defaultLabel="Save"
                             >
-                              {profileSaving ? 'Saving...' : 'Save'}
-                            </button>
+                              {(label) => (
+                                <button
+                                  type="submit"
+                                  disabled={profileSaving}
+                                  className="px-6 py-2 rounded-full text-[13px] font-bold text-white cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-[0_6px_16px_rgba(124,58,237,0.3)] hover:brightness-105 transition-all"
+                                  style={{
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }}
+                                >
+                                  {profileSaving ? 'Saving...' : label}
+                                </button>
+                              )}
+                            </EditableButtonControl>
                           </div>
                         ) : (
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -10477,13 +11314,21 @@ export default function Dashboard(props: DashboardProps) {
                               Your Profile Is Already Saved. You Cannot Change It Again. For Any Correction, Please Contact Admin.
                             </p>
                             <div onClick={handleLockedProfileAttempt} className="shrink-0">
-                              <button
-                                type="button"
-                                disabled
-                                className="px-5 py-2 rounded-full text-[12.5px] font-bold text-white bg-slate-400 dark:bg-slate-700 opacity-60 cursor-not-allowed"
+                              <EditableButtonControl
+                                buttonId="profile_save"
+                                section="My Profile"
+                                defaultLabel="Save"
                               >
-                                Save
-                              </button>
+                                {(label) => (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="px-5 py-2 rounded-full text-[12.5px] font-bold text-white bg-slate-400 dark:bg-slate-700 opacity-60 cursor-not-allowed"
+                                  >
+                                    {label}
+                                  </button>
+                                )}
+                              </EditableButtonControl>
                             </div>
                           </div>
                         )}
@@ -10552,18 +11397,26 @@ export default function Dashboard(props: DashboardProps) {
                       />
                     </Suspense>
 
-                    <button
-                      type="button"
-                      onClick={() => handleSelectNav('rules')}
-                      className="self-start inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-bold text-white cursor-pointer shrink-0"
-                      style={{
-                        background:
-                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                      }}
+                    <EditableButtonControl
+                      buttonId="profile_manage_rules"
+                      section="My Profile"
+                      defaultLabel="Manage Rules & Regulations"
                     >
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>Manage Rules &amp; Regulations</span>
-                    </button>
+                      {(label) => (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectNav('rules')}
+                          className="self-start inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-bold text-white cursor-pointer shrink-0"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                          }}
+                        >
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{label}</span>
+                        </button>
+                      )}
+                    </EditableButtonControl>
                   </div>
                 )}
               </section>
@@ -10628,21 +11481,37 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             )}
             <div className="flex items-center justify-end gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => setLiveAnnouncementPopup(null)}
-                className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId="popup_announcement_dismiss"
+                section="Popups"
+                defaultLabel="Dismiss"
               >
-                Dismiss
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNavigateFromAnnouncement(liveAnnouncementPopup)}
-                className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
-                style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setLiveAnnouncementPopup(null)}
+                    className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="popup_announcement_view"
+                section="Popups"
+                defaultLabel="View"
               >
-                View
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => handleNavigateFromAnnouncement(liveAnnouncementPopup)}
+                    className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+                    style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         )}
@@ -10685,21 +11554,37 @@ export default function Dashboard(props: DashboardProps) {
             {unseenReplyQuery.admin_reply}
           </p>
           <div className="flex items-center justify-end gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => handleDismissReplyNotification(unseenReplyQuery.id)}
-              className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+            <EditableButtonControl
+              buttonId="popup_reply_dismiss"
+              section="Popups"
+              defaultLabel="Dismiss"
             >
-              Dismiss
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenReplyNotification(unseenReplyQuery.id)}
-              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
-              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => handleDismissReplyNotification(unseenReplyQuery.id)}
+                  className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="popup_reply_view"
+              section="Popups"
+              defaultLabel="View Reply"
             >
-              View Reply
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => handleOpenReplyNotification(unseenReplyQuery.id)}
+                  className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+                  style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -10743,21 +11628,37 @@ export default function Dashboard(props: DashboardProps) {
             {unseenAdminQuery.message}
           </p>
           <div className="flex items-center justify-end gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => handleDismissAdminQueryNotification(unseenAdminQuery.id, false)}
-              className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+            <EditableButtonControl
+              buttonId="popup_admin_query_dismiss"
+              section="Popups"
+              defaultLabel="Dismiss"
             >
-              Dismiss
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenAdminQueryNotification(unseenAdminQuery)}
-              className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
-              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => handleDismissAdminQueryNotification(unseenAdminQuery.id, false)}
+                  className="px-3 py-1.5 rounded-full text-[11.5px] font-semibold bg-white/75 dark:bg-white/10 border border-[#E2E8F0] dark:border-white/15 text-[#0F172A] dark:text-white cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
+            <EditableButtonControl
+              buttonId="popup_admin_query_view"
+              section="Popups"
+              defaultLabel="View Query"
             >
-              View Query
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => handleOpenAdminQueryNotification(unseenAdminQuery)}
+                  className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+                  style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -10785,26 +11686,42 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={deletingHolidayId === confirmWithdrawHoliday.id}
-                onClick={() => setConfirmWithdrawHoliday(null)}
-                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId="modal_holiday_withdraw_cancel"
+                section="Holidays"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deletingHolidayId === confirmWithdrawHoliday.id}
-                onClick={async () => {
-                  const target = confirmWithdrawHoliday;
-                  await handleWithdrawHoliday(target.id);
-                  setConfirmWithdrawHoliday(null);
-                }}
-                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-amber-600 hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={deletingHolidayId === confirmWithdrawHoliday.id}
+                    onClick={() => setConfirmWithdrawHoliday(null)}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="modal_holiday_withdraw_confirm"
+                section="Holidays"
+                defaultLabel="Withdraw"
               >
-                {deletingHolidayId === confirmWithdrawHoliday.id ? 'Withdrawing...' : 'Withdraw'}
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={deletingHolidayId === confirmWithdrawHoliday.id}
+                    onClick={async () => {
+                      const target = confirmWithdrawHoliday;
+                      await handleWithdrawHoliday(target.id);
+                      setConfirmWithdrawHoliday(null);
+                    }}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-amber-600 hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {deletingHolidayId === confirmWithdrawHoliday.id ? 'Withdrawing...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -10866,16 +11783,29 @@ export default function Dashboard(props: DashboardProps) {
           </div>
           <div
             onClick={() => setViewingDoubtImage(null)}
-            className="flex-1 min-h-0 flex items-center justify-center overflow-auto"
+            className="flex-1 min-h-0 flex items-center justify-center overflow-auto overscroll-contain touch-scroll-smooth"
           >
-            <img
-              src={viewingDoubtImage.url}
-              alt={viewingDoubtImage.title}
-              draggable={false}
-              onClick={(e) => e.stopPropagation()}
-              onContextMenu={(e) => e.preventDefault()}
-              className="max-w-full max-h-full rounded-xl object-contain shadow-2xl select-none"
-            />
+            {isAdmin ? (
+              <img
+                src={viewingDoubtImage.url}
+                alt={viewingDoubtImage.title}
+                draggable={false}
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.preventDefault()}
+                className="max-w-full max-h-full rounded-xl object-contain shadow-2xl select-none"
+              />
+            ) : (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center justify-center max-w-full max-h-full"
+              >
+                <ProtectedCanvasImage
+                  sourceUrl={viewingDoubtImage.url}
+                  alt={viewingDoubtImage.title}
+                  className="max-w-full max-h-[82vh] rounded-xl shadow-2xl"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -10955,27 +11885,43 @@ export default function Dashboard(props: DashboardProps) {
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingEvsFileItem(null);
-                  setEditEvsFileLink('');
-                  setEditEvsNewFile(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId="modal_evs_edit_cancel"
+                section="EVS Project"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingEvsFileEdit}
-                className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingEvsFileItem(null);
+                      setEditEvsFileLink('');
+                      setEditEvsNewFile(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] font-semibold text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="modal_evs_edit_save"
+                section="EVS Project"
+                defaultLabel="Save"
               >
-                {savingEvsFileEdit ? 'Saving...' : 'Save'}
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    disabled={savingEvsFileEdit}
+                    className="px-4 py-2 rounded-lg text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-60"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {savingEvsFileEdit ? 'Saving...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </form>
         </div>
@@ -11015,20 +11961,29 @@ export default function Dashboard(props: DashboardProps) {
               <h3 className="text-[18px] font-extrabold text-[#0F172A] dark:text-white leading-snug">
                 Please Complete Your Profile
               </h3>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCompleteProfilePopupOpen(false);
-                  handleSelectNav('profile');
-                }}
-                className="w-full py-2.5 rounded-full text-[13.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId="modal_complete_profile"
+                section="Popups"
+                defaultLabel="Complete Profile"
+                wrapperClassName="w-full flex items-center gap-1.5"
               >
-                Complete Profile
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCompleteProfilePopupOpen(false);
+                      handleSelectNav('profile');
+                    }}
+                    className="w-full flex-1 py-2.5 rounded-full text-[13.5px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_8px_20px_rgba(124,58,237,0.35)]"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         )}
@@ -11092,43 +12047,61 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={
-                  blockingStudentId ===
-                  String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
-                }
-                onClick={() => setConfirmBlockAction(null)}
-                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId="modal_block_cancel"
+                section="Manage Students"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={
-                  blockingStudentId ===
-                  String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
-                }
-                onClick={() => {
-                  if (confirmBlockAction.mode === 'block') {
-                    void handleBlockStudent(confirmBlockAction.student);
-                  } else {
-                    void handleUnblockStudent(confirmBlockAction.student);
-                  }
-                }}
-                className={`px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-50 ${
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={
+                      blockingStudentId ===
+                      String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                    }
+                    onClick={() => setConfirmBlockAction(null)}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId={
                   confirmBlockAction.mode === 'block'
-                    ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
-                    : 'bg-[#16A34A] hover:bg-[#15803D]'
-                }`}
+                    ? 'modal_block_confirm'
+                    : 'modal_unblock_confirm'
+                }
+                section="Manage Students"
+                defaultLabel={confirmBlockAction.mode === 'block' ? 'Yes, Block' : 'Yes, Unblock'}
               >
-                {blockingStudentId ===
-                String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
-                  ? 'Please wait...'
-                  : confirmBlockAction.mode === 'block'
-                  ? 'Yes, Block'
-                  : 'Yes, Unblock'}
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={
+                      blockingStudentId ===
+                      String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                    }
+                    onClick={() => {
+                      if (confirmBlockAction.mode === 'block') {
+                        void handleBlockStudent(confirmBlockAction.student);
+                      } else {
+                        void handleUnblockStudent(confirmBlockAction.student);
+                      }
+                    }}
+                    className={`px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-50 ${
+                      confirmBlockAction.mode === 'block'
+                        ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                        : 'bg-[#16A34A] hover:bg-[#15803D]'
+                    }`}
+                  >
+                    {blockingStudentId ===
+                    String(confirmBlockAction.student.id ?? confirmBlockAction.student.email)
+                      ? 'Please wait...'
+                      : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -11161,24 +12134,40 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
-                onClick={() => setConfirmDeleteStudent(null)}
-                className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+              <EditableButtonControl
+                buttonId="modal_delete_student_cancel"
+                section="Manage Students"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
-                onClick={() => handleDeleteStudent(confirmDeleteStudent)}
-                className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
+                    onClick={() => setConfirmDeleteStudent(null)}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="modal_delete_student_confirm"
+                section="Manage Students"
+                defaultLabel="Delete"
               >
-                {deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)
-                  ? 'Deleting...'
-                  : 'Delete'}
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    disabled={deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)}
+                    onClick={() => handleDeleteStudent(confirmDeleteStudent)}
+                    className="px-4 py-1.5 rounded-full text-[12px] font-bold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {deletingKey === String(confirmDeleteStudent.id ?? confirmDeleteStudent.email)
+                      ? 'Deleting...'
+                      : label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           </div>
         </div>
@@ -11204,19 +12193,28 @@ export default function Dashboard(props: DashboardProps) {
                 Your details are now permanently saved and locked.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setProfileSuccessModalOpen(false);
-                setActiveTab('dashboard');
-              }}
-              className="w-full py-2 rounded-full text-[13px] font-bold text-white cursor-pointer hover:brightness-105"
-              style={{
-                background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-              }}
+            <EditableButtonControl
+              buttonId="modal_profile_saved_ok"
+              section="Popups"
+              defaultLabel="OK"
+              wrapperClassName="w-full flex items-center gap-1.5"
             >
-              OK
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileSuccessModalOpen(false);
+                    setActiveTab('dashboard');
+                  }}
+                  className="w-full flex-1 py-2 rounded-full text-[13px] font-bold text-white cursor-pointer hover:brightness-105"
+                  style={{
+                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                  }}
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -11246,23 +12244,31 @@ export default function Dashboard(props: DashboardProps) {
             </div>
           </div>
           <div className="flex items-center justify-end gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof window !== 'undefined' && profileApprovedStorageKey) {
-                  try {
-                    window.localStorage.setItem(profileApprovedStorageKey, '1');
-                  } catch {
-                    // ignore storage errors
-                  }
-                }
-                setProfileApprovedPopupOpen(false);
-              }}
-              className="px-4 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
-              style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+            <EditableButtonControl
+              buttonId="popup_profile_approved_ok"
+              section="Popups"
+              defaultLabel="OK"
             >
-              OK
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== 'undefined' && profileApprovedStorageKey) {
+                      try {
+                        window.localStorage.setItem(profileApprovedStorageKey, '1');
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }
+                    setProfileApprovedPopupOpen(false);
+                  }}
+                  className="px-4 py-1.5 rounded-full text-[11.5px] font-bold text-white cursor-pointer shadow-md"
+                  style={{ background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)' }}
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -11305,18 +12311,26 @@ export default function Dashboard(props: DashboardProps) {
             <span className="text-[11px] text-slate-500 dark:text-slate-300">
               {liveResultNotifPopup.updatedAt}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                const target = liveResultNotifPopup;
-                setLiveResultNotifPopup(null);
-                if (target) void markResultNotificationsReadOnServer(null, target.id);
-                handleSelectNav('my_result');
-              }}
-              className="px-3 py-1 rounded-lg bg-[#0A1633] text-white text-[11.5px] font-bold hover:bg-[#132554] cursor-pointer shadow-sm"
+            <EditableButtonControl
+              buttonId="popup_result_view"
+              section="Popups"
+              defaultLabel="View in My Result"
             >
-              View in My Result
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = liveResultNotifPopup;
+                    setLiveResultNotifPopup(null);
+                    if (target) void markResultNotificationsReadOnServer(null, target.id);
+                    handleSelectNav('my_result');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#0A1633] text-white text-[11.5px] font-bold hover:bg-[#132554] cursor-pointer shadow-sm"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </div>
       )}
@@ -11327,13 +12341,22 @@ export default function Dashboard(props: DashboardProps) {
           {boardExamSubmitError && (
             <div className="bg-red-700 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between">
               <span>{boardExamSubmitError}</span>
-              <button
-                type="button"
-                onClick={() => setBoardExamSubmitError(null)}
-                className="underline cursor-pointer"
+              <EditableButtonControl
+                buttonId="exam_error_dismiss"
+                section="Examination"
+                defaultLabel="Dismiss"
+                pencilClassName="inline-flex items-center justify-center w-5 h-5 rounded-md border border-white/40 bg-white/15 text-white hover:bg-white/30 transition cursor-pointer shrink-0"
               >
-                Dismiss
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setBoardExamSubmitError(null)}
+                    className="underline cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           )}
 
@@ -11503,16 +12526,24 @@ export default function Dashboard(props: DashboardProps) {
                 placeholder="New tab name (e.g. Notices, Practical)"
                 className="flex-1 h-9 px-3 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white"
               />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 h-9 px-3.5 rounded-xl text-[12px] font-bold text-white shrink-0 cursor-pointer hover:brightness-105"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId="modal_menu_add_tab"
+                section="Sidebar Menu"
+                defaultLabel="Add Tab"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Tab</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 h-9 px-3.5 rounded-xl text-[12px] font-bold text-white shrink-0 cursor-pointer hover:brightness-105"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </form>
 
             {menuFeedback && (
@@ -11656,29 +12687,37 @@ export default function Dashboard(props: DashboardProps) {
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleDraftMenuHidden(tabId)}
-                          aria-label={isHidden ? `Show ${label}` : `Hide ${label}`}
-                          title={isHidden ? 'Click to Show' : 'Click to Hide'}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                            isHidden
-                              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
-                              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          }`}
+                        <EditableButtonControl
+                          buttonId={isHidden ? 'modal_menu_hidden' : 'modal_menu_shown'}
+                          section="Sidebar Menu"
+                          defaultLabel={isHidden ? 'Hidden' : 'Shown'}
                         >
-                          {isHidden ? (
-                            <>
-                              <EyeOff className="w-3 h-3" />
-                              <span>Hidden</span>
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="w-3 h-3" />
-                              <span>Shown</span>
-                            </>
+                          {(label) => (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDraftMenuHidden(tabId)}
+                              aria-label={isHidden ? `Show ${label}` : `Hide ${label}`}
+                              title={isHidden ? 'Click to Show' : 'Click to Hide'}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                isHidden
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isHidden ? (
+                                <>
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>{label}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3 h-3" />
+                                  <span>{label}</span>
+                                </>
+                              )}
+                            </button>
                           )}
-                        </button>
+                        </EditableButtonControl>
                         {isCustom && (
                           <button
                             type="button"
@@ -11698,37 +12737,61 @@ export default function Dashboard(props: DashboardProps) {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#253066] shrink-0">
-              <button
-                type="button"
-                onClick={handleResetDraftMenu}
-                disabled={menuSaving}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId="modal_menu_reset_default"
+                section="Sidebar Menu"
+                defaultLabel="Reset Default"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset Default</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={handleResetDraftMenu}
+                    disabled={menuSaving}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMenuEditorOpen(false)}
-                  disabled={menuSaving}
-                  className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                <EditableButtonControl
+                  buttonId="modal_menu_cancel"
+                  section="Sidebar Menu"
+                  defaultLabel="Cancel"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveMenuOrder}
-                  disabled={menuSaving}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
-                  style={{
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                  }}
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={() => setMenuEditorOpen(false)}
+                      disabled={menuSaving}
+                      className="px-4 py-1.5 rounded-full text-[12px] font-semibold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  )}
+                </EditableButtonControl>
+                <EditableButtonControl
+                  buttonId="modal_menu_save"
+                  section="Sidebar Menu"
+                  defaultLabel="Save Menu"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{menuSaving ? 'Saving...' : 'Save Menu'}</span>
-                </button>
+                  {(label) => (
+                    <button
+                      type="button"
+                      onClick={handleSaveMenuOrder}
+                      disabled={menuSaving}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer disabled:opacity-60"
+                      style={{
+                        background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{menuSaving ? 'Saving...' : label}</span>
+                    </button>
+                  )}
+                </EditableButtonControl>
               </div>
             </div>
           </div>

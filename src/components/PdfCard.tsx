@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
 import { sanitizeExternalUrl } from '../lib/urlUtils';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 let pdfClientPromise: Promise<typeof import('../lib/pdfjsClient')> | null = null;
 
@@ -51,6 +52,9 @@ export interface PdfCardProps {
   onDragEnd?: () => void;
   isDragging?: boolean;
   isDropTarget?: boolean;
+  buttonIdPrefix?: string;
+  sectionName?: string;
+  pdfId?: string;
 }
 
 const previewCache = new Map<string, string>();
@@ -236,9 +240,17 @@ function PdfCardBase({
   onDragEnd,
   isDragging = false,
   isDropTarget = false,
+  buttonIdPrefix,
+  sectionName,
+  pdfId,
 }: PdfCardProps) {
   const cleanLabel = title || 'Untitled Document';
   const effectiveKey = cacheKey || `${fileName || ''}::${cleanLabel}`;
+  const resolvedSection = sectionName || 'Documents';
+  const resolvedPdfId = pdfId || (cacheKey ? cacheKey.split(':')[0] : cleanLabel);
+  const resolvedPrefix =
+    buttonIdPrefix ||
+    `pdf_${(resolvedPdfId || cleanLabel).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 120)}`;
   const safeExternalUrl = sanitizeExternalUrl(externalUrl);
 
   const resolveUrlRef = useRef(resolveUrl);
@@ -324,26 +336,44 @@ function PdfCardBase({
 
         <div className="shrink-0 flex items-center gap-2">
           {safeExternalUrl && (
-            <a
-              href={safeExternalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-[11.5px] font-semibold text-white hover:bg-white/20 whitespace-nowrap transition-colors"
+            <EditableButtonControl
+              buttonId={`${resolvedPrefix}__open_link`}
+              section={resolvedSection}
+              pdfId={resolvedPdfId}
+              defaultLabel="Open Link"
             >
-              <ExternalLink className="w-3 h-3 shrink-0" />
-              <span>Open Link</span>
-            </a>
+              {(label) => (
+                <a
+                  href={safeExternalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-[11.5px] font-semibold text-white hover:bg-white/20 whitespace-nowrap transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                  <span>{label}</span>
+                </a>
+              )}
+            </EditableButtonControl>
           )}
-          <button
-            type="button"
-            onClick={onView}
-            aria-label={`View ${cleanLabel}`}
-            className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-white text-[#0A2463] text-[12px] font-extrabold tracking-wide uppercase hover:bg-slate-100 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+          <EditableButtonControl
+            buttonId={`${resolvedPrefix}__view`}
+            section={resolvedSection}
+            pdfId={resolvedPdfId}
+            defaultLabel="VIEW"
           >
-            <Eye className="w-3.5 h-3.5 shrink-0" />
-            <span>VIEW</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={onView}
+                aria-label={`${label} ${cleanLabel}`}
+                className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-white text-[#0A2463] text-[12px] font-extrabold tracking-wide uppercase hover:bg-slate-100 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
     );
@@ -453,16 +483,26 @@ function PdfCardBase({
           </p>
         )}
         {safeExternalUrl && (
-          <a
-            href={safeExternalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+          <EditableButtonControl
+            buttonId={`${resolvedPrefix}__open_link`}
+            section={resolvedSection}
+            pdfId={resolvedPdfId}
+            defaultLabel="Open Link"
+            wrapperClassName="mt-1 inline-flex items-center gap-1 max-w-full"
           >
-            <ExternalLink className="w-3 h-3 shrink-0" />
-            <span className="truncate">Open Link</span>
-          </a>
+            {(label) => (
+              <a
+                href={safeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-[11px] font-semibold text-[#7C3AED] hover:bg-violet-100 max-w-full truncate"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span className="truncate">{label}</span>
+              </a>
+            )}
+          </EditableButtonControl>
         )}
         {statusBadge && (
           <span
@@ -512,66 +552,115 @@ function PdfCardBase({
           )}
 
           <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={onView}
-              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+            <EditableButtonControl
+              buttonId={`${resolvedPrefix}__view`}
+              section={resolvedSection}
+              pdfId={resolvedPdfId}
+              defaultLabel="View"
+              wrapperClassName="flex items-center gap-1 min-w-0"
             >
-              <Eye className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>View</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={onView}
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer truncate"
+                >
+                  <Eye className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
 
             {onEdit && (
-              <button
-                type="button"
-                onClick={onEdit}
-                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer"
+              <EditableButtonControl
+                buttonId={`${resolvedPrefix}__edit`}
+                section={resolvedSection}
+                pdfId={resolvedPdfId}
+                defaultLabel="Edit"
+                wrapperClassName="flex items-center gap-1 min-w-0"
               >
-                <Pencil className="w-3.5 h-3.5 text-[#7C3AED]" />
-                <span>Edit</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={onEdit}
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px] font-semibold text-[#0F172A] dark:text-white hover:border-[#7C3AED]/50 cursor-pointer truncate"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
 
             {onDownload && (
-              <button
-                type="button"
-                onClick={onDownload}
-                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold text-white cursor-pointer hover:brightness-105"
-                style={{
-                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                }}
+              <EditableButtonControl
+                buttonId={`${resolvedPrefix}__download`}
+                section={resolvedSection}
+                pdfId={resolvedPdfId}
+                defaultLabel="Download"
+                wrapperClassName="flex items-center gap-1 min-w-0"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={onDownload}
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11.5px] font-semibold text-white cursor-pointer hover:brightness-105 truncate"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
 
             {onDelete && (
-              <button
-                type="button"
-                onClick={onDelete}
-                disabled={deleting}
-                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50"
+              <EditableButtonControl
+                buttonId={`${resolvedPrefix}__delete`}
+                section={resolvedSection}
+                pdfId={resolvedPdfId}
+                defaultLabel="Delete"
+                wrapperClassName="flex items-center gap-1 min-w-0"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{deleting ? 'Deleting...' : 'Delete'}</span>
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={onDelete}
+                    disabled={deleting}
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11.5px] font-semibold text-[#EF4444] hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer disabled:opacity-50 truncate"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{deleting ? 'Deleting...' : label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             )}
           </div>
         </div>
       ) : (
         <div className="flex justify-center pt-0.5">
-          <button
-            type="button"
-            onClick={onView}
-            className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
-            style={{
-              background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-            }}
+          <EditableButtonControl
+            buttonId={`${resolvedPrefix}__view`}
+            section={resolvedSection}
+            pdfId={resolvedPdfId}
+            defaultLabel="View"
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>View</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={onView}
+                className="inline-flex items-center justify-center gap-1.5 px-6 py-1.5 rounded-lg text-[12px] font-bold text-white cursor-pointer hover:brightness-105 shadow-[0_3px_10px_rgba(124,58,237,0.26)]"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       )}
     </div>

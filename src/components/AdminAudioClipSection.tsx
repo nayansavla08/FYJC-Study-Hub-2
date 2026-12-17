@@ -26,6 +26,7 @@ import {
   validateAudioClipFile,
   type AudioClipConfig,
 } from '../lib/audioClip';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminAudioClipSectionProps {
   config: AudioClipConfig;
@@ -428,25 +429,31 @@ export default function AdminAudioClipSection({
         {/* Admin Preview Bar */}
         {hasAudio ? (
           <div className="flex items-center gap-3 pt-2 border-t border-[#E2E8F0] dark:border-[#232D61]">
-            <button
-              type="button"
-              onClick={() => {
-                void handleTogglePreview();
-              }}
-              disabled={previewLoading}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#4338CA] hover:bg-[#3730A3] text-white text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+            <EditableButtonControl
+              buttonId={previewPlaying ? 'admin_audio__pause_preview' : 'admin_audio__play_preview'}
+              section="Audio Clip"
+              defaultLabel={previewPlaying ? 'Pause Preview' : 'Play Preview'}
             >
-              {previewLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : previewPlaying ? (
-                <Pause className="w-4 h-4 fill-current" />
-              ) : (
-                <Play className="w-4 h-4 fill-current" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleTogglePreview();
+                  }}
+                  disabled={previewLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#4338CA] hover:bg-[#3730A3] text-white text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  {previewLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : previewPlaying ? (
+                    <Pause className="w-4 h-4 fill-current" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current" />
+                  )}
+                  <span>{previewLoading ? 'Loading...' : label}</span>
+                </button>
               )}
-              <span>
-                {previewLoading ? 'Loading...' : previewPlaying ? 'Pause Preview' : 'Play Preview'}
-              </span>
-            </button>
+            </EditableButtonControl>
 
             <div className="flex-1 min-w-0 flex items-center gap-2.5">
               <span className="text-[12px] font-mono-tabular text-[#475569] dark:text-slate-300 shrink-0">
@@ -488,109 +495,155 @@ export default function AdminAudioClipSection({
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           {/* Upload New Audio / Replace Audio */}
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[13px] font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+          <EditableButtonControl
+            buttonId={
+              config.sourceType === 'uploaded'
+                ? 'admin_audio__replace'
+                : 'admin_audio__upload'
+            }
+            section="Audio Clip"
+            defaultLabel={config.sourceType === 'uploaded' ? 'Replace Audio' : 'Upload New Audio'}
           >
-            {busyAction === 'upload' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : config.sourceType === 'uploaded' ? (
-              <RefreshCw className="w-4 h-4" />
-            ) : (
-              <Upload className="w-4 h-4" />
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={busyAction !== null}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[13px] font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {busyAction === 'upload' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : config.sourceType === 'uploaded' ? (
+                  <RefreshCw className="w-4 h-4" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+                <span>{busyAction === 'upload' ? 'Uploading Audio...' : label}</span>
+              </button>
             )}
-            <span>
-              {busyAction === 'upload'
-                ? 'Uploading Audio...'
-                : config.sourceType === 'uploaded'
-                  ? 'Replace Audio'
-                  : 'Upload New Audio'}
-            </span>
-          </button>
+          </EditableButtonControl>
 
           {/* Hide / Show Audio */}
           {hasAudio && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleToggleVisibility();
-              }}
-              disabled={busyAction !== null}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-[13px] font-bold border transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0 ${
-                config.isVisible
-                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700'
-                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 dark:text-emerald-200 dark:border-emerald-700'
-              }`}
+            <EditableButtonControl
+              buttonId={config.isVisible ? 'admin_audio__hide' : 'admin_audio__show'}
+              section="Audio Clip"
+              defaultLabel={config.isVisible ? 'Hide Audio' : 'Show Audio'}
             >
-              {busyAction === 'visibility' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : config.isVisible ? (
-                <EyeOff className="w-4 h-4" />
-              ) : (
-                <Eye className="w-4 h-4" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleToggleVisibility();
+                  }}
+                  disabled={busyAction !== null}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-[13px] font-bold border transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0 ${
+                    config.isVisible
+                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700'
+                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 dark:text-emerald-200 dark:border-emerald-700'
+                  }`}
+                >
+                  {busyAction === 'visibility' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : config.isVisible ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                  <span>{label}</span>
+                </button>
               )}
-              <span>{config.isVisible ? 'Hide Audio' : 'Show Audio'}</span>
-            </button>
+            </EditableButtonControl>
           )}
 
           {/* Delete Audio */}
           {hasAudio && !confirmDelete && (
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 dark:bg-red-950/40 dark:hover:bg-red-900/50 dark:text-red-300 dark:border-red-800 text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+            <EditableButtonControl
+              buttonId="admin_audio__delete"
+              section="Audio Clip"
+              defaultLabel="Delete Audio"
             >
-              <Trash2 className="w-4 h-4" />
-              <span>Delete Audio</span>
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 dark:bg-red-950/40 dark:hover:bg-red-900/50 dark:text-red-300 dark:border-red-800 text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              )}
+            </EditableButtonControl>
           )}
 
           {hasAudio && confirmDelete && (
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700">
+            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700">
               <span className="text-[12px] font-bold text-red-700 dark:text-red-200">
                 Remove audio?
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleConfirmDelete();
-                }}
-                disabled={busyAction !== null}
-                className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-60"
+              <EditableButtonControl
+                buttonId="admin_audio__confirm_delete"
+                section="Audio Clip"
+                defaultLabel="Confirm Delete"
               >
-                {busyAction === 'delete' ? 'Deleting...' : 'Confirm Delete'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                disabled={busyAction !== null}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#161F4D] text-[#0F172A] dark:text-white border border-slate-300 dark:border-[#2A356B] text-[12px] font-semibold cursor-pointer"
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleConfirmDelete();
+                    }}
+                    disabled={busyAction !== null}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {busyAction === 'delete' ? 'Deleting...' : label}
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="admin_audio__cancel_delete"
+                section="Audio Clip"
+                defaultLabel="Cancel"
               >
-                Cancel
-              </button>
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={busyAction !== null}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#161F4D] text-[#0F172A] dark:text-white border border-slate-300 dark:border-[#2A356B] text-[12px] font-semibold cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
           )}
 
           {/* Restore Sample Demo Audio (for testing whenever needed) */}
           {config.sourceType !== 'sample' && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleRestoreSample();
-              }}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5F7FA] hover:bg-[#E2E8F0] dark:bg-[#161F4D] dark:hover:bg-[#1E2A69] text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+            <EditableButtonControl
+              buttonId="admin_audio__use_sample"
+              section="Audio Clip"
+              defaultLabel="Use Sample Demo Audio"
             >
-              {busyAction === 'sample' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RotateCcw className="w-4 h-4" />
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleRestoreSample();
+                  }}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5F7FA] hover:bg-[#E2E8F0] dark:bg-[#161F4D] dark:hover:bg-[#1E2A69] text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-[#2A356B] text-[13px] font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  {busyAction === 'sample' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-4 h-4" />
+                  )}
+                  <span>{label}</span>
+                </button>
               )}
-              <span>Use Sample Demo Audio</span>
-            </button>
+            </EditableButtonControl>
           )}
         </div>
 

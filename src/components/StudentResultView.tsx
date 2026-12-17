@@ -1,6 +1,7 @@
 import { ArrowLeft, CheckCircle2, Save } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ResultTable } from './ResultTable';
+import { EditableButtonControl } from './EditableButtonLabel';
 import {
   fetchProfileFromSupabase,
   fetchSavedMarksFromSupabase,
@@ -312,27 +313,43 @@ export default function StudentResultView({
           </div>
 
           <div className="flex items-center justify-end gap-2 sm:gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={isSaving}
-              className="h-8 sm:h-9 inline-flex items-center gap-1.5 rounded-lg bg-[#0A1633] hover:bg-[#132554] active:bg-[#081129] disabled:opacity-60 text-white text-xs sm:text-sm font-bold px-3.5 sm:px-5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            <EditableButtonControl
+              buttonId="result_view__save_my_result"
+              section="My Result"
+              defaultLabel="Save My Result"
             >
-              <Save className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
-              Save My Result
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={isSaving}
+                  className="h-8 sm:h-9 inline-flex items-center gap-1.5 rounded-lg bg-[#0A1633] hover:bg-[#132554] active:bg-[#081129] disabled:opacity-60 text-white text-xs sm:text-sm font-bold px-3.5 sm:px-5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
 
-            <button
-              type="button"
-              onClick={handleBack}
-              className="h-8 sm:h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-900 text-xs sm:text-sm font-bold px-3.5 sm:px-5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            <EditableButtonControl
+              buttonId="result_view__back"
+              section="My Result"
+              defaultLabel="Back"
             >
-              <ArrowLeft
-                className="w-3.5 h-3.5 sm:w-4 sm:h-4"
-                aria-hidden="true"
-              />
-              Back
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  className="h-8 sm:h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-900 text-xs sm:text-sm font-bold px-3.5 sm:px-5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft
+                    className="w-3.5 h-3.5 sm:w-4 sm:h-4"
+                    aria-hidden="true"
+                  />
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
         </footer>
       </div>

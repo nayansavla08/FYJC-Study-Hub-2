@@ -1116,6 +1116,10 @@ async function startServer(): Promise<void> {
     'papers',
     'subject-pdfs',
     'study-materials',
+    'pdfs',
+    'fyjc-study-hub',
+    'files',
+    'public',
   ]);
   app.post('/api/classroom/stream-chunk', async (req: Request, res: Response) => {
     if (!checkAuthRateLimit(req, 'classroom_stream', 300)) {
@@ -1150,13 +1154,18 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid media bucket' });
       return;
     }
-    if (
+    const pathSegments = rawPath.split('/');
+    const hasInvalidPath =
       !rawPath ||
+      rawPath.length > 512 ||
       rawPath.startsWith('/') ||
       rawPath.includes('..') ||
       rawPath.includes('\\') ||
-      !/^[a-zA-Z0-9._/-]+$/.test(rawPath)
-    ) {
+      rawPath.includes('?') ||
+      rawPath.includes('#') ||
+      /[\x00-\x1f\x7f]/.test(rawPath) ||
+      pathSegments.some((seg) => !seg || seg === '.' || seg === '..');
+    if (hasInvalidPath) {
       res.status(400).json({ error: 'Invalid media path' });
       return;
     }
@@ -1179,9 +1188,9 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      // Verify caller profile is either admin/super_admin OR approved & non-blocked student
+      // Verify caller profile is either admin/super_admin OR approved, non-blocked, non-deactivated student
       const profRes = await fetch(
-        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,approval_status,is_blocked`,
+        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,approval_status,is_blocked,license_status`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -1197,13 +1206,19 @@ async function startServer(): Promise<void> {
         role?: string;
         approval_status?: string;
         is_blocked?: boolean;
+        license_status?: string;
       }>;
       const profile = profiles?.[0];
       const role = (profile?.role || '').trim().toLowerCase();
       const status = (profile?.approval_status || '').trim().toLowerCase();
+      const licenseStatus = (profile?.license_status || '').trim().toLowerCase();
       const isBlocked = Boolean(profile?.is_blocked);
       const isAdminRole = role === 'admin' || role === 'super_admin';
-      const isApprovedStudent = role === 'student' && status === 'approved' && !isBlocked;
+      const isApprovedStudent =
+        role === 'student' &&
+        status === 'approved' &&
+        !isBlocked &&
+        licenseStatus !== 'deactivated';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
@@ -1334,7 +1349,7 @@ async function startServer(): Promise<void> {
       }
 
       const profRes = await fetch(
-        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,is_blocked`,
+        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,approval_status,is_blocked,license_status`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -1348,13 +1363,22 @@ async function startServer(): Promise<void> {
       }
       const profiles = (await profRes.json()) as Array<{
         role?: string;
+        approval_status?: string;
         is_blocked?: boolean;
+        license_status?: string;
       }>;
       const profile = profiles?.[0];
       const role = (profile?.role || '').trim().toLowerCase();
+      const status = (profile?.approval_status || '').trim().toLowerCase();
+      const licenseStatus = (profile?.license_status || '').trim().toLowerCase();
       const isBlocked = Boolean(profile?.is_blocked);
       const isAdminRole = role === 'admin' || role === 'super_admin';
-      if (!profile || (!isAdminRole && isBlocked)) {
+      const isApprovedStudent =
+        role === 'student' &&
+        status === 'approved' &&
+        !isBlocked &&
+        licenseStatus !== 'deactivated';
+      if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -1485,7 +1509,7 @@ async function startServer(): Promise<void> {
       }
 
       const profRes = await fetch(
-        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,is_blocked`,
+        `${baseSupabase}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,approval_status,is_blocked,license_status`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -1499,13 +1523,22 @@ async function startServer(): Promise<void> {
       }
       const profiles = (await profRes.json()) as Array<{
         role?: string;
+        approval_status?: string;
         is_blocked?: boolean;
+        license_status?: string;
       }>;
       const profile = profiles?.[0];
       const role = (profile?.role || '').trim().toLowerCase();
+      const status = (profile?.approval_status || '').trim().toLowerCase();
+      const licenseStatus = (profile?.license_status || '').trim().toLowerCase();
       const isBlocked = Boolean(profile?.is_blocked);
       const isAdminRole = role === 'admin' || role === 'super_admin';
-      if (!profile || (!isAdminRole && isBlocked)) {
+      const isApprovedStudent =
+        role === 'student' &&
+        status === 'approved' &&
+        !isBlocked &&
+        licenseStatus !== 'deactivated';
+      if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -2792,12 +2825,26 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/student/submissions', (req: Request, res: Response) => {
+    if (!checkAuthRateLimit(req, 'exam_submission', 30)) {
+      res.status(429).json({ error: 'Too many submissions. Please try again shortly.' });
+      return;
+    }
+
     const paperId =
       typeof req.body?.paperId === 'string' ? req.body.paperId.trim() : '';
     const seatNo =
       typeof req.body?.seatNo === 'string'
         ? req.body.seatNo.trim().toUpperCase()
         : '';
+    if (!paperId || paperId.length > 64 || !/^[a-zA-Z0-9._-]+$/.test(paperId)) {
+      res.status(400).json({ error: 'Invalid exam paper ID.' });
+      return;
+    }
+    if (!seatNo || !/^[A-Z0-9_-]{1,32}$/.test(seatNo)) {
+      res.status(400).json({ error: 'Invalid seat number.' });
+      return;
+    }
+
     const studentName =
       typeof req.body?.studentName === 'string'
         ? req.body.studentName.trim().slice(0, 120)
@@ -2809,12 +2856,64 @@ async function startServer(): Promise<void> {
     const rawStream = req.body?.stream;
     const stream: StreamOption =
       rawStream === 'Science' || rawStream === 'Arts' ? rawStream : 'Commerce';
-    const answers = (
-      req.body?.answers && typeof req.body.answers === 'object'
-        ? req.body.answers
-        : {}
-    ) as ExamAnswersMap;
-    const timeTakenSeconds = Math.max(1, Number(req.body?.timeTakenSeconds) || 1);
+
+    const rawAnswers = req.body?.answers;
+    const sanitizedAnswers: ExamAnswersMap = {};
+    if (rawAnswers && typeof rawAnswers === 'object' && !Array.isArray(rawAnswers)) {
+      const sectionEntries = Object.entries(rawAnswers as Record<string, unknown>);
+      if (sectionEntries.length > 50) {
+        res.status(400).json({ error: 'Too many answer sections submitted.' });
+        return;
+      }
+      for (const [sectionId, sectionVal] of sectionEntries) {
+        if (
+          !sectionId ||
+          sectionId.length > 64 ||
+          !sectionVal ||
+          typeof sectionVal !== 'object' ||
+          Array.isArray(sectionVal)
+        ) {
+          continue;
+        }
+        const subEntries = Object.entries(sectionVal as Record<string, unknown>);
+        if (subEntries.length > 200) {
+          res.status(400).json({ error: 'Too many answer entries submitted.' });
+          return;
+        }
+        const cleanSection: Record<string, string | string[] | Record<string, string>> = {};
+        for (const [qId, ansVal] of subEntries) {
+          if (!qId || qId.length > 64) continue;
+          if (typeof ansVal === 'string') {
+            cleanSection[qId] = ansVal.slice(0, 5000);
+          } else if (Array.isArray(ansVal)) {
+            cleanSection[qId] = ansVal
+              .slice(0, 32)
+              .map((item) =>
+                typeof item === 'string'
+                  ? item.slice(0, 500)
+                  : String(item ?? '').slice(0, 500)
+              );
+          } else if (ansVal && typeof ansVal === 'object') {
+            const pairEntries = Object.entries(ansVal as Record<string, unknown>).slice(0, 32);
+            const cleanPairs: Record<string, string> = {};
+            for (const [pk, pv] of pairEntries) {
+              if (!pk || pk.length > 32) continue;
+              cleanPairs[pk] =
+                typeof pv === 'string' ? pv.slice(0, 200) : String(pv ?? '').slice(0, 200);
+            }
+            cleanSection[qId] = cleanPairs;
+          } else if (typeof ansVal === 'number' || typeof ansVal === 'boolean') {
+            cleanSection[qId] = String(ansVal);
+          }
+        }
+        sanitizedAnswers[sectionId] = cleanSection;
+      }
+    }
+
+    const rawSeconds = Number(req.body?.timeTakenSeconds);
+    const timeTakenSeconds = Number.isFinite(rawSeconds)
+      ? Math.min(14400, Math.max(1, Math.round(rawSeconds)))
+      : 1;
 
     const db = readExamDatabase();
     const exam = db.exams.find(
@@ -2827,8 +2926,8 @@ async function startServer(): Promise<void> {
 
     const result = evaluateExamSubmission(
       exam,
-      answers,
-      seatNo || 'FYJC_000',
+      sanitizedAnswers,
+      seatNo,
       stream,
       timeTakenSeconds,
       {
@@ -2854,7 +2953,13 @@ async function startServer(): Promise<void> {
     };
 
     db.submissions.unshift(result);
+    if (db.submissions.length > 2000) {
+      db.submissions.length = 2000;
+    }
     db.notifications.unshift(notification);
+    if (db.notifications.length > 500) {
+      db.notifications.length = 500;
+    }
     writeExamDatabase(db);
 
     res.json({ result });
@@ -4178,12 +4283,8 @@ async function startServer(): Promise<void> {
             updatedAt: nowIso,
           },
         });
-      } catch (err) {
-        const msg =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Unable to approve student license.';
-        res.status(500).json({ ok: false, error: msg });
+      } catch {
+        res.status(500).json({ ok: false, error: 'Unable to approve student license.' });
       }
     }
   );
@@ -4724,12 +4825,8 @@ async function startServer(): Promise<void> {
           updatedAt: nowIso,
         },
       });
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to update license details.';
-      res.status(500).json({ ok: false, error: msg });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to update license details.' });
     }
   });
 
@@ -4747,6 +4844,13 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/register', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (!checkAuthRateLimit(req, 'auth_register', 20)) {
+      res.status(429).json({
+        ok: false,
+        message: 'Too many registration attempts. Please try again shortly.',
+      });
+      return;
+    }
 
     const body = (req.body || {}) as {
       email?: unknown;
@@ -4762,10 +4866,41 @@ async function startServer(): Promise<void> {
     const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
     const firstName = typeof body.firstName === 'string' ? body.firstName.trim() : '';
     const surname = typeof body.surname === 'string' ? body.surname.trim() : '';
-    const emailRedirectTo =
-      typeof body.emailRedirectTo === 'string' && body.emailRedirectTo.startsWith('http')
-        ? body.emailRedirectTo
-        : undefined;
+    let emailRedirectTo: string | undefined;
+    if (typeof body.emailRedirectTo === 'string' && body.emailRedirectTo.trim()) {
+      try {
+        const candidateUrl = new URL(body.emailRedirectTo.trim());
+        if (candidateUrl.protocol === 'http:' || candidateUrl.protocol === 'https:') {
+          const allowedHosts = new Set<string>();
+          const headerHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+            .split(',')[0]
+            .trim()
+            .toLowerCase();
+          if (headerHost) allowedHosts.add(headerHost);
+          const originHeader = String(req.headers.origin || '').trim();
+          if (originHeader) {
+            try {
+              allowedHosts.add(new URL(originHeader).host.toLowerCase());
+            } catch {
+              // ignore malformed origin header
+            }
+          }
+          const configuredAppUrl = (process.env.APP_URL || '').trim();
+          if (configuredAppUrl) {
+            try {
+              allowedHosts.add(new URL(configuredAppUrl).host.toLowerCase());
+            } catch {
+              // ignore malformed APP_URL
+            }
+          }
+          if (allowedHosts.has(candidateUrl.host.toLowerCase())) {
+            emailRedirectTo = candidateUrl.toString();
+          }
+        }
+      } catch {
+        emailRedirectTo = undefined;
+      }
+    }
 
     if (!email || !email.includes('@') || email.length > 254) {
       res.status(400).json({ ok: false, message: 'Please enter a valid email ID.' });

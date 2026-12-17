@@ -1,5 +1,5 @@
 import { getSavedSession, supabase } from './supabase';
-import { isCurrentSessionBlockedStudent } from './blockedStudents';
+import { isCurrentSessionAdmin, isCurrentSessionBlockedStudent } from './blockedStudents';
 import { sanitizeErrorMessage } from './errorUtils';
 import { getHubFileViewUrl, downloadHubFile } from './hubContent';
 import { cachedFetch, invalidateCache } from './queryCache';
@@ -1335,6 +1335,9 @@ export async function getPyqItemViewUrl(
 export async function downloadPyqItemPdf(
   item: PyqSubTabItem
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!(await isCurrentSessionAdmin())) {
+    return { ok: false, error: 'Downloading PDFs is disabled for students.' };
+  }
   if (!item.filePath) {
     return { ok: false, error: 'No PDF attached to this entry.' };
   }

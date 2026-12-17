@@ -28,6 +28,7 @@ import {
 import {
   syncBlockedStudentStorageEntry,
 } from '../lib/blockedStudents';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 interface AdminLicensePanelProps {
   onBackToDashboard: () => void;
@@ -309,28 +310,46 @@ export function AdminLicensePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const nextOpen = !auditOpen;
-              setAuditOpen(nextOpen);
-              if (nextOpen) void loadAuditLogs();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+          <EditableButtonControl
+            buttonId={
+              auditOpen ? 'admin_license__hide_audit' : 'admin_license__show_audit'
+            }
+            section="License Management"
+            defaultLabel={auditOpen ? 'Hide Audit Log' : 'License Audit Log'}
           >
-            <ClipboardList className="w-3.5 h-3.5 text-[#7C3AED]" />
-            <span>{auditOpen ? 'Hide Audit Log' : 'License Audit Log'}</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOpen = !auditOpen;
+                  setAuditOpen(nextOpen);
+                  if (nextOpen) void loadAuditLogs();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-[#7C3AED]" />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
 
-          <button
-            type="button"
-            onClick={() => void loadLicenses()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="admin_license__refresh"
+            section="License Management"
+            defaultLabel="Refresh"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#7C3AED] ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => void loadLicenses()}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-bold text-[#0F172A] dark:text-white hover:border-[#7C3AED] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#7C3AED] ${loading ? 'animate-spin' : ''}`} />
+                <span>{label}</span>
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
 
@@ -371,25 +390,33 @@ export function AdminLicensePanel({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'ALL', label: `All (${counts.all})` },
-              { id: 'AWAITING', label: `Awaiting (${counts.awaiting})` },
-              { id: 'ACTIVATED', label: `Activated (${counts.activated})` },
-              { id: 'DEACTIVATED', label: `Deactivated (${counts.deactivated})` },
-              { id: 'REJECTED', label: `Rejected (${counts.rejected})` },
+              { id: 'ALL', baseLabel: 'All', count: counts.all },
+              { id: 'AWAITING', baseLabel: 'Awaiting', count: counts.awaiting },
+              { id: 'ACTIVATED', baseLabel: 'Activated', count: counts.activated },
+              { id: 'DEACTIVATED', baseLabel: 'Deactivated', count: counts.deactivated },
+              { id: 'REJECTED', baseLabel: 'Rejected', count: counts.rejected },
             ] as const
           ).map((tab) => (
-            <button
+            <EditableButtonControl
               key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-[#7C3AED] text-white'
-                  : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300 hover:border-[#7C3AED]'
-              }`}
+              buttonId={`admin_license__filter_${tab.id.toLowerCase()}`}
+              section="License Management"
+              defaultLabel={tab.baseLabel}
             >
-              {tab.label}
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-colors cursor-pointer ${
+                    statusFilter === tab.id
+                      ? 'bg-[#7C3AED] text-white'
+                      : 'bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#475569] dark:text-slate-300 hover:border-[#7C3AED]'
+                  }`}
+                >
+                  {label} ({tab.count})
+                </button>
+              )}
+            </EditableButtonControl>
           ))}
         </div>
       </div>
@@ -401,13 +428,21 @@ export function AdminLicensePanel({
             <span className="text-[12px] font-bold text-[#0F172A] dark:text-white">
               License Audit Log
             </span>
-            <button
-              type="button"
-              onClick={() => void loadAuditLogs()}
-              className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+            <EditableButtonControl
+              buttonId="admin_license__refresh_logs"
+              section="License Management"
+              defaultLabel="Refresh Logs"
             >
-              Refresh Logs
-            </button>
+              {(label) => (
+                <button
+                  type="button"
+                  onClick={() => void loadAuditLogs()}
+                  className="text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                >
+                  {label}
+                </button>
+              )}
+            </EditableButtonControl>
           </div>
           {auditLoading ? (
             <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
@@ -592,51 +627,83 @@ export function AdminLicensePanel({
                     <td className="py-2.5 px-3 align-middle text-right">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                         {(item.status === 'AWAITING' || item.status === 'REJECTED') && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleApprove(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                          <EditableButtonControl
+                            buttonId="admin_license__approve"
+                            section="License Management"
+                            defaultLabel="Approve"
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{isBusy ? 'Activating...' : 'Approve'}</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleApprove(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{isBusy ? 'Activating...' : label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
 
                         {item.status === 'ACTIVATED' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleStatusDropdownChange(item, 'DEACTIVATED')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                          <EditableButtonControl
+                            buttonId="admin_license__deactivate"
+                            section="License Management"
+                            defaultLabel="Deactivate"
                           >
-                            <ShieldAlert className="w-3.5 h-3.5" />
-                            <span>Deactivate</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleStatusDropdownChange(item, 'DEACTIVATED')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
 
                         {item.status === 'DEACTIVATED' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleStatusDropdownChange(item, 'ACTIVATED')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                          <EditableButtonControl
+                            buttonId="admin_license__activate"
+                            section="License Management"
+                            defaultLabel="Activate"
                           >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Activate</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleStatusDropdownChange(item, 'ACTIVATED')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
 
                         {item.status !== 'REJECTED' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleReject(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                          <EditableButtonControl
+                            buttonId="admin_license__reject"
+                            section="License Management"
+                            defaultLabel="Reject"
                           >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Reject</span>
-                          </button>
+                            {(label) => (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleReject(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
                         )}
                       </div>
                     </td>

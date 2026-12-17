@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
+import { EditableButtonControl } from './EditableButtonLabel';
 
 export interface ConfirmDeleteModalProps {
   open: boolean;
@@ -86,22 +87,38 @@ export default function ConfirmDeleteModal({
         </div>
 
         <div className="px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#141C47] border-t border-[#E2E8F0] dark:border-[#253066] flex items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={loading}
-            className="px-4 py-2 rounded-lg border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#10173D] text-xs font-semibold text-[#475569] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E295E] cursor-pointer disabled:opacity-50"
+          <EditableButtonControl
+            buttonId="confirm_delete_modal__cancel"
+            section="Confirm Delete Dialog"
+            defaultLabel={cancelText}
           >
-            {cancelText}
-          </button>
-          <button
-            type="button"
-            onClick={() => void onConfirm()}
-            disabled={loading}
-            className="px-4 py-2 rounded-lg bg-[#EF4444] hover:bg-red-600 text-xs font-bold text-white shadow-sm cursor-pointer disabled:opacity-60"
+            {(label) => (
+              <button
+                type="button"
+                onClick={onCancel}
+                disabled={loading}
+                className="px-4 py-2 rounded-lg border border-[#CBD5E1] dark:border-[#2A356B] bg-white dark:bg-[#10173D] text-xs font-semibold text-[#475569] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E295E] cursor-pointer disabled:opacity-50"
+              >
+                {label}
+              </button>
+            )}
+          </EditableButtonControl>
+          <EditableButtonControl
+            buttonId="confirm_delete_modal__confirm"
+            section="Confirm Delete Dialog"
+            defaultLabel={confirmText}
           >
-            {loading ? 'Deleting...' : confirmText}
-          </button>
+            {(label) => (
+              <button
+                type="button"
+                onClick={() => void onConfirm()}
+                disabled={loading}
+                className="px-4 py-2 rounded-lg bg-[#EF4444] hover:bg-red-600 text-xs font-bold text-white shadow-sm cursor-pointer disabled:opacity-60"
+              >
+                {loading ? 'Deleting...' : label}
+              </button>
+            )}
+          </EditableButtonControl>
         </div>
       </div>
     </div>,
