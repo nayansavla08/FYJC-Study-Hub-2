@@ -1143,10 +1143,8 @@ export default function Dashboard(props: DashboardProps) {
     student &&
       (student.role || '').toLowerCase() === 'student' &&
       !student.is_blocked &&
-      (((student.approval_status || '').toLowerCase() === 'approved' &&
-        student.license_status !== 'awaiting' &&
-        student.license_status !== 'deactivated') ||
-        (student.license_status || '').toLowerCase() === 'activated')
+      (student.approval_status || '').toLowerCase() === 'approved' &&
+      (student.license_status || '').toLowerCase() === 'activated'
   );
   const isProfileCompleted = isStudentProfileCompleted(student);
   const isRejectedStudent = Boolean(

@@ -1218,7 +1218,7 @@ async function startServer(): Promise<void> {
         role === 'student' &&
         status === 'approved' &&
         !isBlocked &&
-        licenseStatus !== 'deactivated';
+        licenseStatus === 'activated';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
@@ -1377,7 +1377,7 @@ async function startServer(): Promise<void> {
         role === 'student' &&
         status === 'approved' &&
         !isBlocked &&
-        licenseStatus !== 'deactivated';
+        licenseStatus === 'activated';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
@@ -1537,7 +1537,7 @@ async function startServer(): Promise<void> {
         role === 'student' &&
         status === 'approved' &&
         !isBlocked &&
-        licenseStatus !== 'deactivated';
+        licenseStatus === 'activated';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
