@@ -5428,6 +5428,567 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // --------------------------------------------------------------------------
+  // ADMIN ACCOUNT TRACKING SYSTEM (LIVE DEVICE, IP, LOCATION & FORCE LOGOUT)
+  // --------------------------------------------------------------------------
+  const ipGeoCache = new Map<string, { location: string; expiresAt: number }>();
+
+  function extractClientIp(req: Request): string {
+    const cfIp = req.headers['cf-connecting-ip'];
+    const fwd = req.headers['x-forwarded-for'];
+    const realIp = req.headers['x-real-ip'];
+    let candidate = '';
+    if (typeof cfIp === 'string' && cfIp.trim()) {
+      candidate = cfIp.trim();
+    } else if (typeof fwd === 'string' && fwd.trim()) {
+      candidate = fwd.split(',')[0].trim();
+    } else if (Array.isArray(fwd) && fwd[0]) {
+      candidate = String(fwd[0]).split(',')[0].trim();
+    } else if (typeof realIp === 'string' && realIp.trim()) {
+      candidate = realIp.trim();
+    } else if (req.ip) {
+      candidate = req.ip.trim();
+    } else if (req.socket?.remoteAddress) {
+      candidate = req.socket.remoteAddress.trim();
+    }
+    if (candidate.startsWith('::ffff:')) {
+      candidate = candidate.slice(7);
+    }
+    if (candidate.length > 45) return '';
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(candidate) || /^[0-9a-fA-F:]+$/.test(candidate)) {
+      return candidate;
+    }
+    return '';
+  }
+
+  function isPublicIpAddress(ip: string): boolean {
+    if (!ip) return false;
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === 'localhost') return false;
+    if (
+      lower.startsWith('fc') ||
+      lower.startsWith('fd') ||
+      lower.startsWith('fe80:')
+    ) {
+      return false;
+    }
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (a === 10 || a === 127 || a === 0) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+    }
+    return true;
+  }
+
+  async function resolveIpLocation(ip: string): Promise<string> {
+    if (!ip) return 'Unknown';
+    if (!isPublicIpAddress(ip)) return 'Local Network';
+
+    const cached = ipGeoCache.get(ip);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.location;
+    }
+
+    let location = 'Unknown';
+    try {
+      const geoRes = await fetch(
+        `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,region,country`,
+        { signal: AbortSignal.timeout(2200) }
+      );
+      if (geoRes.ok) {
+        const data = (await geoRes.json()) as {
+          success?: boolean;
+          city?: string;
+          region?: string;
+          country?: string;
+        };
+        if (data?.success) {
+          const parts = [data.city, data.region || data.country]
+            .map((v) => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean);
+          if (parts.length > 0) {
+            location = parts.join(', ');
+          }
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+
+    if (ipGeoCache.size >= 500) {
+      const firstKey = ipGeoCache.keys().next().value;
+      if (firstKey) ipGeoCache.delete(firstKey);
+    }
+    ipGeoCache.set(ip, {
+      location,
+      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+    });
+    return location;
+  }
+
+  function sanitizeTrackingField(value: unknown, maxLen: number, fallback = ''): string {
+    if (typeof value !== 'string') return fallback;
+    const cleaned = value.replace(/[\x00-\x1f\x7f]/g, '').trim();
+    return cleaned ? cleaned.slice(0, maxLen) : fallback;
+  }
+
+  app.post('/api/tracking/login', async (req: Request, res: Response) => {
+    applyNoStoreHeaders(res);
+    if (!checkAuthRateLimit(req, 'tracking_login', 120)) {
+      res.status(429).json({ ok: false, error: 'Too many requests.' });
+      return;
+    }
+
+    const authCheck = await verifySupabaseCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ ok: false, error: authCheck.error });
+      return;
+    }
+
+    const { ctx } = authCheck;
+    const role = String(ctx.profile.role || '').trim().toLowerCase();
+    const approvalStatus = String(ctx.profile.approval_status || '').trim().toLowerCase();
+    const licenseStatus = String(ctx.profile.license_status || '').trim().toLowerCase();
+    const isBlocked = Boolean(ctx.profile.is_blocked);
+
+    if (
+      ctx.isAdmin ||
+      role !== 'student' ||
+      approvalStatus !== 'approved' ||
+      licenseStatus !== 'activated' ||
+      isBlocked
+    ) {
+      res.status(403).json({
+        ok: false,
+        error: 'Tracking applies only to approved active students.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const sessionToken = sanitizeTrackingField(body.sessionToken, 120);
+    const deviceId = sanitizeTrackingField(body.deviceId, 120, 'unknown-device');
+    const rawType = sanitizeTrackingField(body.deviceType, 24, 'Laptop');
+    const deviceType =
+      rawType === 'Mobile' || rawType === 'Tablet' || rawType === 'Laptop'
+        ? rawType
+        : 'Laptop';
+    const deviceName = sanitizeTrackingField(body.deviceName, 120, 'Unknown Device');
+    const browser = sanitizeTrackingField(body.browser, 80, 'Browser');
+
+    if (!sessionToken) {
+      res.status(400).json({ ok: false, error: 'Session token required.' });
+      return;
+    }
+
+    const studentFullName =
+      [
+        sanitizeTrackingField(ctx.profile.first_name, 80),
+        sanitizeTrackingField(ctx.profile.surname, 80),
+      ]
+        .filter(Boolean)
+        .join(' ') ||
+      sanitizeTrackingField(ctx.profile.full_name, 140) ||
+      sanitizeTrackingField(body.name, 140) ||
+      ctx.email ||
+      'Student';
+    const rollNo =
+      sanitizeTrackingField(ctx.profile.roll_no, 40) ||
+      sanitizeTrackingField(ctx.profile.seat_no, 40) ||
+      sanitizeTrackingField(body.rollNo, 40);
+
+    const ipAddress = extractClientIp(req) || 'Unknown';
+    const location = await resolveIpLocation(ipAddress === 'Unknown' ? '' : ipAddress);
+    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+    const nowIso = new Date().toISOString();
+
+    try {
+      // Check if this session_token already exists (prevents duplicate rows on race)
+      const existingRes = await fetch(
+        `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
+          ctx.userId
+        )}&session_token=eq.${encodeURIComponent(sessionToken)}&select=id,is_active,force_logout&limit=1`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+          },
+        }
+      );
+
+      if (!existingRes.ok) {
+        const msg = await existingRes.text().catch(() => '');
+        if (isMissingTableResponse(existingRes.status, msg)) {
+          res.json({ ok: true, missingTable: true, sessionToken });
+          return;
+        }
+      } else {
+        const rows = (await existingRes.json()) as Array<{
+          id?: string;
+          is_active?: boolean;
+          force_logout?: boolean;
+        }>;
+        if (rows[0]) {
+          if (rows[0].force_logout) {
+            res.status(403).json({ ok: false, forceLogout: true });
+            return;
+          }
+          res.json({ ok: true, sessionToken, ipAddress, location });
+          return;
+        }
+      }
+
+      const insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${ctx.token}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify([
+          {
+            user_id: ctx.userId,
+            email: ctx.email,
+            name: studentFullName,
+            roll_no: rollNo,
+            device_id: deviceId,
+            session_token: sessionToken,
+            device_type: deviceType,
+            device_name: deviceName,
+            browser,
+            ip_address: ipAddress,
+            location,
+            login_at: nowIso,
+            last_seen_at: nowIso,
+            is_active: true,
+            force_logout: false,
+          },
+        ]),
+      });
+
+      if (!insertRes.ok) {
+        const msg = await insertRes.text().catch(() => '');
+        if (isMissingTableResponse(insertRes.status, msg)) {
+          res.json({ ok: true, missingTable: true, sessionToken });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Unable to save login tracking.' });
+        return;
+      }
+
+      res.json({ ok: true, sessionToken, ipAddress, location });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to save login tracking.' });
+    }
+  });
+
+  app.post('/api/tracking/heartbeat', async (req: Request, res: Response) => {
+    applyNoStoreHeaders(res);
+    const authCheck = await verifySupabaseCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ ok: false, error: authCheck.error });
+      return;
+    }
+
+    const { ctx } = authCheck;
+    const sessionToken = sanitizeTrackingField(req.body?.sessionToken, 120);
+    if (!sessionToken) {
+      res.status(400).json({ ok: false, error: 'Session token required.' });
+      return;
+    }
+
+    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+    try {
+      const checkRes = await fetch(
+        `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
+          ctx.userId
+        )}&session_token=eq.${encodeURIComponent(
+          sessionToken
+        )}&select=id,is_active,force_logout,logout_at&limit=1`,
+        {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+          },
+        }
+      );
+
+      if (!checkRes.ok) {
+        const msg = await checkRes.text().catch(() => '');
+        if (isMissingTableResponse(checkRes.status, msg)) {
+          res.json({ ok: true, forceLogout: false, missingTable: true });
+          return;
+        }
+        res.status(500).json({ ok: false, forceLogout: false });
+        return;
+      }
+
+      const rows = (await checkRes.json()) as Array<{
+        id?: string;
+        is_active?: boolean;
+        force_logout?: boolean;
+        logout_at?: string | null;
+      }>;
+      const row = rows[0];
+      if (!row) {
+        res.json({ ok: false, forceLogout: false });
+        return;
+      }
+
+      if (row.force_logout === true || row.is_active === false || Boolean(row.logout_at)) {
+        res.json({ ok: false, forceLogout: Boolean(row.force_logout) });
+        return;
+      }
+
+      await fetch(
+        `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(
+          String(row.id)
+        )}&user_id=eq.${encodeURIComponent(ctx.userId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ last_seen_at: new Date().toISOString() }),
+        }
+      ).catch(() => undefined);
+
+      res.json({ ok: true, forceLogout: false });
+    } catch {
+      res.status(500).json({ ok: false, forceLogout: false });
+    }
+  });
+
+  app.post('/api/tracking/logout', async (req: Request, res: Response) => {
+    applyNoStoreHeaders(res);
+    const authCheck = await verifySupabaseCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ ok: false, error: authCheck.error });
+      return;
+    }
+
+    const { ctx } = authCheck;
+    const sessionToken = sanitizeTrackingField(req.body?.sessionToken, 120);
+    const deviceId = sanitizeTrackingField(req.body?.deviceId, 120);
+    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+    const nowIso = new Date().toISOString();
+
+    try {
+      const filterQuery = sessionToken
+        ? `user_id=eq.${encodeURIComponent(ctx.userId)}&session_token=eq.${encodeURIComponent(
+            sessionToken
+          )}&is_active=eq.true`
+        : deviceId
+        ? `user_id=eq.${encodeURIComponent(ctx.userId)}&device_id=eq.${encodeURIComponent(
+            deviceId
+          )}&is_active=eq.true`
+        : `user_id=eq.${encodeURIComponent(ctx.userId)}&is_active=eq.true`;
+
+      await fetch(`${baseUrl}/rest/v1/login_tracking?${filterQuery}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${ctx.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          is_active: false,
+          logout_at: nowIso,
+          last_seen_at: nowIso,
+        }),
+      }).catch(() => undefined);
+
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to record logout.' });
+    }
+  });
+
+  app.get('/api/admin/tracking', async (req: Request, res: Response) => {
+    applyNoStoreHeaders(res);
+    const authCheck = await verifySupabaseCaller(req);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    if (!authCheck.ctx.isAdmin) {
+      res.status(403).json({ ok: false, error: 'Forbidden: Admin access required.' });
+      return;
+    }
+
+    const { ctx } = authCheck;
+    const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+
+    try {
+      const [studentsRes, logsRes] = await Promise.all([
+        fetch(
+          `${baseUrl}/rest/v1/profiles?role=eq.student&approval_status=eq.approved&license_status=eq.activated&is_blocked=eq.false&select=*`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+            },
+          }
+        ),
+        fetch(
+          `${baseUrl}/rest/v1/login_tracking?select=*&order=login_at.desc&limit=5000`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+            },
+          }
+        ),
+      ]);
+
+      if (!studentsRes.ok) {
+        res.status(500).json({ ok: false, error: 'Unable to load approved students.' });
+        return;
+      }
+
+      const rawStudents = (await studentsRes.json()) as Array<Record<string, unknown>>;
+      const students = rawStudents.filter((s) => {
+        const role = String(s.role || '').trim().toLowerCase();
+        const approval = String(s.approval_status || '').trim().toLowerCase();
+        const license = String(s.license_status || '').trim().toLowerCase();
+        return (
+          role === 'student' &&
+          approval === 'approved' &&
+          license === 'activated' &&
+          s.is_blocked !== true
+        );
+      });
+
+      let tableMissing = false;
+      let logs: Array<Record<string, unknown>> = [];
+      if (!logsRes.ok) {
+        const errText = await logsRes.text().catch(() => '');
+        if (isMissingTableResponse(logsRes.status, errText)) {
+          tableMissing = true;
+        } else {
+          res.status(500).json({ ok: false, error: 'Unable to load login tracking history.' });
+          return;
+        }
+      } else {
+        logs = (await logsRes.json()) as Array<Record<string, unknown>>;
+      }
+
+      res.json({
+        ok: true,
+        students,
+        logs,
+        tableMissing,
+        serverNow: new Date().toISOString(),
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to load account tracking data.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/tracking/:studentId/logout-all',
+    async (req: Request, res: Response) => {
+      applyNoStoreHeaders(res);
+      const authCheck = await verifySupabaseCaller(req);
+      if (!authCheck.ok) {
+        res.status(authCheck.status).json({ ok: false, error: authCheck.error });
+        return;
+      }
+      if (!authCheck.ctx.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Forbidden: Admin access required.' });
+        return;
+      }
+
+      const studentId = String(req.params.studentId || '').trim();
+      if (!UUID_REGEX.test(studentId)) {
+        res.status(400).json({ ok: false, error: 'Invalid student ID.' });
+        return;
+      }
+
+      const { ctx } = authCheck;
+      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+      const nowIso = new Date().toISOString();
+
+      try {
+        const rpcRes = await fetch(
+          `${baseUrl}/rest/v1/rpc/admin_force_logout_student`,
+          {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_user_id: studentId }),
+          }
+        );
+
+        if (rpcRes.ok) {
+          const count = (await rpcRes.json().catch(() => 0)) as number;
+          res.json({
+            ok: true,
+            terminatedCount: typeof count === 'number' ? count : 0,
+            loggedOutAt: nowIso,
+          });
+          return;
+        }
+
+        const errText = await rpcRes.text().catch(() => '');
+        if (isMissingTableResponse(rpcRes.status, errText)) {
+          res.status(400).json({
+            ok: false,
+            error: 'Run SQL migration 20261217_045_account_tracking.sql in Supabase first.',
+          });
+          return;
+        }
+
+        // Fallback to direct PATCH as authenticated Admin
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
+            studentId
+          )}&is_active=eq.true`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=representation',
+            },
+            body: JSON.stringify({
+              is_active: false,
+              force_logout: true,
+              logout_at: nowIso,
+              last_seen_at: nowIso,
+            }),
+          }
+        );
+
+        if (!patchRes.ok) {
+          res.status(500).json({ ok: false, error: 'Unable to log out student devices.' });
+          return;
+        }
+
+        const updatedRows = (await patchRes.json().catch(() => [])) as unknown[];
+        res.json({
+          ok: true,
+          terminatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
+          loggedOutAt: nowIso,
+        });
+      } catch {
+        res.status(500).json({ ok: false, error: 'Unable to log out student devices.' });
+      }
+    }
+  );
+
   // Mount Vite middleware in dev or serve production build from dist/
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

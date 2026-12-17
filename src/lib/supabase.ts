@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { sanitizeErrorMessage } from './errorUtils';
 import { clearCachedPdfUrl } from './pdfUtils';
 import { cachedFetch, clearAllPortalCaches, invalidateCache } from './queryCache';
+import { recordStudentLogoutTracking } from './accountTracking';
 
 const SUPABASE_URL_PLACEHOLDER = 'YOUR_SUPABASE_URL';
 const SUPABASE_ANON_KEY_PLACEHOLDER = 'YOUR_SUPABASE_ANON_KEY';
@@ -2267,6 +2268,7 @@ export async function requestPasswordReset(
 }
 
 export async function logoutAccount(): Promise<void> {
+  await recordStudentLogoutTracking();
   clearSession();
   clearCachedPdfUrl();
   clearAllPortalCaches();

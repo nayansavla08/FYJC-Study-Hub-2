@@ -56,6 +56,7 @@ import {
   Radio,
   Fingerprint,
   Music,
+  Activity,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 import { EditableButtonControl } from './EditableButtonLabel';
@@ -70,6 +71,7 @@ const AdminAudioClipSection = lazyWithRetry(() => import('./AdminAudioClipSectio
 const AdminProfileInstructionEditor = lazyWithRetry(() => import('./AdminProfileInstructionEditor'));
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
+const AdminAccountTrackingSection = lazyWithRetry(() => import('./AdminAccountTrackingSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
 import StudentDashboardAudioButton, {
   DASHBOARD_CLIP_TRACK_KEY,
@@ -358,7 +360,8 @@ type NavTab =
   | 'audio_clip'
   | 'live_announcement'
   | 'advertisement'
-  | 'mcq_instructions';
+  | 'mcq_instructions'
+  | 'account_tracking';
 
 type DashboardProps =
   | {
@@ -2279,7 +2282,8 @@ export default function Dashboard(props: DashboardProps) {
       !isAdmin &&
       (tab === 'live_announcement' ||
         tab === 'advertisement' ||
-        tab === 'mcq_instructions')
+        tab === 'mcq_instructions' ||
+        tab === 'account_tracking')
     ) {
       setActiveTab('dashboard');
       setSelectedSubjectId(null);
@@ -4844,10 +4848,16 @@ export default function Dashboard(props: DashboardProps) {
         label: 'Online MCQ Test Instructions',
         icon: ClipboardList,
       };
+      const accountTrackingItem = {
+        id: 'account_tracking' as NavTab,
+        label: 'Account Tracking',
+        icon: Activity,
+      };
       if (dashboardIdx >= 0) {
         orderedItems.splice(
           dashboardIdx + 1,
           0,
+          accountTrackingItem,
           dashboardAnnouncementItem,
           audioClipItem,
           liveItem,
@@ -4856,6 +4866,7 @@ export default function Dashboard(props: DashboardProps) {
         );
       } else {
         orderedItems.unshift(
+          accountTrackingItem,
           dashboardAnnouncementItem,
           audioClipItem,
           liveItem,
@@ -4890,7 +4901,8 @@ export default function Dashboard(props: DashboardProps) {
         activeTab === 'audio_clip' ||
         activeTab === 'live_announcement' ||
         activeTab === 'advertisement' ||
-        activeTab === 'mcq_instructions')
+        activeTab === 'mcq_instructions' ||
+        activeTab === 'account_tracking')
     ) {
       setActiveTab('dashboard');
       return;
@@ -8496,6 +8508,13 @@ export default function Dashboard(props: DashboardProps) {
             ) : isAdmin && activeTab === 'mcq_instructions' ? (
               <Suspense fallback={<DashboardSubViewFallback />}>
                 <AdminMcqInstructionsSection
+                  isAdmin={isAdmin}
+                  onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'account_tracking' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminAccountTrackingSection
                   isAdmin={isAdmin}
                   onBack={() => handleSelectNav('dashboard')}
                 />

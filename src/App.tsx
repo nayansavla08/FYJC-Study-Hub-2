@@ -20,6 +20,13 @@ import {
   removeLocalBlockedStudent,
 } from './lib/blockedStudents';
 import { ButtonLabelsProvider } from './components/EditableButtonLabel';
+import {
+  clearActiveTrackingSession,
+  isApprovedActiveTrackingStudent,
+  sendTrackingHeartbeat,
+  startOrVerifyStudentTracking,
+  subscribeStudentForceLogout,
+} from './lib/accountTracking';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
 const AdminAuthGate = lazyWithRetry(() =>
@@ -683,6 +690,70 @@ function MainPortalApp() {
       window.clearInterval(pollTimer);
     };
   }, [student?.email, student?.id]);
+
+  // Automatic login/heartbeat tracking & instant "Logout All Devices" enforcement for Approved Active students
+  useEffect(() => {
+    if (!isApprovedActiveTrackingStudent(student)) {
+      clearActiveTrackingSession();
+      return;
+    }
+
+    let active = true;
+    const handleForcedSignOut = async () => {
+      if (!active) return;
+      active = false;
+      clearActiveTrackingSession();
+      clearSession();
+      if (supabase) {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
+      setStudent(null);
+      setAuthErrorNotice('You have been logged out from all devices by Admin.');
+      setMode('login');
+    };
+
+    void startOrVerifyStudentTracking(student!).then((res) => {
+      if (!active) return;
+      if (res.forceLogout) {
+        void handleForcedSignOut();
+      }
+    });
+
+    const unsubRealtime = subscribeStudentForceLogout(student?.id, () => {
+      void handleForcedSignOut();
+    });
+
+    const runHeartbeat = () => {
+      if (!active) return;
+      void sendTrackingHeartbeat().then((res) => {
+        if (!active) return;
+        if (res.forceLogout) {
+          void handleForcedSignOut();
+        }
+      });
+    };
+
+    const hbTimer = window.setInterval(runHeartbeat, 25_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runHeartbeat();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      active = false;
+      unsubRealtime();
+      window.clearInterval(hbTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [
+    student?.id,
+    student?.role,
+    student?.approval_status,
+    student?.license_status,
+    student?.is_blocked,
+  ]);
 
   // Re-verify active admin session on auth state change (fail-closed)
   useEffect(() => {
