@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from 'react';
-import AuthPanel, { type AuthMode } from './components/AuthPanel';
+import AuthPanel, { type AuthMode, type RecoveryViewStatus } from './components/AuthPanel';
 import BrowserProtection from './components/BrowserProtection';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
@@ -12,10 +12,18 @@ import {
   isExplicitAdminRole,
   subscribeStudentProfile,
   logoutAccount,
+  getInitialRecoveryLocationSnapshot,
+  hasDetectedPasswordRecoveryEvent,
+  clearDetectedPasswordRecoveryEvent,
   type AuthActionResult,
   type StudentProfile,
   type AdminProfile,
 } from './lib/supabase';
+import {
+  establishRecoverySession,
+  parseRecoveryLocation,
+  type ParsedRecoveryLocation,
+} from './lib/passwordReset';
 import {
   removeLocalBlockedStudent,
 } from './lib/blockedStudents';
@@ -354,8 +362,39 @@ function getEmailCallbackInfo(): EmailCallbackInfo {
   };
 }
 
+function getEffectiveRecoverySnapshot(): ParsedRecoveryLocation | null {
+  if (typeof window === 'undefined') return null;
+  const live = parseRecoveryLocation(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash
+  );
+  const initial = getInitialRecoveryLocationSnapshot();
+  if (!initial) return live;
+  return {
+    pathname: live.pathname,
+    isResetPasswordPath: live.isResetPasswordPath || initial.isResetPasswordPath,
+    isForgotPasswordPath: live.isForgotPasswordPath || initial.isForgotPasswordPath,
+    type: live.type || initial.type,
+    code: live.code || initial.code,
+    tokenHash: live.tokenHash || initial.tokenHash,
+    accessToken: live.accessToken || initial.accessToken,
+    refreshToken: live.refreshToken || initial.refreshToken,
+    error: live.error || initial.error,
+    errorCode: live.errorCode || initial.errorCode,
+    errorDescription: live.errorDescription || initial.errorDescription,
+    hasToken: live.hasToken || initial.hasToken,
+    hasError: live.hasError || initial.hasError,
+    isRecoveryContext: live.isRecoveryContext || initial.isRecoveryContext,
+  };
+}
+
 function hasLocalAuthCandidate(): boolean {
   if (!supabase || typeof window === 'undefined') return false;
+  const rec = getEffectiveRecoverySnapshot();
+  if (rec?.isResetPasswordPath || rec?.isForgotPasswordPath || rec?.isRecoveryContext) {
+    return false;
+  }
   const cb = getEmailCallbackInfo();
   if (cb.isConfirmationCallback || cb.isErrorCallback) return true;
   if (getSavedSession()) return true;
@@ -375,15 +414,29 @@ function hasLocalAuthCandidate(): boolean {
 
 function getInitialAuthMode(): AuthMode {
   if (typeof window === 'undefined') return 'register';
+  const rec = getEffectiveRecoverySnapshot();
+  if (rec) {
+    const hasRecTokenOrErr =
+      rec.hasToken || rec.hasError || hasDetectedPasswordRecoveryEvent();
+    if (rec.isResetPasswordPath || rec.isRecoveryContext) {
+      return hasRecTokenOrErr ? 'reset' : 'forgot';
+    }
+    if (rec.isForgotPasswordPath) {
+      return 'forgot';
+    }
+  }
   const searchParams = new URLSearchParams(window.location.search);
   const hash = window.location.hash.toLowerCase();
   const modeParam = (searchParams.get('mode') || '').trim().toLowerCase();
   if (modeParam === 'login' || hash === '#login') return 'login';
+  if (modeParam === 'forgot') return 'forgot';
   return 'register';
 }
 
 function MainPortalApp() {
   const [mode, setMode] = useState<AuthMode>(() => getInitialAuthMode());
+  const [recoveryStatus, setRecoveryStatus] = useState<RecoveryViewStatus>('verifying');
+  const [recoveryErrorMessage, setRecoveryErrorMessage] = useState<string | null>(null);
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
   const [authErrorNotice, setAuthErrorNotice] = useState<string | null>(null);
@@ -418,10 +471,117 @@ function MainPortalApp() {
     return false;
   }
 
+  // Keep browser path synced when navigating Forgot Password / Login / Register
+  const handleAuthModeChange = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    if (typeof window === 'undefined') return;
+    const currentPath = window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+    if (nextMode === 'forgot' && currentPath !== '/forgot-password') {
+      window.history.pushState(null, '', '/forgot-password');
+    } else if (
+      (nextMode === 'login' || nextMode === 'register') &&
+      (currentPath === '/forgot-password' || currentPath === '/reset-password')
+    ) {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      if (student || admin) return;
+      const p = window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+      if (p === '/forgot-password') {
+        setMode('forgot');
+      } else if (p === '/reset-password') {
+        window.history.replaceState(null, '', '/forgot-password');
+        setMode('forgot');
+      } else if (p === '/' || p === '') {
+        setMode('login');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [student, admin]);
+
   useEffect(() => {
     let mounted = true;
 
     async function restoreSession() {
+      const rec = getEffectiveRecoverySnapshot();
+      const recoveryEventFired = hasDetectedPasswordRecoveryEvent();
+
+      // 1. Handle /reset-password & password recovery callbacks FIRST (isolated from dashboard login)
+      if (rec && (rec.isResetPasswordPath || rec.isRecoveryContext || recoveryEventFired)) {
+        const hasAnyTokenOrError =
+          rec.hasToken || rec.hasError || recoveryEventFired;
+
+        if (!hasAnyTokenOrError) {
+          // Step 5.4: Opened /reset-password without token -> show Forgot Password Page directly
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', '/forgot-password');
+          }
+          if (mounted) {
+            setStudent(null);
+            setAdmin(null);
+            setRecoveryStatus('verifying');
+            setRecoveryErrorMessage(null);
+            setMode('forgot');
+            setCheckingSession(false);
+          }
+          return;
+        }
+
+        if (mounted) {
+          setStudent(null);
+          setAdmin(null);
+          setMode('reset');
+          setRecoveryStatus('verifying');
+          setRecoveryErrorMessage(null);
+        }
+
+        const res = await establishRecoverySession(supabase, rec, recoveryEventFired);
+        if (!mounted) return;
+
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/reset-password');
+        }
+
+        if (res.status === 'ready') {
+          setRecoveryErrorMessage(null);
+          setRecoveryStatus('ready');
+          setCheckingSession(false);
+          return;
+        }
+
+        if (res.status === 'missing_token') {
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', '/forgot-password');
+          }
+          setMode('forgot');
+          setRecoveryStatus('verifying');
+          setRecoveryErrorMessage(null);
+          setCheckingSession(false);
+          return;
+        }
+
+        setRecoveryErrorMessage(res.message);
+        setRecoveryStatus('error');
+        setCheckingSession(false);
+        return;
+      }
+
+      // 2. If user directly opened /forgot-password, show Forgot Password Page immediately
+      if (rec?.isForgotPasswordPath) {
+        if (mounted) {
+          setStudent(null);
+          setAdmin(null);
+          setMode('forgot');
+          setCheckingSession(false);
+        }
+        return;
+      }
+
       const saved = getSavedSession();
       const cb = getEmailCallbackInfo();
 
@@ -626,8 +786,21 @@ function MainPortalApp() {
 
     void restoreSession();
 
+    const authListener = supabase?.auth.onAuthStateChange((event) => {
+      if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setStudent(null);
+        setAdmin(null);
+        setMode('reset');
+        setRecoveryErrorMessage(null);
+        setRecoveryStatus('ready');
+        setCheckingSession(false);
+      }
+    });
+
     return () => {
       mounted = false;
+      authListener?.data.subscription.unsubscribe();
     };
   }, []);
 
@@ -918,7 +1091,7 @@ function MainPortalApp() {
       <BrowserProtection enabled={protectPortal} />
       <AuthPanel
         mode={mode}
-        onToggleMode={setMode}
+        onToggleMode={handleAuthModeChange}
         onLoginSuccess={(result) => {
           setAuthErrorNotice(null);
           setAuthSuccessNotice(null);
@@ -928,6 +1101,26 @@ function MainPortalApp() {
         onClearExternalError={() => setAuthErrorNotice(null)}
         externalSuccess={authSuccessNotice}
         onClearExternalSuccess={() => setAuthSuccessNotice(null)}
+        recoveryStatus={recoveryStatus}
+        recoveryErrorMessage={recoveryErrorMessage}
+        onRecoveryExpiredOrInvalid={(msg) => {
+          clearDetectedPasswordRecoveryEvent();
+          setRecoveryErrorMessage(msg);
+          setRecoveryStatus('error');
+        }}
+        onPasswordResetComplete={() => {
+          clearDetectedPasswordRecoveryEvent();
+          setStudent(null);
+          setAdmin(null);
+          setRecoveryErrorMessage(null);
+          setRecoveryStatus('verifying');
+          setAuthErrorNotice(null);
+          setAuthSuccessNotice('Please login with your new password.');
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', '/');
+          }
+          setMode('login');
+        }}
       />
     </ButtonLabelsProvider>
   );

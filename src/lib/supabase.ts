@@ -2,7 +2,14 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { sanitizeErrorMessage } from './errorUtils';
 import { clearCachedPdfUrl } from './pdfUtils';
 import { cachedFetch, clearAllPortalCaches, invalidateCache } from './queryCache';
-import { recordStudentLogoutTracking } from './accountTracking';
+import { clearActiveTrackingSession, recordStudentLogoutTracking } from './accountTracking';
+import {
+  classifyRecoveryError,
+  FORGOT_PASSWORD_SUCCESS_MESSAGE,
+  PASSWORD_RESET_REDIRECT_URL,
+  parseRecoveryLocation,
+  type ParsedRecoveryLocation,
+} from './passwordReset';
 
 const SUPABASE_URL_PLACEHOLDER = 'YOUR_SUPABASE_URL';
 const SUPABASE_ANON_KEY_PLACEHOLDER = 'YOUR_SUPABASE_ANON_KEY';
@@ -96,13 +103,49 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   throw lastError instanceof Error ? lastError : new TypeError('Failed to fetch');
 };
 
+const initialRecoveryLocationSnapshot: ParsedRecoveryLocation | null =
+  typeof window !== 'undefined'
+    ? parseRecoveryLocation(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      )
+    : null;
+
+let detectedPasswordRecoveryEvent = false;
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        detectSessionInUrl: true,
+        persistSession: true,
+        autoRefreshToken: true,
+      },
       global: {
         fetch: resilientSupabaseFetch,
       },
     })
   : null;
+
+if (supabase) {
+  supabase.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      detectedPasswordRecoveryEvent = true;
+    }
+  });
+}
+
+export function getInitialRecoveryLocationSnapshot(): ParsedRecoveryLocation | null {
+  return initialRecoveryLocationSnapshot;
+}
+
+export function hasDetectedPasswordRecoveryEvent(): boolean {
+  return detectedPasswordRecoveryEvent;
+}
+
+export function clearDetectedPasswordRecoveryEvent(): void {
+  detectedPasswordRecoveryEvent = false;
+}
 
 export interface RegistrationPayload {
   fullName?: string;
@@ -2231,38 +2274,113 @@ export async function deleteStudentRecord(
 export async function requestPasswordReset(
   email: string
 ): Promise<{ ok: boolean; message: string }> {
-  if (!supabase) {
+  const trimmedEmail = email.trim().toLowerCase();
+  if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
     return {
       ok: false,
-      message: 'Invalid Login Details',
+      message: 'Please enter a valid registered email ID.',
     };
   }
 
-  const trimmedEmail = email.trim().toLowerCase();
-  if (!trimmedEmail) {
+  if (!supabase) {
     return {
-      ok: false,
-      message: 'Invalid Login Details',
+      ok: true,
+      message: FORGOT_PASSWORD_SUCCESS_MESSAGE,
     };
   }
 
   try {
-    const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail);
-    if (error) {
+    await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+      redirectTo: PASSWORD_RESET_REDIRECT_URL,
+    });
+  } catch {
+    // Intentionally swallow provider errors so registered/unregistered emails return identical feedback
+  }
+
+  return {
+    ok: true,
+    message: FORGOT_PASSWORD_SUCCESS_MESSAGE,
+  };
+}
+
+export async function completePasswordResetUpdate(
+  newPassword: string
+): Promise<
+  | { ok: true; message: string }
+  | { ok: false; kind: 'validation' | 'expired' | 'invalid'; message: string }
+> {
+  if (!supabase) {
+    return {
+      ok: false,
+      kind: 'invalid',
+      message: 'Invalid link. Please request a new reset link.',
+    };
+  }
+
+  if (!newPassword || newPassword.length < 6) {
+    return {
+      ok: false,
+      kind: 'validation',
+      message: 'Password must be at least 6 characters long.',
+    };
+  }
+
+  try {
+    const { data: sessionRes } = await supabase.auth.getSession();
+    if (!sessionRes.session) {
       return {
         ok: false,
-        message: 'Invalid Login Details',
+        kind: 'expired',
+        message: 'This link has expired. Please request a new reset link.',
       };
     }
 
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      const code = (error as { code?: string }).code || '';
+      const raw = `${code} ${error.message || ''}`;
+      // Same password check or weak password validation
+      if (/different from the old password|should be different|weak/i.test(raw)) {
+        return {
+          ok: false,
+          kind: 'validation',
+          message: 'Please choose a new password different from your old password (min 6 characters).',
+        };
+      }
+      if (/auth session missing|jwt|expired|invalid|otp|token/i.test(raw)) {
+        const classified = classifyRecoveryError(raw);
+        return {
+          ok: false,
+          kind: classified.kind,
+          message: classified.message,
+        };
+      }
+      return {
+        ok: false,
+        kind: 'expired',
+        message: 'This link has expired. Please request a new reset link.',
+      };
+    }
+
+    clearDetectedPasswordRecoveryEvent();
+    clearActiveTrackingSession();
+    clearSession();
+    clearCachedPdfUrl();
+    clearAllPortalCaches();
+
+    await supabase.auth.signOut({ scope: 'global' }).catch(async () => {
+      await supabase?.auth.signOut().catch(() => undefined);
+    });
+
     return {
       ok: true,
-      message: 'Password reset link sent to your email.',
+      message: 'Your password has been updated successfully.',
     };
   } catch {
     return {
       ok: false,
-      message: 'Invalid Login Details',
+      kind: 'expired',
+      message: 'This link has expired. Please request a new reset link.',
     };
   }
 }

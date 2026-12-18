@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Eye,
   EyeOff,
+  Loader2,
   Lock,
   Mail,
   Shield,
@@ -17,8 +19,10 @@ import {
   loginAccount,
   loginAdminOnly,
   requestPasswordReset,
+  completePasswordResetUpdate,
   type AuthActionResult,
 } from '../lib/supabase';
+import { FORGOT_PASSWORD_SUCCESS_MESSAGE } from '../lib/passwordReset';
 import {
   fetchActiveAdvertisement,
   subscribeAdvertisementUpdates,
@@ -26,7 +30,9 @@ import {
 } from '../lib/advertisements';
 import AdvertisementPopupModal from './AdvertisementPopupModal';
 
-export type AuthMode = 'register' | 'login';
+export type AuthMode = 'register' | 'login' | 'forgot' | 'reset';
+
+export type RecoveryViewStatus = 'verifying' | 'ready' | 'error';
 
 interface AuthPanelProps {
   mode: AuthMode;
@@ -38,6 +44,10 @@ interface AuthPanelProps {
   onClearExternalError?: () => void;
   externalSuccess?: string | null;
   onClearExternalSuccess?: () => void;
+  recoveryStatus?: RecoveryViewStatus;
+  recoveryErrorMessage?: string | null;
+  onRecoveryExpiredOrInvalid?: (message: string) => void;
+  onPasswordResetComplete?: () => void;
 }
 
 type AdminModalStep = 'closed' | 'portal' | 'login';
@@ -50,6 +60,10 @@ export default function AuthPanel({
   onClearExternalError,
   externalSuccess,
   onClearExternalSuccess,
+  recoveryStatus = 'verifying',
+  recoveryErrorMessage,
+  onRecoveryExpiredOrInvalid,
+  onPasswordResetComplete,
 }: AuthPanelProps) {
 
   // Registration state (Email ID -> Password -> Confirm Password -> I Agree -> Register)
@@ -73,15 +87,34 @@ export default function AuthPanel({
   // Submission loading
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Modals
+  // Terms modal
   const [showTermsModal, setShowTermsModal] = useState(false);
-  const [showForgotModal, setShowForgotModal] = useState(false);
+
+  // Forgot Password page state
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotFeedback, setForgotFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const [forgotSubmitting, setForgotSubmitting] = useState(false);
+
+  // Reset Password page state (/reset-password)
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   // Admin Portal & Admin Login Modal
   const [adminStep, setAdminStep] = useState<AdminModalStep>('closed');
@@ -150,6 +183,9 @@ export default function AuthPanel({
     setLoginSuccessMsg('');
     setVerifyNotice('');
     setPendingVerifyEmail(null);
+    setForgotFeedback(null);
+    setResetError('');
+    setResetSuccessMsg('');
     onClearExternalError?.();
     onClearExternalSuccess?.();
     onToggleMode(target);
@@ -310,18 +346,23 @@ export default function AuthPanel({
     }
   };
 
-  const openForgotModal = () => {
+  const openForgotPage = () => {
     setForgotEmail(loginEmail.trim());
     setForgotFeedback(null);
-    setShowForgotModal(true);
+    setLoginError('');
+    setLoginSuccessMsg('');
+    onClearExternalError?.();
+    onClearExternalSuccess?.();
+    onToggleMode('forgot');
   };
 
   const handleForgotSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (forgotSubmitting) return;
     setForgotFeedback(null);
 
     const normalized = forgotEmail.trim().toLowerCase();
-    if (!normalized || !normalized.includes('@')) {
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
       setForgotFeedback({
         type: 'error',
         text: 'Please enter a valid registered email ID.',
@@ -331,22 +372,74 @@ export default function AuthPanel({
 
     setForgotSubmitting(true);
     try {
-      const result = await requestPasswordReset(normalized);
-      setForgotFeedback({
-        type: result.ok ? 'success' : 'error',
-        text: result.ok
-          ? result.message
-          : 'Unable to send reset link. Please verify your email ID.',
-      });
+      await requestPasswordReset(normalized);
     } catch {
-      setForgotFeedback({
-        type: 'error',
-        text: 'Unable to send reset link right now.',
-      });
+      // Intentionally fall through to generic non-enumerating confirmation message
     } finally {
+      setForgotFeedback({
+        type: 'success',
+        text: FORGOT_PASSWORD_SUCCESS_MESSAGE,
+      });
       setForgotSubmitting(false);
     }
   };
+
+  const handleResetPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (resetSubmitting || resetSuccessMsg) return;
+    setResetError('');
+
+    if (resetPassword.length < 6) {
+      setResetError('Password must be at least 6 characters long.');
+      return;
+    }
+    if (resetPassword !== resetConfirmPassword) {
+      setResetError('Passwords do not match');
+      return;
+    }
+
+    setResetSubmitting(true);
+    try {
+      const result = await completePasswordResetUpdate(resetPassword);
+      if (result.ok) {
+        setResetPassword('');
+        setResetConfirmPassword('');
+        setResetError('');
+        setResetSuccessMsg(result.message);
+        if (redirectTimerRef.current !== null) {
+          window.clearTimeout(redirectTimerRef.current);
+        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          setResetSuccessMsg('');
+          setLoginPassword('');
+          setLoginError('');
+          setLoginSuccessMsg('');
+          if (onPasswordResetComplete) {
+            onPasswordResetComplete();
+          } else {
+            onToggleMode('login');
+          }
+        }, 2000);
+        return;
+      }
+
+      if (result.kind === 'expired' || result.kind === 'invalid') {
+        if (onRecoveryExpiredOrInvalid) {
+          onRecoveryExpiredOrInvalid(result.message);
+        } else {
+          setResetError(result.message);
+        }
+        return;
+      }
+
+      setResetError(result.message);
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
+  const liveResetMismatch =
+    resetConfirmPassword.length > 0 && resetPassword !== resetConfirmPassword;
 
   const passwordStrengthWidth =
     regPassword.length === 0
@@ -462,6 +555,10 @@ export default function AuthPanel({
                       ? 'Verify Your Email ID'
                       : mode === 'register'
                       ? 'Student Registration'
+                      : mode === 'forgot'
+                      ? 'Forgot Password'
+                      : mode === 'reset'
+                      ? 'Reset Password'
                       : 'Welcome Back'}
                   </h2>
 
@@ -476,6 +573,10 @@ export default function AuthPanel({
                       ? 'Check your inbox and confirm your email address to activate your account.'
                       : mode === 'register'
                       ? 'Join FYJC Study Hub and take your learning journey to the next level.'
+                      : mode === 'forgot'
+                      ? 'Enter your registered email ID to receive a password reset link.'
+                      : mode === 'reset'
+                      ? 'Create a strong new password (minimum 6 characters).'
                       : 'Login to continue your learning journey.'}
                   </p>
                 </div>
@@ -660,6 +761,207 @@ export default function AuthPanel({
                       </p>
                     </div>
                   </form>
+                ) : mode === 'forgot' ? (
+                  /* FORGOT PASSWORD PAGE — Single Registered Email Field + Universal Security Notice + Back to Login */
+                  <form onSubmit={handleForgotSubmit} noValidate className="space-y-3">
+                    {forgotFeedback && (
+                      <div
+                        role="status"
+                        className={`flex items-start gap-2 text-[11.5px] leading-relaxed rounded-lg px-3 py-2.5 border ${
+                          forgotFeedback.type === 'success'
+                            ? 'text-emerald-200 bg-emerald-500/15 border-emerald-400/30'
+                            : 'text-rose-200 bg-rose-500/15 border-rose-400/30'
+                        }`}
+                      >
+                        {forgotFeedback.type === 'success' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        )}
+                        <span>{forgotFeedback.text}</span>
+                      </div>
+                    )}
+
+                    <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
+                      <label htmlFor="forgot-email" className="block text-[10px] font-medium text-slate-300/80">
+                        Registered Email ID
+                      </label>
+                      <div className="flex items-center gap-2 pb-1">
+                        <Mail className="w-3.5 h-3.5 text-slate-400 group-focus-within:text-cyan-300 shrink-0" />
+                        <input
+                          id="forgot-email"
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={forgotEmail}
+                          onChange={(e) => setForgotEmail(e.target.value)}
+                          placeholder="Enter Your Registered Email ID"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={forgotSubmitting}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-65 whitespace-nowrap"
+                    >
+                      {forgotSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>{forgotSubmitting ? 'Sending...' : 'Send Reset Link'}</span>
+                      {!forgotSubmitting && <ArrowRight className="w-4 h-4" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      disabled={forgotSubmitting}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/5 hover:bg-white/10 px-4 py-2 text-xs font-semibold text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Login</span>
+                    </button>
+                  </form>
+                ) : mode === 'reset' ? (
+                  /* RESET PASSWORD PAGE (/reset-password) */
+                  recoveryStatus === 'verifying' ? (
+                    <div className="py-8 flex flex-col items-center justify-center text-center gap-3">
+                      <Loader2 className="w-7 h-7 text-cyan-300 animate-spin" />
+                      <p className="text-xs sm:text-sm text-slate-200 font-medium">
+                        Verifying your reset link...
+                      </p>
+                    </div>
+                  ) : recoveryStatus === 'error' ? (
+                    <div className="space-y-3.5">
+                      <div
+                        role="status"
+                        className="flex items-start gap-2.5 text-xs text-rose-200 bg-rose-500/15 border border-rose-400/35 rounded-xl px-3.5 py-3 leading-relaxed"
+                      >
+                        <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        <span>
+                          {recoveryErrorMessage ||
+                            'This link has expired. Please request a new reset link.'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Request New Link</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => switchMode('login')}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/5 hover:bg-white/10 px-4 py-2 text-xs font-semibold text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to Login</span>
+                      </button>
+                    </div>
+                  ) : resetSuccessMsg ? (
+                    <div className="space-y-3 py-2">
+                      <div
+                        role="status"
+                        className="flex items-start gap-2.5 text-xs sm:text-[13px] text-emerald-200 bg-emerald-500/15 border border-emerald-400/35 rounded-xl px-3.5 py-3 leading-relaxed"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        <span>{resetSuccessMsg}</span>
+                      </div>
+                      <div className="flex items-center justify-center gap-2 text-[11px] text-cyan-200/90">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Redirecting to Login Page...</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleResetPasswordSubmit} noValidate className="space-y-3">
+                      {(resetError || liveResetMismatch) && (
+                        <div
+                          role="status"
+                          className="flex items-center gap-2 text-[11.5px] text-rose-200 bg-rose-500/15 border border-rose-400/35 rounded-lg px-3 py-2"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                          <span>
+                            {resetError || 'Passwords do not match'}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
+                        <label htmlFor="reset-new-password" className="block text-[10px] font-medium text-slate-300/80">
+                          New Password
+                        </label>
+                        <div className="flex items-center gap-2 pb-1">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 group-focus-within:text-cyan-300 shrink-0" />
+                          <input
+                            id="reset-new-password"
+                            type={showResetPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={resetPassword}
+                            onChange={(e) => {
+                              setResetPassword(e.target.value);
+                              if (resetError) setResetError('');
+                            }}
+                            placeholder="Enter new password (min 6 chars)"
+                            className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowResetPassword((v) => !v)}
+                            aria-label={showResetPassword ? 'Hide new password' : 'Show new password'}
+                            className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                          >
+                            {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="group border-b border-white/25 focus-within:border-cyan-400 transition-colors">
+                        <label htmlFor="reset-confirm-password" className="block text-[10px] font-medium text-slate-300/80">
+                          Confirm New Password
+                        </label>
+                        <div className="flex items-center gap-2 pb-1">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 group-focus-within:text-cyan-300 shrink-0" />
+                          <input
+                            id="reset-confirm-password"
+                            type={showResetConfirmPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={resetConfirmPassword}
+                            onChange={(e) => {
+                              setResetConfirmPassword(e.target.value);
+                              if (resetError) setResetError('');
+                            }}
+                            placeholder="Confirm your new password"
+                            className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowResetConfirmPassword((v) => !v)}
+                            aria-label={showResetConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                            className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                          >
+                            {showResetConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={resetSubmitting}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-65 whitespace-nowrap"
+                      >
+                        {resetSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>{resetSubmitting ? 'Updating...' : 'Update Password'}</span>
+                        {!resetSubmitting && <ArrowRight className="w-4 h-4" />}
+                      </button>
+                    </form>
+                  )
                 ) : (
                   /* LOGIN FORM (All links active: Login, Forgot Password, Admin Login, Register Now) */
                   <form onSubmit={handleLoginSubmit} noValidate className="space-y-2 lg:space-y-2.5">
@@ -735,7 +1037,7 @@ export default function AuthPanel({
                       </div>
                       <button
                         type="button"
-                        onClick={openForgotModal}
+                        onClick={openForgotPage}
                         disabled={isSubmitting}
                         className="text-[11px] font-medium text-cyan-300 hover:text-white transition-colors cursor-pointer"
                       >
@@ -903,74 +1205,6 @@ export default function AuthPanel({
                 </button>
               </form>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* FORGOT PASSWORD MODAL */}
-      {showForgotModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reset Password"
-        >
-          <div className="relative w-full max-w-md rounded-3xl glass-3d-card p-6 sm:p-8 text-white">
-            <button
-              type="button"
-              onClick={() => setShowForgotModal(false)}
-              aria-label="Close modal"
-              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <h3 className="font-display text-2xl font-bold mb-1">Reset Password</h3>
-            <p className="text-xs text-slate-300 mb-5">
-              Enter your registered email ID to receive a secure password reset link.
-            </p>
-            <form onSubmit={handleForgotSubmit} noValidate className="space-y-4">
-              {forgotFeedback && (
-                <div
-                  role="status"
-                  className={`flex items-center gap-2 text-xs rounded-xl px-3.5 py-2.5 border ${
-                    forgotFeedback.type === 'success'
-                      ? 'text-emerald-200 bg-emerald-500/15 border-emerald-400/30'
-                      : 'text-rose-200 bg-rose-500/15 border-rose-400/30'
-                  }`}
-                >
-                  {forgotFeedback.type === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
-                  )}
-                  <span>{forgotFeedback.text}</span>
-                </div>
-              )}
-              <div className="border-b border-white/25 focus-within:border-cyan-400 pb-1.5">
-                <label htmlFor="forgot-email" className="block text-[11px] text-slate-300/80 mb-0.5">
-                  Registered Email ID
-                </label>
-                <div className="flex items-center gap-2.5">
-                  <Mail className="w-4 h-4 text-slate-400 shrink-0" />
-                  <input
-                    id="forgot-email"
-                    type="email"
-                    required
-                    value={forgotEmail}
-                    onChange={(e) => setForgotEmail(e.target.value)}
-                    placeholder="Enter your registered email ID"
-                    className="w-full bg-transparent py-1.5 text-sm text-white placeholder:text-slate-400 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <button
-                type="submit"
-                disabled={forgotSubmitting}
-                className="w-full rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-sm font-semibold text-white btn-3d-glow cursor-pointer disabled:opacity-65 whitespace-nowrap"
-              >
-                {forgotSubmitting ? 'Sending Link...' : 'Send Reset Link'}
-              </button>
-            </form>
           </div>
         </div>
       )}
