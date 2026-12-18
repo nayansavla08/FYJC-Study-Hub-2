@@ -56,7 +56,7 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasBitmapRef = useRef(false);
-  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 3);
+  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2);
   const [rendered, setRendered] = useState(false);
   const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
 
@@ -294,8 +294,7 @@ export default function PdfViewerModal({
   const pageNodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const onRetryUrlRef = useRef(onRetryUrl);
   onRetryUrlRef.current = onRetryUrl;
-  const initialResolveAttemptedRef = useRef(false);
-  const autoRecoveryAttemptedRef = useRef(false);
+  const prevUrlPropRef = useRef(url);
 
   const [activeUrl, setActiveUrl] = useState(url);
   const [detectedImageUrl, setDetectedImageUrl] = useState<string | null>(null);
@@ -310,6 +309,7 @@ export default function PdfViewerModal({
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadingStage, setLoadingStage] = useState<'loading' | 'opening'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState<number>(0);
@@ -341,12 +341,17 @@ export default function PdfViewerModal({
   }, []);
 
   useEffect(() => {
-    initialResolveAttemptedRef.current = false;
-    autoRecoveryAttemptedRef.current = false;
+    if (prevUrlPropRef.current === url) {
+      return;
+    }
+    prevUrlPropRef.current = url;
     setActiveUrl(url);
     setDetectedImageUrl(null);
     setCurrentPage(1);
     setZoomFactor(1);
+    setLoadError(null);
+    setIsLoading(true);
+    setLoadingStage('loading');
     setRetryNonce((prev) => prev + 1);
   }, [url]);
 
@@ -541,39 +546,31 @@ export default function PdfViewerModal({
 
     const loadPdf = async () => {
       setIsLoading(true);
+      setLoadError(null);
+      setLoadingStage(safeDirectUrl ? 'opening' : 'loading');
 
-      let urlToLoad = safeDirectUrl;
+      const MAX_AUTO_ATTEMPTS = 3;
+      const RETRY_DELAYS_MS = [0, 450, 1000];
 
-      // If opened immediately with an empty initial URL, resolve via onRetryUrl while spinner displays
-      if (!urlToLoad && onRetryUrlRef.current && !initialResolveAttemptedRef.current) {
-        initialResolveAttemptedRef.current = true;
-        try {
-          const recovered = sanitizePdfViewUrl(await onRetryUrlRef.current());
-          if (cancelled) return;
-          if (recovered) {
-            setActiveUrl(recovered);
-            return;
-          }
-        } catch {
-          if (cancelled) return;
-        }
-      }
+      const waitIfNotCancelled = async (ms: number): Promise<boolean> => {
+        if (ms <= 0) return !cancelled;
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, ms);
+        });
+        return !cancelled;
+      };
 
-      if (!urlToLoad) {
-        setIsLoading(false);
-        setLoadError('Unable to open PDF. Please try again or contact Admin.');
-        return;
-      }
-
-      const openFromUrl = async (targetUrl: string) => {
+      const openFromUrl = async (targetUrl: string): Promise<boolean> => {
+        setLoadingStage('opening');
         const result = await loadPdfDocumentCrossBrowser({
           url: targetUrl,
           isCancelled: () => cancelled,
+          minimal: true,
         });
         if (cancelled) {
           void result.task.destroy();
           if (result.imageUrl) URL.revokeObjectURL(result.imageUrl);
-          return;
+          return false;
         }
 
         if (result.detectedKind === 'image') {
@@ -583,7 +580,7 @@ export default function PdfViewerModal({
           } else {
             setDetectedImageUrl(targetUrl);
           }
-          return;
+          return true;
         }
 
         const { doc, task } = result;
@@ -598,7 +595,7 @@ export default function PdfViewerModal({
         }
         if (cancelled) {
           void task.destroy();
-          return;
+          return false;
         }
         activeTask = task;
         loadedDoc = doc;
@@ -606,32 +603,60 @@ export default function PdfViewerModal({
         setNumPages(doc.numPages);
         setCurrentPage(1);
         setIsLoading(false);
+        return true;
       };
 
-      try {
-        await openFromUrl(urlToLoad);
-        return;
-      } catch {
-        if (cancelled) return;
-      }
+      let candidateUrl = safeDirectUrl;
 
-      // Silent auto-recovery: if initial URL (e.g. signed URL) failed CORS/Range/Safari checks,
-      // automatically fetch authenticated binary blob URL once before surfacing an error.
-      if (onRetryUrlRef.current && !autoRecoveryAttemptedRef.current) {
-        autoRecoveryAttemptedRef.current = true;
-        try {
-          const freshUrl = sanitizePdfViewUrl(await onRetryUrlRef.current());
-          if (cancelled) return;
-          if (freshUrl && freshUrl !== urlToLoad) {
-            setActiveUrl(freshUrl);
-            return;
+      for (let attempt = 0; attempt < MAX_AUTO_ATTEMPTS; attempt += 1) {
+        if (cancelled) return;
+
+        if (attempt > 0) {
+          setLoadingStage('loading');
+          const alive = await waitIfNotCancelled(RETRY_DELAYS_MS[attempt] ?? 800);
+          if (!alive) return;
+        }
+
+        // Wait for Signed URL / in-memory pdfmem:// bytes before ever invoking PDF.js canvas loader
+        if (!candidateUrl && onRetryUrlRef.current) {
+          try {
+            const resolved = sanitizePdfViewUrl(await onRetryUrlRef.current());
+            if (cancelled) return;
+            if (resolved) {
+              candidateUrl = resolved;
+            }
+          } catch {
+            if (cancelled) return;
           }
-          if (freshUrl) {
-            await openFromUrl(freshUrl);
+        }
+
+        if (!candidateUrl) {
+          continue;
+        }
+
+        // Sync activeUrl when detected as an image so ProtectedCanvasImage / <img> can mount directly
+        const candidateMem = getPdfMemoryEntry(candidateUrl);
+        if (
+          candidateMem?.isImage ||
+          /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(candidateUrl)
+        ) {
+          if (!cancelled) {
+            setActiveUrl(candidateUrl);
+          }
+          return;
+        }
+
+        try {
+          const opened = await openFromUrl(candidateUrl);
+          if (opened || cancelled) {
             return;
           }
         } catch {
           if (cancelled) return;
+          // Clear stale URL so the next silent background retry fetches a fresh session-backed URL
+          if (onRetryUrlRef.current) {
+            candidateUrl = '';
+          }
         }
       }
 
@@ -963,7 +988,11 @@ export default function PdfViewerModal({
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-white/95 dark:bg-[#11183C]/95 text-[#0F172A] dark:text-white p-4">
                   <Loader2 className="w-7 h-7 animate-spin text-[#7C3AED]" />
                   <div className="text-[13.5px] font-semibold">
-                    {isImageFile ? 'Loading Image...' : 'Loading PDF...'}
+                    {isImageFile
+                      ? 'Loading Image...'
+                      : loadingStage === 'opening'
+                      ? 'Opening PDF...'
+                      : 'Loading PDF...'}
                   </div>
                 </div>
               )}

@@ -216,21 +216,44 @@ export function clearCachedPdfUrl(filePath?: string): void {
   }
 }
 
-async function ensureFreshSessionForStorage(client: SupabaseClient): Promise<void> {
-  try {
-    const { data, error } = await client.auth.getSession();
-    const session = data?.session;
-    if (error || !session) {
-      await client.auth.refreshSession().catch(() => undefined);
-      return;
-    }
-    const expMs = session.expires_at ? session.expires_at * 1000 : 0;
-    if (expMs > 0 && expMs - Date.now() < 60_000) {
-      await client.auth.refreshSession().catch(() => undefined);
-    }
-  } catch {
-    // Non-fatal: continue with current client auth state
+let inFlightSessionRefresh: Promise<boolean> | null = null;
+
+async function ensureFreshSessionForStorage(client: SupabaseClient): Promise<boolean> {
+  if (inFlightSessionRefresh) {
+    return inFlightSessionRefresh;
   }
+
+  inFlightSessionRefresh = (async () => {
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { data, error } = await client.auth.getSession();
+        const session = data?.session;
+        const expMs = session?.expires_at ? session.expires_at * 1000 : 0;
+        const isExpiringSoon = expMs > 0 && expMs - Date.now() < 120_000;
+
+        if (!error && session?.access_token && !isExpiringSoon) {
+          return true;
+        }
+
+        const refreshed = await client.auth.refreshSession().catch(() => null);
+        if (refreshed?.data?.session?.access_token && !refreshed.error) {
+          return true;
+        }
+
+        if (attempt === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      const finalCheck = await client.auth.getSession().catch(() => null);
+      return Boolean(finalCheck?.data?.session?.access_token);
+    } catch {
+      return false;
+    } finally {
+      inFlightSessionRefresh = null;
+    }
+  })();
+
+  return inFlightSessionRefresh;
 }
 
 function isImagePath(pathOrName: string): boolean {
@@ -537,14 +560,25 @@ export async function resolveReliableStorageViewUrl(params: {
         for (const bucket of buckets) {
           for (const pathVariant of parsed.pathVariants) {
             try {
-              const resp = await fetch('/api/classroom/stream-chunk', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ bucket, path: pathVariant }),
-              });
+              const controller =
+                typeof AbortController !== 'undefined' ? new AbortController() : null;
+              const timeoutId = controller
+                ? setTimeout(() => controller.abort(), 2500)
+                : null;
+              let resp: Response;
+              try {
+                resp = await fetch('/api/classroom/stream-chunk', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ bucket, path: pathVariant }),
+                  signal: controller?.signal,
+                });
+              } finally {
+                if (timeoutId !== null) clearTimeout(timeoutId);
+              }
               const respContentType = (resp.headers.get('content-type') || '').toLowerCase();
               if (
                 resp.status === 404 ||
@@ -683,18 +717,24 @@ export async function resolveReliableStorageViewUrl(params: {
     // Never expose signed URLs, public URLs, or persistent blob URLs to students.
     // Always stream opaque bytes into in-memory pdfmem:// store for PDF.js / Canvas rendering only.
     if (isViewOnly) {
-      if (!preferBlob) {
-        const streamed = await tryStreamProxyMemory();
-        if (streamed) return streamed;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 350));
+          await ensureFreshSessionForStorage(client);
+        }
+        if (!preferBlob) {
+          const streamed = await tryStreamProxyMemory();
+          if (streamed) return streamed;
+        }
+        const memDownload = await tryAuthenticatedDownload(true);
+        if (memDownload) return memDownload;
+        if (preferBlob) {
+          const streamed = await tryStreamProxyMemory();
+          if (streamed) return streamed;
+        }
+        const shortSignedMem = await tryShortLivedSignedDownloadMemory();
+        if (shortSignedMem) return shortSignedMem;
       }
-      const memDownload = await tryAuthenticatedDownload(true);
-      if (memDownload) return memDownload;
-      if (preferBlob) {
-        const streamed = await tryStreamProxyMemory();
-        if (streamed) return streamed;
-      }
-      const shortSignedMem = await tryShortLivedSignedDownloadMemory();
-      if (shortSignedMem) return shortSignedMem;
       return {
         url: null,
         error: 'Unable to open PDF. Please try again or contact Admin.',

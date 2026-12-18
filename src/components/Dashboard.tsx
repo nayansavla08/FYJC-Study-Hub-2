@@ -7059,6 +7059,24 @@ export default function Dashboard(props: DashboardProps) {
                                         {(label) => (
                                           <button
                                             type="button"
+                                            onMouseEnter={() => {
+                                              void getHubFileViewUrl(
+                                                item.file_path as string,
+                                                item.storage_bucket
+                                              ).catch(() => {});
+                                            }}
+                                            onTouchStart={() => {
+                                              void getHubFileViewUrl(
+                                                item.file_path as string,
+                                                item.storage_bucket
+                                              ).catch(() => {});
+                                            }}
+                                            onFocus={() => {
+                                              void getHubFileViewUrl(
+                                                item.file_path as string,
+                                                item.storage_bucket
+                                              ).catch(() => {});
+                                            }}
                                             onClick={() =>
                                               handleOpenHubFile(
                                                 item.file_path as string,
@@ -7403,6 +7421,24 @@ export default function Dashboard(props: DashboardProps) {
                                     {(label) => (
                                       <button
                                         type="button"
+                                        onMouseEnter={() => {
+                                          void getHubFileViewUrl(
+                                            item.file_path as string,
+                                            item.storage_bucket
+                                          ).catch(() => {});
+                                        }}
+                                        onTouchStart={() => {
+                                          void getHubFileViewUrl(
+                                            item.file_path as string,
+                                            item.storage_bucket
+                                          ).catch(() => {});
+                                        }}
+                                        onFocus={() => {
+                                          void getHubFileViewUrl(
+                                            item.file_path as string,
+                                            item.storage_bucket
+                                          ).catch(() => {});
+                                        }}
                                         onClick={() =>
                                           handleOpenHubFile(
                                             item.file_path as string,

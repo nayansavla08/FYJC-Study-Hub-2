@@ -60,6 +60,10 @@ export interface PdfCardProps {
 const previewCache = new Map<string, string>();
 const inFlightPreviews = new Map<string, Promise<string | null>>();
 const failedPreviewKeys = new Set<string>();
+const studentPrefetchTimestamps = new Map<string, number>();
+const STUDENT_PREFETCH_TTL_MS = 5 * 60 * 1000;
+const MAX_INITIAL_STUDENT_PREFETCH = 2;
+let initialStudentPrefetchCount = 0;
 
 // Limit simultaneous offscreen PDF renders so scrolling/opening stays smooth
 const MAX_CONCURRENT_RENDERS = 3;
@@ -322,10 +326,78 @@ function PdfCardBase({
     };
   }, [isAdmin, isVisible, previewSrc, previewFailed, effectiveKey, fileName]);
 
+  const triggerStudentPrefetch = () => {
+    if (isAdmin || !resolveUrlRef.current) return;
+    const now = Date.now();
+    const lastPrefetchedAt = studentPrefetchTimestamps.get(effectiveKey);
+    if (lastPrefetchedAt && now - lastPrefetchedAt < STUDENT_PREFETCH_TTL_MS) {
+      return;
+    }
+    studentPrefetchTimestamps.set(effectiveKey, now);
+    void resolveUrlRef.current()
+      .then((res) => {
+        if (!res) studentPrefetchTimestamps.delete(effectiveKey);
+      })
+      .catch(() => {
+        studentPrefetchTimestamps.delete(effectiveKey);
+      });
+  };
+
+  // Gently pre-warm Supabase session / first 2 student PDFs once the browser is idle
+  useEffect(() => {
+    if (isAdmin || !resolveUrlRef.current) return;
+    if (initialStudentPrefetchCount >= MAX_INITIAL_STUDENT_PREFETCH) return;
+    const now = Date.now();
+    const lastPrefetchedAt = studentPrefetchTimestamps.get(effectiveKey);
+    if (lastPrefetchedAt && now - lastPrefetchedAt < STUDENT_PREFETCH_TTL_MS) {
+      return;
+    }
+
+    initialStudentPrefetchCount += 1;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled || !resolveUrlRef.current) return;
+      const runNow = Date.now();
+      const seen = studentPrefetchTimestamps.get(effectiveKey);
+      if (seen && runNow - seen < STUDENT_PREFETCH_TTL_MS) return;
+      studentPrefetchTimestamps.set(effectiveKey, runNow);
+      void resolveUrlRef.current()
+        .then((res) => {
+          if (!res) studentPrefetchTimestamps.delete(effectiveKey);
+        })
+        .catch(() => {
+          studentPrefetchTimestamps.delete(effectiveKey);
+        });
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(run, { timeout: 1500 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timerId = window.setTimeout(run, 800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [isAdmin, effectiveKey]);
+
   if (!isAdmin) {
     return (
       <div
         onContextMenu={(e) => e.preventDefault()}
+        onMouseEnter={triggerStudentPrefetch}
+        onPointerEnter={triggerStudentPrefetch}
+        onTouchStart={triggerStudentPrefetch}
+        onFocus={triggerStudentPrefetch}
         className="w-full rounded-xl bg-[#161F4D] border border-[#253066] hover:border-[#3B82F6]/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-sm transition-colors select-none"
       >
         <div className="flex-1 min-w-0">
@@ -366,6 +438,10 @@ function PdfCardBase({
               <button
                 type="button"
                 onClick={onView}
+                onMouseEnter={triggerStudentPrefetch}
+                onPointerEnter={triggerStudentPrefetch}
+                onTouchStart={triggerStudentPrefetch}
+                onFocus={triggerStudentPrefetch}
                 aria-label={`${label} ${cleanLabel}`}
                 className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-white text-[#0A2463] text-[12px] font-extrabold tracking-wide uppercase hover:bg-slate-100 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
               >
