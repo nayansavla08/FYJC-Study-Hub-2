@@ -212,6 +212,7 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
     'Student Name',
     'Roll Number',
     'Email ID',
+    'Mobile Number',
     'License Status',
     'Account Status',
     'Live Status',
@@ -226,12 +227,13 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
     'Location (City / State)',
     'IP / Location Check',
     'Latest Login Time & Date',
+    'Last Active Time & Date',
     'Latest Logout Time & Date',
     'Recent Device Logins Summary',
   ];
 
   const colWidths = [
-    24, 14, 28, 15, 16, 14, 34, 16, 18, 14, 16, 24, 18, 22, 26, 26, 24, 24, 48,
+    24, 14, 28, 16, 15, 16, 14, 34, 16, 18, 14, 16, 24, 18, 22, 26, 26, 24, 24, 24, 48,
   ];
   const colsXml = colWidths
     .map(
@@ -253,6 +255,8 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
     const liveStatus = acc.isOnlineNow ? 'Online Now' : 'Offline';
     const multiFlag = acc.isMultiDeviceLogin
       ? 'Multiple Device Login - Shared Login Suspected'
+      : acc.hasConcurrentLocationMismatch
+      ? 'Different Locations Active Simultaneously'
       : 'Single Device / Safe';
     const ipDisplay =
       acc.distinctIps.length > 0
@@ -262,7 +266,9 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
       acc.distinctLocations.length > 0
         ? acc.distinctLocations.join(' | ')
         : latest?.location || '--';
-    const mismatchLabel = acc.hasIpOrLocationMismatch
+    const mismatchLabel = acc.hasConcurrentLocationMismatch
+      ? 'Different Locations Active Simultaneously'
+      : acc.hasIpOrLocationMismatch
       ? 'Different IP / Location Detected'
       : 'Consistent';
     const recentSummary =
@@ -282,6 +288,7 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
       acc.name,
       acc.rollNo,
       acc.email || '--',
+      acc.phone || '--',
       'Active',
       'Approved',
       liveStatus,
@@ -296,6 +303,7 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
       locationDisplay,
       mismatchLabel,
       formatDateTimeDisplay(acc.latestLoginAt),
+      formatDateTimeDisplay(acc.lastSeenAt),
       formatDateTimeDisplay(acc.latestLogoutAt),
       recentSummary,
     ];
@@ -303,11 +311,11 @@ function buildAccountTrackingWorksheetXml(accounts: TrackedAccountSummary[]): st
     const cellsXml = values
       .map((val, cIdx) => {
         let styleId = 3;
-        if (cIdx === 0 || cIdx === 2 || cIdx === 18) styleId = 2;
-        if (cIdx === 3 || cIdx === 4) styleId = 4;
-        if (cIdx === 5) styleId = acc.isOnlineNow ? 4 : 3;
-        if (cIdx === 6) styleId = acc.isMultiDeviceLogin ? 5 : 4;
-        if ((cIdx === 13 || cIdx === 14 || cIdx === 15) && acc.hasIpOrLocationMismatch) {
+        if (cIdx === 0 || cIdx === 2 || cIdx === 20) styleId = 2;
+        if (cIdx === 4 || cIdx === 5) styleId = 4;
+        if (cIdx === 6) styleId = acc.isOnlineNow ? 4 : 3;
+        if (cIdx === 7) styleId = acc.isMultiDeviceLogin || acc.hasConcurrentLocationMismatch ? 5 : 4;
+        if ((cIdx === 14 || cIdx === 15 || cIdx === 16) && acc.hasIpOrLocationMismatch) {
           styleId = 5;
         }
         return makeCellXml(rowNum, cIdx + 1, val, styleId);

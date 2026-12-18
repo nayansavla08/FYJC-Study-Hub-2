@@ -3245,6 +3245,7 @@ async function startServer(): Promise<void> {
         return { ok: false, status: 401, error: 'Unauthorized.' };
       }
 
+      let profile: Record<string, unknown> = {};
       const profRes = await fetch(
         `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(authUser.id)}&select=*&limit=1`,
         {
@@ -3255,11 +3256,37 @@ async function startServer(): Promise<void> {
         }
       );
 
-      let profile: Record<string, unknown> = {};
       if (profRes.ok) {
         const rows = (await profRes.json()) as Array<Record<string, unknown>>;
         if (Array.isArray(rows) && rows[0]) {
           profile = rows[0];
+        }
+      }
+
+      // Fallback: match profile by verified Auth email when legacy profiles.id !== auth.uid()
+      const authEmail = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
+      if (!profile.id && authEmail) {
+        const escapedEmail = authEmail.replace(/[\\%_]/g, '\\$&');
+        const byEmailRes = await fetch(
+          `${baseUrl}/rest/v1/profiles?email=ilike.${encodeURIComponent(escapedEmail)}&select=*&limit=1`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+        if (byEmailRes.ok) {
+          const emailRows = (await byEmailRes.json()) as Array<Record<string, unknown>>;
+          const matched = Array.isArray(emailRows) ? emailRows[0] : undefined;
+          if (
+            matched &&
+            String(matched.email || '')
+              .trim()
+              .toLowerCase() === authEmail
+          ) {
+            profile = matched;
+          }
         }
       }
 
@@ -5537,9 +5564,32 @@ async function startServer(): Promise<void> {
     return cleaned ? cleaned.slice(0, maxLen) : fallback;
   }
 
+  function isMissingColumnResponse(status: number, body: string): boolean {
+    if (status !== 400 && status !== 404) return false;
+    const lower = (body || '').toLowerCase();
+    return (
+      lower.includes('42703') ||
+      lower.includes('pgrst204') ||
+      lower.includes('column') ||
+      lower.includes('phone')
+    );
+  }
+
+  function isApprovedTrackingStudentProfile(profile: Record<string, unknown>, isAdmin: boolean): boolean {
+    if (isAdmin) return false;
+    const role = String(profile.role || '').trim().toLowerCase();
+    const approvalStatus = String(profile.approval_status || '').trim().toLowerCase();
+    const licenseStatus = String(profile.license_status || '').trim().toLowerCase();
+    const isBlocked = profile.is_blocked === true;
+    if (role !== 'student' || approvalStatus !== 'approved' || isBlocked) {
+      return false;
+    }
+    return licenseStatus !== 'deactivated' && licenseStatus !== 'awaiting';
+  }
+
   app.post('/api/tracking/login', async (req: Request, res: Response) => {
     applyNoStoreHeaders(res);
-    if (!checkAuthRateLimit(req, 'tracking_login', 120)) {
+    if (!checkAuthRateLimit(req, 'tracking_login', 180)) {
       res.status(429).json({ ok: false, error: 'Too many requests.' });
       return;
     }
@@ -5551,18 +5601,7 @@ async function startServer(): Promise<void> {
     }
 
     const { ctx } = authCheck;
-    const role = String(ctx.profile.role || '').trim().toLowerCase();
-    const approvalStatus = String(ctx.profile.approval_status || '').trim().toLowerCase();
-    const licenseStatus = String(ctx.profile.license_status || '').trim().toLowerCase();
-    const isBlocked = Boolean(ctx.profile.is_blocked);
-
-    if (
-      ctx.isAdmin ||
-      role !== 'student' ||
-      approvalStatus !== 'approved' ||
-      licenseStatus !== 'activated' ||
-      isBlocked
-    ) {
+    if (!isApprovedTrackingStudentProfile(ctx.profile, ctx.isAdmin)) {
       res.status(403).json({
         ok: false,
         error: 'Tracking applies only to approved active students.',
@@ -5601,6 +5640,11 @@ async function startServer(): Promise<void> {
       sanitizeTrackingField(ctx.profile.roll_no, 40) ||
       sanitizeTrackingField(ctx.profile.seat_no, 40) ||
       sanitizeTrackingField(body.rollNo, 40);
+    const phone =
+      sanitizeTrackingField(ctx.profile.phone, 40) ||
+      sanitizeTrackingField(ctx.profile.phone_number, 40) ||
+      sanitizeTrackingField(ctx.profile.mobile, 40) ||
+      sanitizeTrackingField(body.phone, 40);
 
     const ipAddress = extractClientIp(req) || 'Unknown';
     const location = await resolveIpLocation(ipAddress === 'Unknown' ? '' : ipAddress);
@@ -5608,11 +5652,11 @@ async function startServer(): Promise<void> {
     const nowIso = new Date().toISOString();
 
     try {
-      // Check if this session_token already exists (prevents duplicate rows on race)
+      // Check if this session_token already exists (prevents duplicate rows on race/refresh)
       const existingRes = await fetch(
-        `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
-          ctx.userId
-        )}&session_token=eq.${encodeURIComponent(sessionToken)}&select=id,is_active,force_logout&limit=1`,
+        `${baseUrl}/rest/v1/login_tracking?session_token=eq.${encodeURIComponent(
+          sessionToken
+        )}&select=id,is_active,force_logout,logout_at&limit=1`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -5632,18 +5676,52 @@ async function startServer(): Promise<void> {
           id?: string;
           is_active?: boolean;
           force_logout?: boolean;
+          logout_at?: string | null;
         }>;
         if (rows[0]) {
           if (rows[0].force_logout) {
             res.status(403).json({ ok: false, forceLogout: true });
             return;
           }
-          res.json({ ok: true, sessionToken, ipAddress, location });
-          return;
+          if (rows[0].is_active && !rows[0].logout_at && rows[0].id) {
+            await fetch(
+              `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(String(rows[0].id))}`,
+              {
+                method: 'PATCH',
+                headers: {
+                  apikey: SUPABASE_ANON_KEY,
+                  Authorization: `Bearer ${ctx.token}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ last_seen_at: nowIso }),
+              }
+            ).catch(() => undefined);
+            res.json({ ok: true, sessionToken, ipAddress, location });
+            return;
+          }
         }
       }
 
-      const insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
+      const baseRow: Record<string, unknown> = {
+        user_id: ctx.userId,
+        email: ctx.email,
+        name: studentFullName,
+        roll_no: rollNo,
+        phone,
+        device_id: deviceId,
+        session_token: sessionToken,
+        device_type: deviceType,
+        device_name: deviceName,
+        browser,
+        ip_address: ipAddress,
+        location,
+        login_at: nowIso,
+        last_seen_at: nowIso,
+        is_active: true,
+        force_logout: false,
+      };
+
+      let insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
         method: 'POST',
         headers: {
           apikey: SUPABASE_ANON_KEY,
@@ -5651,25 +5729,7 @@ async function startServer(): Promise<void> {
           'Content-Type': 'application/json',
           Prefer: 'return=minimal',
         },
-        body: JSON.stringify([
-          {
-            user_id: ctx.userId,
-            email: ctx.email,
-            name: studentFullName,
-            roll_no: rollNo,
-            device_id: deviceId,
-            session_token: sessionToken,
-            device_type: deviceType,
-            device_name: deviceName,
-            browser,
-            ip_address: ipAddress,
-            location,
-            login_at: nowIso,
-            last_seen_at: nowIso,
-            is_active: true,
-            force_logout: false,
-          },
-        ]),
+        body: JSON.stringify([baseRow]),
       });
 
       if (!insertRes.ok) {
@@ -5678,6 +5738,24 @@ async function startServer(): Promise<void> {
           res.json({ ok: true, missingTable: true, sessionToken });
           return;
         }
+        // Retry cleanly without optional phone column if migration 046 hasn't run yet
+        if (isMissingColumnResponse(insertRes.status, msg)) {
+          const { phone: _omit, ...fallbackRow } = baseRow;
+          void _omit;
+          insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify([fallbackRow]),
+          });
+        }
+      }
+
+      if (!insertRes.ok) {
         res.status(500).json({ ok: false, error: 'Unable to save login tracking.' });
         return;
       }
@@ -5703,12 +5781,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (!isApprovedTrackingStudentProfile(ctx.profile, ctx.isAdmin)) {
+      res.json({ ok: false, forceLogout: true });
+      return;
+    }
+
     const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
     try {
       const checkRes = await fetch(
-        `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
-          ctx.userId
-        )}&session_token=eq.${encodeURIComponent(
+        `${baseUrl}/rest/v1/login_tracking?session_token=eq.${encodeURIComponent(
           sessionToken
         )}&select=id,is_active,force_logout,logout_at&limit=1`,
         {
@@ -5747,9 +5828,7 @@ async function startServer(): Promise<void> {
       }
 
       await fetch(
-        `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(
-          String(row.id)
-        )}&user_id=eq.${encodeURIComponent(ctx.userId)}`,
+        `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(String(row.id))}`,
         {
           method: 'PATCH',
           headers: {
@@ -5783,13 +5862,9 @@ async function startServer(): Promise<void> {
 
     try {
       const filterQuery = sessionToken
-        ? `user_id=eq.${encodeURIComponent(ctx.userId)}&session_token=eq.${encodeURIComponent(
-            sessionToken
-          )}&is_active=eq.true`
+        ? `session_token=eq.${encodeURIComponent(sessionToken)}&is_active=eq.true`
         : deviceId
-        ? `user_id=eq.${encodeURIComponent(ctx.userId)}&device_id=eq.${encodeURIComponent(
-            deviceId
-          )}&is_active=eq.true`
+        ? `device_id=eq.${encodeURIComponent(deviceId)}&is_active=eq.true`
         : `user_id=eq.${encodeURIComponent(ctx.userId)}&is_active=eq.true`;
 
       await fetch(`${baseUrl}/rest/v1/login_tracking?${filterQuery}`, {
@@ -5830,7 +5905,7 @@ async function startServer(): Promise<void> {
     try {
       const [studentsRes, logsRes] = await Promise.all([
         fetch(
-          `${baseUrl}/rest/v1/profiles?role=eq.student&approval_status=eq.approved&license_status=eq.activated&is_blocked=eq.false&select=*`,
+          `${baseUrl}/rest/v1/profiles?role=eq.student&approval_status=eq.approved&is_blocked=eq.false&select=*`,
           {
             headers: {
               apikey: SUPABASE_ANON_KEY,
@@ -5855,17 +5930,7 @@ async function startServer(): Promise<void> {
       }
 
       const rawStudents = (await studentsRes.json()) as Array<Record<string, unknown>>;
-      const students = rawStudents.filter((s) => {
-        const role = String(s.role || '').trim().toLowerCase();
-        const approval = String(s.approval_status || '').trim().toLowerCase();
-        const license = String(s.license_status || '').trim().toLowerCase();
-        return (
-          role === 'student' &&
-          approval === 'approved' &&
-          license === 'activated' &&
-          s.is_blocked !== true
-        );
-      });
+      const students = rawStudents.filter((s) => isApprovedTrackingStudentProfile(s, false));
 
       let tableMissing = false;
       let logs: Array<Record<string, unknown>> = [];
@@ -5931,46 +5996,66 @@ async function startServer(): Promise<void> {
           }
         );
 
+        let rpcCount = 0;
         if (rpcRes.ok) {
           const count = (await rpcRes.json().catch(() => 0)) as number;
-          res.json({
-            ok: true,
-            terminatedCount: typeof count === 'number' ? count : 0,
-            loggedOutAt: nowIso,
-          });
-          return;
+          rpcCount = typeof count === 'number' ? count : 0;
+          if (rpcCount > 0) {
+            res.json({
+              ok: true,
+              terminatedCount: rpcCount,
+              loggedOutAt: nowIso,
+            });
+            return;
+          }
+        } else {
+          const errText = await rpcRes.text().catch(() => '');
+          if (isMissingTableResponse(rpcRes.status, errText)) {
+            res.status(400).json({
+              ok: false,
+              error: 'Run SQL migration 20261217_045_account_tracking.sql in Supabase first.',
+            });
+            return;
+          }
         }
 
-        const errText = await rpcRes.text().catch(() => '');
-        if (isMissingTableResponse(rpcRes.status, errText)) {
-          res.status(400).json({
-            ok: false,
-            error: 'Run SQL migration 20261217_045_account_tracking.sql in Supabase first.',
-          });
-          return;
-        }
-
-        // Fallback to direct PATCH as authenticated Admin
-        const patchRes = await fetch(
-          `${baseUrl}/rest/v1/login_tracking?user_id=eq.${encodeURIComponent(
-            studentId
-          )}&is_active=eq.true`,
+        // Fallback PATCH matching by user_id OR student's profile email (when profile.id != auth.uid())
+        let studentEmail = '';
+        const profLookup = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}&select=email&limit=1`,
           {
-            method: 'PATCH',
             headers: {
               apikey: SUPABASE_ANON_KEY,
               Authorization: `Bearer ${ctx.token}`,
-              'Content-Type': 'application/json',
-              Prefer: 'return=representation',
             },
-            body: JSON.stringify({
-              is_active: false,
-              force_logout: true,
-              logout_at: nowIso,
-              last_seen_at: nowIso,
-            }),
           }
-        );
+        ).catch(() => null);
+        if (profLookup?.ok) {
+          const profRows = (await profLookup.json().catch(() => [])) as Array<{ email?: string }>;
+          studentEmail = (profRows[0]?.email || '').trim().toLowerCase();
+        }
+
+        const filter = studentEmail
+          ? `is_active=eq.true&or=(user_id.eq.${encodeURIComponent(
+              studentId
+            )},email.ilike.${encodeURIComponent(studentEmail)})`
+          : `user_id=eq.${encodeURIComponent(studentId)}&is_active=eq.true`;
+
+        const patchRes = await fetch(`${baseUrl}/rest/v1/login_tracking?${filter}`, {
+          method: 'PATCH',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation',
+          },
+          body: JSON.stringify({
+            is_active: false,
+            force_logout: true,
+            logout_at: nowIso,
+            last_seen_at: nowIso,
+          }),
+        });
 
         if (!patchRes.ok) {
           res.status(500).json({ ok: false, error: 'Unable to log out student devices.' });
@@ -5980,7 +6065,10 @@ async function startServer(): Promise<void> {
         const updatedRows = (await patchRes.json().catch(() => [])) as unknown[];
         res.json({
           ok: true,
-          terminatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
+          terminatedCount: Math.max(
+            rpcCount,
+            Array.isArray(updatedRows) ? updatedRows.length : 0
+          ),
           loggedOutAt: nowIso,
         });
       } catch {

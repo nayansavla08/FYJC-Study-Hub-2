@@ -15,6 +15,7 @@ import { formatFileSize } from '../lib/pdfCompressor';
 import {
   broadcastOldPdfCompressionRefresh,
   compressSingleOldPdf,
+  formatPdfSizeInMb,
   scanAllSubjectOldPdfs,
   type OldPdfEntry,
   type SinglePdfCompressOutcome,
@@ -39,11 +40,35 @@ type RowStatus =
   | { state: 'already_optimized'; beforeBytes: number }
   | { state: 'failed'; error: string };
 
+function formatUploadDate(raw: string | null): string {
+  if (!raw) return '--';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return '--';
+  return parsed.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function sortByLargestMbFirst(list: OldPdfEntry[]): OldPdfEntry[] {
+  return [...list].sort((a, b) => {
+    const sa = a.sizeBytes ?? -1;
+    const sb = b.sizeBytes ?? -1;
+    if (sb !== sa) return sb - sa;
+    const da = a.uploadDate ? new Date(a.uploadDate).getTime() : 0;
+    const db = b.uploadDate ? new Date(b.uploadDate).getTime() : 0;
+    if (db !== da) return db - da;
+    return a.title.localeCompare(b.title);
+  });
+}
+
 export default function AdminPdfCompressorPanel({
   subjects,
   isAdmin,
 }: AdminPdfCompressorPanelProps) {
   const [entries, setEntries] = useState<OldPdfEntry[]>([]);
+  const [totalBucketStorageBytes, setTotalBucketStorageBytes] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
@@ -53,6 +78,7 @@ export default function AdminPdfCompressorPanel({
   const [permissionModalOpen, setPermissionModalOpen] = useState(false);
 
   const [isCompressingAll, setIsCompressingAll] = useState(false);
+  const [singleCompressingId, setSingleCompressingId] = useState<string | null>(null);
   const [batchDoneCount, setBatchDoneCount] = useState(0);
   const [batchTotalCount, setBatchTotalCount] = useState(0);
   const [currentFileName, setCurrentFileName] = useState<string>('');
@@ -75,10 +101,12 @@ export default function AdminPdfCompressorPanel({
     setLoadError(null);
     const res = await scanAllSubjectOldPdfs(subjects);
     if (!res.ok) {
-      setLoadError(res.error || 'Unable to scan existing PDFs.');
+      setLoadError(res.error || 'Unable to scan uploaded PDFs.');
       setEntries([]);
+      setTotalBucketStorageBytes(0);
     } else {
       setEntries(res.entries);
+      setTotalBucketStorageBytes(res.totalStorageBytes);
     }
     setLoading(false);
   }, [isAdmin, subjects]);
@@ -94,10 +122,12 @@ export default function AdminPdfCompressorPanel({
     return null;
   }
 
-  const totalKnownBytes = useMemo(
+  const totalPdfBytes = useMemo(
     () => entries.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0),
     [entries]
   );
+
+  const totalSupabaseStorageUsed = Math.max(totalBucketStorageBytes, totalPdfBytes);
 
   const filteredEntries = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -125,8 +155,82 @@ export default function AdminPdfCompressorPanel({
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [entries]);
 
+  const handleCompressSingle = async (entry: OldPdfEntry) => {
+    if (!isAdmin || isCompressingAll || singleCompressingId) return;
+    setSingleCompressingId(entry.id);
+    setRowStatusMap((prev) => ({
+      ...prev,
+      [entry.id]: { state: 'compressing' },
+    }));
+
+    const outcome = await compressSingleOldPdf(entry);
+    setSingleCompressingId(null);
+
+    if (outcome.status === 'compressed') {
+      setRowStatusMap((prev) => ({
+        ...prev,
+        [entry.id]: {
+          state: 'compressed',
+          beforeBytes: outcome.beforeBytes,
+          afterBytes: outcome.afterBytes,
+          savedBytes: outcome.savedBytes,
+          savedPercent: outcome.savedPercent,
+        },
+      }));
+      setEntries((prev) =>
+        sortByLargestMbFirst(
+          prev.map((item) =>
+            item.id === entry.id
+              ? {
+                  ...item,
+                  sizeBytes: outcome.afterBytes,
+                  isCompressed: true,
+                  compressedAt: new Date().toISOString(),
+                }
+              : item
+          )
+        )
+      );
+      setTotalBucketStorageBytes((prev) => Math.max(0, prev - outcome.savedBytes));
+      broadcastOldPdfCompressionRefresh();
+    } else if (outcome.status === 'already_optimized') {
+      setRowStatusMap((prev) => ({
+        ...prev,
+        [entry.id]: {
+          state: 'already_optimized',
+          beforeBytes: outcome.beforeBytes,
+        },
+      }));
+      setEntries((prev) =>
+        sortByLargestMbFirst(
+          prev.map((item) =>
+            item.id === entry.id
+              ? {
+                  ...item,
+                  sizeBytes:
+                    item.sizeBytes === null && outcome.beforeBytes > 0
+                      ? outcome.beforeBytes
+                      : item.sizeBytes,
+                  isCompressed: true,
+                  compressedAt: new Date().toISOString(),
+                }
+              : item
+          )
+        )
+      );
+    } else {
+      setRowStatusMap((prev) => ({
+        ...prev,
+        [entry.id]: {
+          state: 'failed',
+          error: outcome.error || 'Compression failed.',
+        },
+      }));
+    }
+  };
+
   const handleStartBatchCompression = async () => {
-    if (!isAdmin || isCompressingAll || entries.length === 0) return;
+    if (!isAdmin || isCompressingAll || singleCompressingId || entries.length === 0) return;
     setPermissionModalOpen(false);
     cancelRequestedRef.current = false;
 
@@ -179,12 +283,21 @@ export default function AdminPdfCompressorPanel({
             savedPercent: outcome.savedPercent,
           },
         }));
-        // Update displayed size immediately
         setEntries((prev) =>
-          prev.map((item) =>
-            item.id === entry.id ? { ...item, sizeBytes: outcome.afterBytes } : item
+          sortByLargestMbFirst(
+            prev.map((item) =>
+              item.id === entry.id
+                ? {
+                    ...item,
+                    sizeBytes: outcome.afterBytes,
+                    isCompressed: true,
+                    compressedAt: new Date().toISOString(),
+                  }
+                : item
+            )
           )
         );
+        setTotalBucketStorageBytes((prev) => Math.max(0, prev - outcome.savedBytes));
       } else if (outcome.status === 'already_optimized') {
         alreadyOptimizedCount += 1;
         setRowStatusMap((prev) => ({
@@ -194,13 +307,23 @@ export default function AdminPdfCompressorPanel({
             beforeBytes: outcome.beforeBytes,
           },
         }));
-        if (entry.sizeBytes === null && outcome.beforeBytes > 0) {
-          setEntries((prev) =>
+        setEntries((prev) =>
+          sortByLargestMbFirst(
             prev.map((item) =>
-              item.id === entry.id ? { ...item, sizeBytes: outcome.beforeBytes } : item
+              item.id === entry.id
+                ? {
+                    ...item,
+                    sizeBytes:
+                      item.sizeBytes === null && outcome.beforeBytes > 0
+                        ? outcome.beforeBytes
+                        : item.sizeBytes,
+                    isCompressed: true,
+                    compressedAt: new Date().toISOString(),
+                  }
+                : item
             )
-          );
-        }
+          )
+        );
       } else {
         failedList.push(outcome);
         setRowStatusMap((prev) => ({
@@ -240,12 +363,12 @@ export default function AdminPdfCompressorPanel({
           <div className="flex items-center gap-2">
             <Archive className="w-4 h-4 text-[#7C3AED]" />
             <h3 className="text-[14px] font-bold text-[#0F172A] dark:text-white">
-              Old Subject PDFs &amp; Storage Compression
+              All Uploaded PDFs &amp; Storage Compression
             </h3>
           </div>
           <p className="text-[12px] text-[#64748B] dark:text-slate-300">
-            Lists all uploaded Subject PDFs with current file size. Compression keeps text sharp,
-            updates the same Storage file path so student links never break, and skips failed files safely.
+            Dynamically lists every PDF uploaded across the Dashboard, sorted biggest MB on top.
+            Compresses in-place without deleting files so all student links remain intact.
           </p>
         </div>
 
@@ -259,7 +382,7 @@ export default function AdminPdfCompressorPanel({
               <button
                 type="button"
                 onClick={() => void loadEntries()}
-                disabled={loading || isCompressingAll}
+                disabled={loading || isCompressingAll || Boolean(singleCompressingId)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-bold bg-white dark:bg-[#11183C] border border-[#CBD5E1] dark:border-[#2C3A78] text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B2559] disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -291,13 +414,13 @@ export default function AdminPdfCompressorPanel({
             <EditableButtonControl
               buttonId="admin_pdf_compress__compress_all"
               section="PDF Compressor"
-              defaultLabel="Compress All Old PDFs"
+              defaultLabel="Compress All PDFs"
             >
               {(label) => (
                 <button
                   type="button"
                   onClick={() => setPermissionModalOpen(true)}
-                  disabled={loading || entries.length === 0}
+                  disabled={loading || entries.length === 0 || Boolean(singleCompressingId)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm disabled:opacity-50 cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
@@ -313,28 +436,33 @@ export default function AdminPdfCompressorPanel({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
-            Total Subject PDFs
+            Total Number of PDFs
           </div>
-          <div className="mt-1 text-[18px] font-extrabold text-[#0F172A] dark:text-white">
+          <div className="mt-1 text-[18px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
             {loading ? '...' : entries.length}
           </div>
         </div>
 
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
-            Current Total Size
+            Total Storage Used in Supabase
           </div>
-          <div className="mt-1 text-[18px] font-extrabold text-[#0F172A] dark:text-white">
-            {loading ? '...' : formatFileSize(totalKnownBytes)}
+          <div className="mt-1 text-[18px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+            {loading ? '...' : formatPdfSizeInMb(totalSupabaseStorageUsed)}
           </div>
+          {!loading && totalSupabaseStorageUsed > totalPdfBytes && (
+            <div className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-0.5">
+              PDFs total: {formatPdfSizeInMb(totalPdfBytes)}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
             Last Batch Saved
           </div>
-          <div className="mt-1 text-[18px] font-extrabold text-emerald-600 dark:text-emerald-400">
-            {batchSummary ? formatFileSize(batchSummary.totalSavedBytes) : '—'}
+          <div className="mt-1 text-[18px] font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+            {batchSummary ? formatPdfSizeInMb(batchSummary.totalSavedBytes) : '—'}
           </div>
         </div>
       </div>
@@ -346,7 +474,7 @@ export default function AdminPdfCompressorPanel({
             <div className="flex items-center gap-2 text-[13px] font-bold text-[#0F172A] dark:text-white">
               <Loader2 className="w-4 h-4 text-[#7C3AED] animate-spin" />
               <span>
-                Compressing Old PDFs: {batchDoneCount}/{batchTotalCount} Done ({progressPct}%)
+                Compressing PDFs: {batchDoneCount}/{batchTotalCount} Done ({progressPct}%)
               </span>
             </div>
             {currentFileName && (
@@ -436,7 +564,7 @@ export default function AdminPdfCompressorPanel({
           onChange={(e) => setSubjectFilter(e.target.value)}
           className="sm:w-56 rounded-xl border border-[#CBD5E1] dark:border-[#2C3A78] bg-white dark:bg-[#0D1333] px-3 py-2 text-[13px] font-medium text-[#0F172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
         >
-          <option value="all">All Subjects ({entries.length})</option>
+          <option value="all">All Sections / Subjects ({entries.length})</option>
           {subjectOptions.map((opt) => (
             <option key={opt.id} value={opt.id}>
               {opt.name}
@@ -445,27 +573,33 @@ export default function AdminPdfCompressorPanel({
         </select>
       </div>
 
-      {/* Existing PDFs List with Sizes */}
+      {/* All Uploaded PDFs List (Sorted Biggest MB on Top) */}
       {loading ? (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-8 flex items-center justify-center gap-2 text-[13px] text-[#64748B] dark:text-slate-300">
           <Loader2 className="w-4 h-4 animate-spin text-[#7C3AED]" />
-          <span>Scanning all Subject PDFs and file sizes...</span>
+          <span>Scanning all uploaded PDFs from Supabase Storage &amp; Database...</span>
         </div>
       ) : filteredEntries.length === 0 ? (
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
           {entries.length === 0
-            ? 'No Subject PDFs found in Storage yet.'
+            ? 'No uploaded PDFs found in Supabase Storage yet.'
             : 'No PDFs match your current search or subject filter.'}
         </div>
       ) : (
         <div className="rounded-xl border border-[#E2E8F0] dark:border-[#253066] overflow-hidden bg-white dark:bg-[#0F1638]">
-          <div className="max-h-[460px] overflow-y-auto divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
+          <div className="max-h-[480px] overflow-y-auto divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
             {filteredEntries.map((item) => {
               const status = rowStatusMap[item.id] ?? { state: 'idle' };
+              const isRowBusy = status.state === 'compressing';
+              const isCompressedNow =
+                status.state === 'compressed' ||
+                status.state === 'already_optimized' ||
+                item.isCompressed;
+
               return (
                 <div
                   key={item.id}
-                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-[#F8FAFC] dark:hover:bg-[#161F4D]/60 transition-colors"
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 hover:bg-[#F8FAFC] dark:hover:bg-[#161F4D]/60 transition-colors"
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
                     <FileText className="w-4 h-4 text-[#7C3AED] shrink-0 mt-0.5" />
@@ -480,52 +614,69 @@ export default function AdminPdfCompressorPanel({
                         <span>•</span>
                         <span>{item.sectionLabel}</span>
                         <span>•</span>
-                        <span className="truncate max-w-[220px]" title={item.filePath}>
+                        <span>Uploaded: {formatUploadDate(item.uploadDate)}</span>
+                        <span>•</span>
+                        <span className="truncate max-w-[200px]" title={item.filePath}>
                           {item.fileName}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-6 sm:pl-0">
-                    <span className="text-[12px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
-                      {item.sizeBytes !== null ? formatFileSize(item.sizeBytes) : 'Size N/A'}
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-6 sm:pl-0">
+                    <span
+                      className="text-[12px] font-extrabold text-[#0F172A] dark:text-white tabular-nums"
+                      title={
+                        item.sizeBytes !== null ? formatFileSize(item.sizeBytes) : undefined
+                      }
+                    >
+                      {formatPdfSizeInMb(item.sizeBytes)}
                     </span>
 
-                    {status.state === 'idle' && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-[#1D275C] text-[#475569] dark:text-slate-300">
-                        Ready
-                      </span>
-                    )}
-
-                    {status.state === 'compressing' && (
+                    {status.state === 'compressing' ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#7C3AED]/15 text-[#7C3AED] dark:text-violet-300">
                         <Loader2 className="w-3 h-3 animate-spin" />
                         Compressing
                       </span>
-                    )}
-
-                    {status.state === 'compressed' && (
+                    ) : status.state === 'compressed' ? (
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                        {formatFileSize(status.beforeBytes)} -&gt;{' '}
-                        {formatFileSize(status.afterBytes)} (-{status.savedPercent}%)
+                        Compressed ({formatPdfSizeInMb(status.beforeBytes)} -&gt;{' '}
+                        {formatPdfSizeInMb(status.afterBytes)}, -{status.savedPercent}%)
                       </span>
-                    )}
-
-                    {status.state === 'already_optimized' && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
-                        Already Optimized
+                    ) : status.state === 'already_optimized' ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        Compressed (Optimized)
                       </span>
-                    )}
-
-                    {status.state === 'failed' && (
+                    ) : status.state === 'failed' ? (
                       <span
                         title={status.error}
                         className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
                       >
-                        Failed (Original Kept)
+                        Not Compressed (Failed)
+                      </span>
+                    ) : isCompressedNow ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        Compressed
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                        Not Compressed
                       </span>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCompressSingle(item)}
+                      disabled={isCompressingAll || Boolean(singleCompressingId) || isRowBusy}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {isRowBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Archive className="w-3 h-3" />
+                      )}
+                      <span>{isRowBusy ? 'Compressing...' : 'Compress'}</span>
+                    </button>
                   </div>
                 </div>
               );
@@ -552,14 +703,14 @@ export default function AdminPdfCompressorPanel({
                   id="compress-all-modal-title"
                   className="text-[16px] font-bold text-[#0F172A] dark:text-white"
                 >
-                  Compress All {entries.length} Old PDFs?
+                  Compress All {entries.length} Uploaded PDFs?
                 </h4>
                 <p className="text-[12.5px] text-[#475569] dark:text-slate-300 leading-relaxed">
-                  Total listed size:{' '}
+                  Total PDF storage:{' '}
                   <strong className="text-[#0F172A] dark:text-white">
-                    {formatFileSize(totalKnownBytes)}
+                    {formatPdfSizeInMb(totalPdfBytes)}
                   </strong>
-                  . Do you want to start compressing every existing Subject PDF one by one now?
+                  . Do you want to compress every uploaded PDF one by one now?
                 </p>
               </div>
             </div>
@@ -567,7 +718,7 @@ export default function AdminPdfCompressorPanel({
             <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 text-[12px] text-[#475569] dark:text-slate-300 space-y-1">
               <div>• Text &amp; vector quality stays 100% sharp (only embedded images optimize).</div>
               <div>• Files overwrite the exact same Storage path so student links never break.</div>
-              <div>• Originals are never deleted if compression fails or cannot shrink further.</div>
+              <div>• No PDF is ever deleted; failed files stay untouched.</div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">

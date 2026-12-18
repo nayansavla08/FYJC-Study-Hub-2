@@ -8,6 +8,7 @@ export interface LoginTrackingRecord {
   email: string;
   name: string;
   roll_no: string;
+  phone?: string;
   device_id: string;
   session_token: string;
   device_type: TrackedDeviceType;
@@ -28,6 +29,7 @@ export interface TrackedAccountSummary {
   name: string;
   rollNo: string;
   email: string;
+  phone: string;
   totalDevicesCount: number;
   activeDevicesCount: number;
   activeLogs: LoginTrackingRecord[];
@@ -35,9 +37,12 @@ export interface TrackedAccountSummary {
   latestLog: LoginTrackingRecord | null;
   latestLoginAt: string | null;
   latestLogoutAt: string | null;
+  lastSeenAt: string | null;
   isOnlineNow: boolean;
+  isActiveToday: boolean;
   isMultiDeviceLogin: boolean;
   hasIpOrLocationMismatch: boolean;
+  hasConcurrentLocationMismatch: boolean;
   distinctIps: string[];
   distinctLocations: string[];
   totalLoginsCount: number;
@@ -49,6 +54,7 @@ const DEVICE_UID_STORAGE_KEY = 'fyjc_device_uid_v1';
 const ACTIVE_TRACKING_SESSION_KEY = 'fyjc_active_tracking_session_v1';
 
 let inMemoryTrackingSession: { sessionToken: string; userId: string } | null = null;
+let cachedCallerAccessToken: string | null = null;
 
 function safeRandomToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -139,7 +145,6 @@ export function detectClientDeviceInfo(): {
     '';
   const maxTouchPoints = navigator.maxTouchPoints || 0;
 
-  // 1. Browser detection
   let browser = 'Browser';
   const edg = /Edg(?:A|iOS)?\/(\d+)/i.exec(ua);
   const opr = /(?:OPR|Opera)\/(\d+)/i.exec(ua);
@@ -165,7 +170,6 @@ export function detectClientDeviceInfo(): {
     browser = 'Safari';
   }
 
-  // 2. Device Type & Device Name detection
   const isIpad =
     /iPad/i.test(ua) ||
     (/Macintosh/i.test(ua) && maxTouchPoints > 1);
@@ -221,12 +225,16 @@ export function detectClientDeviceInfo(): {
 }
 
 async function getCallerAccessToken(): Promise<string | null> {
-  if (!supabase) return null;
+  if (!supabase) return cachedCallerAccessToken;
   try {
     const { data } = await supabase.auth.getSession();
-    return data.session?.access_token || null;
+    const token = data.session?.access_token || null;
+    if (token) {
+      cachedCallerAccessToken = token;
+    }
+    return token;
   } catch {
-    return null;
+    return cachedCallerAccessToken;
   }
 }
 
@@ -234,11 +242,24 @@ export function isApprovedActiveTrackingStudent(
   student: StudentProfile | null | undefined
 ): boolean {
   if (!student) return false;
+  const role = (student.role || '').trim().toLowerCase();
+  const approval = (student.approval_status || '').trim().toLowerCase();
+  const license = (student.license_status || '').trim().toLowerCase();
+  if (role !== 'student' || student.is_blocked || approval !== 'approved') {
+    return false;
+  }
+  return license !== 'deactivated' && license !== 'awaiting';
+}
+
+function isMissingColumnErr(err: { message?: string; code?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code || '').toUpperCase();
+  const msg = (err.message || '').toLowerCase();
   return (
-    (student.role || '').trim().toLowerCase() === 'student' &&
-    !student.is_blocked &&
-    (student.approval_status || '').trim().toLowerCase() === 'approved' &&
-    (student.license_status || '').trim().toLowerCase() === 'activated'
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('column') ||
+    msg.includes('phone')
   );
 }
 
@@ -273,6 +294,11 @@ export async function startOrVerifyStudentTracking(
     student.full_name ||
     student.email ||
     'Student';
+  const rollNo = (student.roll_no || student.seat_no || '').trim();
+  const email = (student.email || '').trim().toLowerCase();
+  const phone = (student.phone || '').trim();
+
+  let serverHardRejected = false;
 
   try {
     const res = await fetch('/api/tracking/login', {
@@ -288,8 +314,9 @@ export async function startOrVerifyStudentTracking(
         deviceName,
         browser,
         name: fullName,
-        rollNo: student.roll_no || student.seat_no || '',
-        email: student.email || '',
+        rollNo,
+        email,
+        phone,
       }),
     });
 
@@ -297,20 +324,73 @@ export async function startOrVerifyStudentTracking(
       ok?: boolean;
       forceLogout?: boolean;
       sessionToken?: string;
+      missingTable?: boolean;
     };
 
     if (res.status === 403 && data.forceLogout) {
       return { ok: false, forceLogout: true };
     }
+    if (res.status === 403) {
+      serverHardRejected = true;
+    }
 
     if (res.ok && data.ok) {
       const resolvedToken = data.sessionToken || sessionToken;
-      setActiveTrackingSession(resolvedToken, userId);
+      if (!data.missingTable) {
+        setActiveTrackingSession(resolvedToken, userId);
+      }
       return { ok: true, sessionToken: resolvedToken };
     }
   } catch {
-    // Non-blocking fallback if network temporarily hiccups
+    // Fall through to direct Supabase client insert fallback
   }
+
+  if (serverHardRejected || !supabase) {
+    return { ok: false };
+  }
+
+  // Direct Supabase fallback if Express route errored or was bypassed
+  try {
+    const { data: userRes } = await supabase.auth.getUser();
+    const authUid = userRes?.user?.id || userId;
+    const authEmail = (userRes?.user?.email || email).trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+
+    const rowWithPhone: Record<string, unknown> = {
+      user_id: authUid,
+      email: authEmail,
+      name: fullName,
+      roll_no: rollNo,
+      phone,
+      device_id: deviceId,
+      session_token: sessionToken,
+      device_type: deviceType,
+      device_name: deviceName,
+      browser,
+      ip_address: 'Unknown',
+      location: 'Unknown',
+      login_at: nowIso,
+      last_seen_at: nowIso,
+      is_active: true,
+      force_logout: false,
+    };
+
+    let { error: insErr } = await supabase.from('login_tracking').insert([rowWithPhone]);
+    if (insErr && isMissingColumnErr(insErr)) {
+      const { phone: _omit, ...rowWithoutPhone } = rowWithPhone;
+      void _omit;
+      const retry = await supabase.from('login_tracking').insert([rowWithoutPhone]);
+      insErr = retry.error;
+    }
+
+    if (!insErr) {
+      setActiveTrackingSession(sessionToken, userId);
+      return { ok: true, sessionToken };
+    }
+  } catch {
+    // Silently non-blocking so student experience is never disrupted
+  }
+
   return { ok: false };
 }
 
@@ -341,15 +421,80 @@ export async function sendTrackingHeartbeat(
       clearActiveTrackingSession();
       return { ok: false, forceLogout: true };
     }
-    return { ok: Boolean(res.ok && data.ok), forceLogout: false };
+    if (res.ok && data.ok) {
+      return { ok: true, forceLogout: false };
+    }
+    if (res.ok && !data.ok) {
+      return { ok: false, forceLogout: false };
+    }
+  } catch {
+    // Fall back to direct Supabase check/update below
+  }
+
+  if (!supabase) return { ok: false };
+  try {
+    const { data: row, error } = await supabase
+      .from('login_tracking')
+      .select('id, is_active, force_logout, logout_at')
+      .eq('session_token', sessionToken)
+      .maybeSingle();
+
+    if (error || !row) return { ok: false };
+    const rec = row as {
+      id?: string;
+      is_active?: boolean;
+      force_logout?: boolean;
+      logout_at?: string | null;
+    };
+    if (rec.force_logout === true || rec.is_active === false || Boolean(rec.logout_at)) {
+      if (rec.force_logout) clearActiveTrackingSession();
+      return { ok: false, forceLogout: Boolean(rec.force_logout) };
+    }
+
+    await supabase
+      .from('login_tracking')
+      .update({ last_seen_at: new Date().toISOString() })
+      .eq('id', String(rec.id));
+    return { ok: true, forceLogout: false };
   } catch {
     return { ok: false };
+  }
+}
+
+export function triggerSynchronousLogoutTracking(): void {
+  const active = getActiveTrackingSession();
+  const deviceId = getOrCreateDeviceId();
+  const sessionToken = active?.sessionToken || '';
+  const token = cachedCallerAccessToken;
+  if (!token || (!sessionToken && !deviceId)) return;
+
+  clearActiveTrackingSession();
+  try {
+    void fetch('/api/tracking/logout', {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sessionToken,
+        deviceId,
+      }),
+    }).catch(() => undefined);
+  } catch {
+    // Ignore unload errors
   }
 }
 
 export async function recordStudentLogoutTracking(options?: {
   keepalive?: boolean;
 }): Promise<void> {
+  if (options?.keepalive) {
+    triggerSynchronousLogoutTracking();
+    return;
+  }
+
   const active = getActiveTrackingSession();
   const deviceId = getOrCreateDeviceId();
   const sessionToken = active?.sessionToken || '';
@@ -359,10 +504,10 @@ export async function recordStudentLogoutTracking(options?: {
   if (!token) return;
   if (!sessionToken && !deviceId) return;
 
+  let completed = false;
   try {
-    await fetch('/api/tracking/logout', {
+    const res = await fetch('/api/tracking/logout', {
       method: 'POST',
-      keepalive: Boolean(options?.keepalive),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -372,33 +517,59 @@ export async function recordStudentLogoutTracking(options?: {
         deviceId,
       }),
     });
+    completed = res.ok;
   } catch {
-    // Ignore logout tracking error so user sign-out never hangs
+    completed = false;
+  }
+
+  if (!completed && supabase && sessionToken) {
+    const nowIso = new Date().toISOString();
+    await supabase
+      .from('login_tracking')
+      .update({
+        is_active: false,
+        logout_at: nowIso,
+        last_seen_at: nowIso,
+      })
+      .eq('session_token', sessionToken)
+      .eq('is_active', true)
+      .then(() => undefined, () => undefined);
   }
 }
 
 export function subscribeStudentForceLogout(
   userId: string | number | undefined,
-  onForcedLogout: () => void
+  onForcedLogout: () => void,
+  studentEmail?: string
 ): () => void {
-  if (!supabase || !userId) return () => {};
-  const targetUserId = String(userId);
+  if (!supabase || (!userId && !studentEmail)) return () => {};
+  const targetUserId = userId ? String(userId).trim() : '';
+  const targetEmail = (studentEmail || '').trim().toLowerCase();
   const client = supabase;
 
   const channel = client
-    .channel(`student-force-logout-${targetUserId}-${Date.now()}`)
+    .channel(`student-force-logout-${targetUserId || targetEmail}-${Date.now()}`)
     .on(
       'postgres_changes',
       {
         event: 'UPDATE',
         schema: 'public',
         table: 'login_tracking',
-        filter: `user_id=eq.${targetUserId}`,
       },
       (payload) => {
         const nextRow = (payload.new || {}) as Partial<LoginTrackingRecord>;
+        const rowUid = String(nextRow.user_id || '').trim();
+        const rowEmail = String(nextRow.email || '').trim().toLowerCase();
         const active = getActiveTrackingSession();
         const rowSession = typeof nextRow.session_token === 'string' ? nextRow.session_token : '';
+
+        const belongsToMe =
+          (Boolean(targetUserId) && rowUid === targetUserId) ||
+          (Boolean(targetEmail) && rowEmail === targetEmail) ||
+          (Boolean(active?.sessionToken) && rowSession === active?.sessionToken);
+
+        if (!belongsToMe) return;
+
         if (
           nextRow.force_logout === true &&
           (!active || !rowSession || rowSession === active.sessionToken)
@@ -470,21 +641,92 @@ export async function fetchAdminAccountTracking(): Promise<{
       tableMissing?: boolean;
       error?: string;
     };
-    if (!res.ok || !data.ok) {
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        students: Array.isArray(data.students) ? data.students : [],
+        logs: Array.isArray(data.logs) ? data.logs : [],
+        serverNow: data.serverNow || new Date().toISOString(),
+        tableMissing: Boolean(data.tableMissing),
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
       return {
         ok: false,
         students: [],
         logs: [],
         serverNow: new Date().toISOString(),
-        error: data.error || 'Unable to load account tracking data.',
+        error: data.error || 'Admin access required.',
       };
     }
+  } catch {
+    // Fall through to direct Supabase fallback below
+  }
+
+  if (!supabase) {
+    return {
+      ok: false,
+      students: [],
+      logs: [],
+      serverNow: new Date().toISOString(),
+      error: 'Network error while fetching live tracking.',
+    };
+  }
+
+  try {
+    const [studentsRes, logsRes] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('*')
+        .eq('role', 'student')
+        .eq('approval_status', 'approved')
+        .eq('is_blocked', false),
+      supabase
+        .from('login_tracking')
+        .select('*')
+        .order('login_at', { ascending: false })
+        .limit(5000),
+    ]);
+
+    if (studentsRes.error) {
+      return {
+        ok: false,
+        students: [],
+        logs: [],
+        serverNow: new Date().toISOString(),
+        error: 'Unable to load approved students.',
+      };
+    }
+
+    const rawStudents = (studentsRes.data || []) as StudentProfile[];
+    const students = rawStudents.filter(isApprovedActiveTrackingStudent);
+
+    let tableMissing = false;
+    let logs: LoginTrackingRecord[] = [];
+    if (logsRes.error) {
+      const code = (logsRes.error as { code?: string }).code || '';
+      const msg = (logsRes.error.message || '').toLowerCase();
+      if (code === 'PGRST205' || code === '42P01' || msg.includes('does not exist')) {
+        tableMissing = true;
+      } else {
+        return {
+          ok: false,
+          students: [],
+          logs: [],
+          serverNow: new Date().toISOString(),
+          error: 'Unable to load login tracking history.',
+        };
+      }
+    } else {
+      logs = (logsRes.data || []) as LoginTrackingRecord[];
+    }
+
     return {
       ok: true,
-      students: Array.isArray(data.students) ? data.students : [],
-      logs: Array.isArray(data.logs) ? data.logs : [],
-      serverNow: data.serverNow || new Date().toISOString(),
-      tableMissing: Boolean(data.tableMissing),
+      students,
+      logs,
+      tableMissing,
+      serverNow: new Date().toISOString(),
     };
   } catch {
     return {
@@ -492,7 +734,7 @@ export async function fetchAdminAccountTracking(): Promise<{
       students: [],
       logs: [],
       serverNow: new Date().toISOString(),
-      error: 'Network error while fetching live tracking.',
+      error: 'Unable to load live account tracking.',
     };
   }
 }
@@ -549,25 +791,72 @@ function getDeviceIdentityKey(row: LoginTrackingRecord): string {
   return `${row.device_type}::${row.device_name}::${row.browser}`;
 }
 
+function isNormalizedKnownLocation(loc: string): boolean {
+  const cleaned = loc.trim();
+  if (!cleaned || cleaned === '--') return false;
+  const lower = cleaned.toLowerCase();
+  return lower !== 'unknown' && lower !== 'local network';
+}
+
+function isSameLocalCalendarDay(isoDate: string | null | undefined, refDate: Date): boolean {
+  if (!isoDate) return false;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return (
+    parsed.getFullYear() === refDate.getFullYear() &&
+    parsed.getMonth() === refDate.getMonth() &&
+    parsed.getDate() === refDate.getDate()
+  );
+}
+
 export function buildTrackedAccountSummaries(
   students: StudentProfile[],
   logs: LoginTrackingRecord[],
   nowMs: number = Date.now()
 ): TrackedAccountSummary[] {
   const activeApprovedStudents = students.filter(isApprovedActiveTrackingStudent);
-  const logsByUser = new Map<string, LoginTrackingRecord[]>();
+  const logsByUserId = new Map<string, LoginTrackingRecord[]>();
+  const logsByEmail = new Map<string, LoginTrackingRecord[]>();
 
   for (const log of logs) {
     const uid = String(log.user_id || '').trim();
-    if (!uid) continue;
-    const list = logsByUser.get(uid) || [];
-    list.push(log);
-    logsByUser.set(uid, list);
+    if (uid) {
+      const list = logsByUserId.get(uid) || [];
+      list.push(log);
+      logsByUserId.set(uid, list);
+    }
+    const mail = String(log.email || '').trim().toLowerCase();
+    if (mail) {
+      const list = logsByEmail.get(mail) || [];
+      list.push(log);
+      logsByEmail.set(mail, list);
+    }
   }
+
+  const todayRef = new Date(nowMs);
 
   return activeApprovedStudents.map((student) => {
     const userId = String(student.id || '').trim();
-    const studentLogs = [...(logsByUser.get(userId) || [])].sort(
+    const studentEmail = (student.email || '').trim().toLowerCase();
+
+    // Merge logs matched by user_id OR lowercase email (deduped) so mismatched auth.uid vs profiles.id never drops data
+    const seenKeys = new Set<string>();
+    const combinedLogs: LoginTrackingRecord[] = [];
+    for (const candidate of [
+      ...(userId ? logsByUserId.get(userId) || [] : []),
+      ...(studentEmail ? logsByEmail.get(studentEmail) || [] : []),
+    ]) {
+      const k =
+        candidate.id ||
+        candidate.session_token ||
+        `${candidate.user_id}::${candidate.login_at}::${candidate.device_id}`;
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        combinedLogs.push(candidate);
+      }
+    }
+
+    const studentLogs = combinedLogs.sort(
       (a, b) => new Date(b.login_at).getTime() - new Date(a.login_at).getTime()
     );
 
@@ -576,31 +865,37 @@ export function buildTrackedAccountSummaries(
     const uniqueActiveDevices = new Set<string>();
     const distinctIpSet = new Set<string>();
     const distinctLocationSet = new Set<string>();
+    const activeIpSet = new Set<string>();
+    const activeLocationSet = new Set<string>();
 
     for (const row of studentLogs) {
       uniqueAllDevices.add(getDeviceIdentityKey(row));
       const ip = (row.ip_address || '').trim();
-      if (ip && ip !== '--') distinctIpSet.add(ip);
+      if (ip && ip !== '--' && ip.toLowerCase() !== 'unknown') {
+        distinctIpSet.add(ip);
+      }
       const loc = (row.location || '').trim();
-      if (
-        loc &&
-        loc !== '--' &&
-        loc.toLowerCase() !== 'unknown' &&
-        loc.toLowerCase() !== 'local network'
-      ) {
+      if (isNormalizedKnownLocation(loc)) {
         distinctLocationSet.add(loc.toLowerCase());
       }
     }
 
     for (const row of activeLogs) {
       uniqueActiveDevices.add(getDeviceIdentityKey(row));
+      const ip = (row.ip_address || '').trim();
+      if (ip && ip !== '--' && ip.toLowerCase() !== 'unknown') {
+        activeIpSet.add(ip);
+      }
+      const loc = (row.location || '').trim();
+      if (isNormalizedKnownLocation(loc)) {
+        activeLocationSet.add(loc.toLowerCase());
+      }
     }
 
-    // Count distinct active devices, or if same device has multiple active sessions fallback cleanly
     const activeDevicesCount =
       activeLogs.length > 0 ? Math.max(uniqueActiveDevices.size, 1) : 0;
 
-    // Also inspect display locations preserving original casing
+    // Display locations preserving original casing
     const displayLocationMap = new Map<string, string>();
     for (const row of studentLogs) {
       const loc = (row.location || '').trim();
@@ -614,29 +909,67 @@ export function buildTrackedAccountSummaries(
     const latestLoggedOut =
       studentLogs.find((r) => Boolean(r.logout_at))?.logout_at || null;
 
+    let lastSeenAt: string | null = null;
+    let lastSeenMaxMs = 0;
+    for (const row of studentLogs) {
+      const candidateIso = row.last_seen_at || row.logout_at || row.login_at;
+      const ms = candidateIso ? new Date(candidateIso).getTime() : 0;
+      if (Number.isFinite(ms) && ms > lastSeenMaxMs) {
+        lastSeenMaxMs = ms;
+        lastSeenAt = candidateIso;
+      }
+    }
+
+    const isActiveToday =
+      activeDevicesCount > 0 ||
+      studentLogs.some(
+        (r) =>
+          isSameLocalCalendarDay(r.login_at, todayRef) ||
+          isSameLocalCalendarDay(r.last_seen_at, todayRef) ||
+          isSameLocalCalendarDay(r.logout_at, todayRef)
+      );
+
+    const hasConcurrentLocationMismatch =
+      activeLogs.length >= 2 &&
+      (activeIpSet.size > 1 || activeLocationSet.size > 1);
+    const hasIpOrLocationMismatch =
+      distinctIpSet.size > 1 || distinctLocationSet.size > 1;
+    const isMultiDeviceLogin =
+      activeDevicesCount >= 2 || hasConcurrentLocationMismatch;
+
     const fullName =
       [student.first_name, student.surname].filter(Boolean).join(' ').trim() ||
       (student.full_name || '').trim() ||
       (student.email || 'Student');
+
+    const phone =
+      (student.phone || '').trim() ||
+      (studentLogs.find((r) => typeof r.phone === 'string' && r.phone.trim())?.phone || '').trim() ||
+      '--';
 
     return {
       student,
       userId,
       name: fullName,
       rollNo: (student.roll_no || student.seat_no || '').trim() || '--',
-      email: (student.email || '').trim().toLowerCase(),
+      email: studentEmail,
+      phone,
       totalDevicesCount: uniqueAllDevices.size,
       activeDevicesCount,
       activeLogs,
       allLogs: studentLogs,
       latestLog,
       latestLoginAt: latestLog?.login_at || null,
-      latestLogoutAt: latestLog?.is_active && isTrackingRowOnlineNow(latestLog, nowMs)
-        ? latestLoggedOut
-        : latestLog?.logout_at || latestLoggedOut || null,
+      latestLogoutAt:
+        latestLog?.is_active && isTrackingRowOnlineNow(latestLog, nowMs)
+          ? latestLoggedOut
+          : latestLog?.logout_at || latestLoggedOut || null,
+      lastSeenAt,
       isOnlineNow: activeDevicesCount > 0,
-      isMultiDeviceLogin: activeDevicesCount >= 2 || activeLogs.length >= 2,
-      hasIpOrLocationMismatch: distinctIpSet.size > 1 || distinctLocationSet.size > 1,
+      isActiveToday,
+      isMultiDeviceLogin,
+      hasIpOrLocationMismatch,
+      hasConcurrentLocationMismatch,
       distinctIps: Array.from(distinctIpSet),
       distinctLocations: Array.from(displayLocationMap.values()),
       totalLoginsCount: studentLogs.length,

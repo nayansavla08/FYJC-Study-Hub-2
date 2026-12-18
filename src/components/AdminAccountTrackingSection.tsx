@@ -140,16 +140,19 @@ export default function AdminAccountTrackingSection({
 
   const counts = useMemo(() => {
     let onlineCount = 0;
+    let activeTodayCount = 0;
     let multiDeviceCount = 0;
     let ipMismatchCount = 0;
     for (const acc of allAccounts) {
       if (acc.isOnlineNow) onlineCount += 1;
+      if (acc.isActiveToday) activeTodayCount += 1;
       if (acc.isMultiDeviceLogin) multiDeviceCount += 1;
       if (acc.hasIpOrLocationMismatch) ipMismatchCount += 1;
     }
     return {
       total: allAccounts.length,
       online: onlineCount,
+      activeToday: activeTodayCount,
       multiDevice: multiDeviceCount,
       ipMismatch: ipMismatchCount,
     };
@@ -165,6 +168,7 @@ export default function AdminAccountTrackingSection({
         acc.name.toLowerCase().includes(q) ||
         acc.rollNo.toLowerCase().includes(q) ||
         acc.email.toLowerCase().includes(q) ||
+        acc.phone.toLowerCase().includes(q) ||
         acc.distinctIps.some((ip) => ip.toLowerCase().includes(q)) ||
         acc.distinctLocations.some((loc) => loc.toLowerCase().includes(q))
       );
@@ -273,7 +277,7 @@ export default function AdminAccountTrackingSection({
       </div>
 
       {/* Live KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3">
           <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
             <span>Active Approved Accounts</span>
@@ -296,7 +300,20 @@ export default function AdminAccountTrackingSection({
             {counts.online}
           </div>
           <div className="text-[10.5px] text-emerald-600/90 dark:text-emerald-400">
-            Currently active sessions
+            Currently online users
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+            <span>Total Active Today</span>
+            <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+          </div>
+          <div className="mt-1 text-[22px] font-extrabold text-[#0F172A] dark:text-white tabular-nums">
+            {counts.activeToday}
+          </div>
+          <div className="text-[10.5px] text-[#64748B] dark:text-slate-400">
+            Logged in or active today
           </div>
         </div>
 
@@ -432,7 +449,7 @@ export default function AdminAccountTrackingSection({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by Student Name, Roll Number, Email, IP or City..."
+            placeholder="Search by Student Name, Roll Number, Email, Mobile, IP or City..."
             className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12.5px] text-[#0F172A] dark:text-white placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40"
           />
         </div>
@@ -522,11 +539,14 @@ export default function AdminAccountTrackingSection({
                     ? [latest]
                     : [];
 
+                const isRedFlagged =
+                  acc.isMultiDeviceLogin || acc.hasConcurrentLocationMismatch;
+
                 return (
                   <tr
                     key={acc.userId}
                     className={`transition-colors ${
-                      acc.isMultiDeviceLogin
+                      isRedFlagged
                         ? 'bg-red-50/75 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-950/45'
                         : 'bg-white dark:bg-[#11183C] hover:bg-[#F8FAFC] dark:hover:bg-[#161F4D]/70'
                     }`}
@@ -542,6 +562,9 @@ export default function AdminAccountTrackingSection({
                       <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate max-w-[210px]">
                         {acc.email || '--'}
                       </div>
+                      <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+                        Mobile: <strong className="text-[#0F172A] dark:text-slate-200">{acc.phone || '--'}</strong>
+                      </div>
                       <div className="flex flex-wrap items-center gap-1 mt-1.5">
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
                           <ShieldCheck className="w-2.5 h-2.5" />
@@ -555,6 +578,12 @@ export default function AdminAccountTrackingSection({
                         <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600 text-white text-[10.5px] font-extrabold shadow-sm">
                           <AlertTriangle className="w-3 h-3 shrink-0" />
                           Multiple Device Login - Shared Login Suspected
+                        </div>
+                      )}
+                      {acc.hasConcurrentLocationMismatch && (
+                        <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-700 text-white text-[10.5px] font-extrabold shadow-sm">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          Different Locations Active Simultaneously
                         </div>
                       )}
                     </td>
@@ -647,13 +676,19 @@ export default function AdminAccountTrackingSection({
                       )}
                     </td>
 
-                    {/* Login & Logout Time */}
+                    {/* Login, Last Active & Logout Time */}
                     <td className="px-3 py-3 align-top whitespace-nowrap">
                       <div className="space-y-1 text-[11px]">
                         <div>
                           <span className="text-[#64748B] dark:text-slate-400">Login: </span>
                           <span className="font-semibold text-[#0F172A] dark:text-white">
                             {formatTrackingDateTime(acc.latestLoginAt)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#64748B] dark:text-slate-400">Last Active: </span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            {formatTrackingDateTime(acc.lastSeenAt)}
                           </span>
                         </div>
                         <div>

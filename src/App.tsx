@@ -26,6 +26,7 @@ import {
   sendTrackingHeartbeat,
   startOrVerifyStudentTracking,
   subscribeStudentForceLogout,
+  triggerSynchronousLogoutTracking,
 } from './lib/accountTracking';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
@@ -691,7 +692,7 @@ function MainPortalApp() {
     };
   }, [student?.email, student?.id]);
 
-  // Automatic login/heartbeat tracking & instant "Logout All Devices" enforcement for Approved Active students
+  // Background session tracking for Approved Active students (strictly silent on student side)
   useEffect(() => {
     if (!isApprovedActiveTrackingStudent(student)) {
       clearActiveTrackingSession();
@@ -708,7 +709,7 @@ function MainPortalApp() {
         await supabase.auth.signOut().catch(() => undefined);
       }
       setStudent(null);
-      setAuthErrorNotice('You have been logged out from all devices by Admin.');
+      setAuthErrorNotice('Your session has ended. Please log in again.');
       setMode('login');
     };
 
@@ -719,9 +720,13 @@ function MainPortalApp() {
       }
     });
 
-    const unsubRealtime = subscribeStudentForceLogout(student?.id, () => {
-      void handleForcedSignOut();
-    });
+    const unsubRealtime = subscribeStudentForceLogout(
+      student?.id,
+      () => {
+        void handleForcedSignOut();
+      },
+      student?.email
+    );
 
     const runHeartbeat = () => {
       if (!active) return;
@@ -739,16 +744,26 @@ function MainPortalApp() {
         runHeartbeat();
       }
     };
+    const onPageClose = () => {
+      triggerSynchronousLogoutTracking();
+    };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', runHeartbeat);
+    window.addEventListener('pagehide', onPageClose);
+    window.addEventListener('beforeunload', onPageClose);
 
     return () => {
       active = false;
       unsubRealtime();
       window.clearInterval(hbTimer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', runHeartbeat);
+      window.removeEventListener('pagehide', onPageClose);
+      window.removeEventListener('beforeunload', onPageClose);
     };
   }, [
     student?.id,
+    student?.email,
     student?.role,
     student?.approval_status,
     student?.license_status,

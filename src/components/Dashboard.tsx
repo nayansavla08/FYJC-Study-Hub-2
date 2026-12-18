@@ -8036,7 +8036,7 @@ export default function Dashboard(props: DashboardProps) {
                         {isAdmin && subjectsSubTab === 'manage'
                           ? 'Manage Subjects'
                           : isAdmin && subjectsSubTab === 'pdf_compress'
-                            ? 'Compress Old PDFs'
+                            ? 'Compress PDFs'
                             : 'Your Subjects'}
                       </h2>
                     </div>
@@ -8088,7 +8088,7 @@ export default function Dashboard(props: DashboardProps) {
                         <EditableButtonControl
                           buttonId="subjects_subtab_pdf_compress"
                           section="Subjects"
-                          defaultLabel="Compress Old PDFs"
+                          defaultLabel="Compress All PDFs"
                         >
                           {(label) => (
                             <button
@@ -8116,7 +8116,7 @@ export default function Dashboard(props: DashboardProps) {
                     <Suspense
                       fallback={
                         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
-                          Loading Old PDFs Compression Manager...
+                          Loading All PDFs Compression Manager...
                         </div>
                       }
                     >

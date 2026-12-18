@@ -1,6 +1,7 @@
 import { type SubjectItem } from '../constants/studyData';
 import { getSavedSession, supabase } from './supabase';
 import {
+  CANDIDATE_BUCKETS,
   fetchSubjectPapers,
   notifySubjectPapersChange,
   resolveStorageBucket,
@@ -23,7 +24,20 @@ export interface OldPdfEntry {
   filePath: string;
   fileName: string;
   sizeBytes: number | null;
-  source: 'storage_paper' | 'exam_portion' | 'google_classroom' | 'custom_tab';
+  uploadDate: string | null;
+  isCompressed: boolean;
+  compressedAt: string | null;
+  source:
+    | 'storage_paper'
+    | 'exam_portion'
+    | 'evs_project'
+    | 'exam_timetable'
+    | 'announcement'
+    | 'google_classroom'
+    | 'custom_tab'
+    | 'draft'
+    | 'test_result'
+    | 'storage_bucket';
   dbRowId?: string;
 }
 
@@ -36,6 +50,31 @@ export interface SinglePdfCompressOutcome {
   savedBytes: number;
   savedPercent: number;
   error?: string;
+}
+
+interface CompressionStatusRecord {
+  storageKey: string;
+  bucket: string;
+  filePath: string;
+  originalBytes: number | null;
+  compressedBytes: number;
+  compressedAt: string;
+}
+
+const LOCAL_COMPRESSION_STATUS_KEY = 'fyjc_admin_pdf_compression_status_v1';
+
+export function formatPdfSizeInMb(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return 'Size N/A';
+  }
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 100) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  if (mb >= 0.01) {
+    return `${mb.toFixed(2)} MB`;
+  }
+  return `${mb.toFixed(3)} MB`;
 }
 
 function isPdfPath(path: string | null | undefined, fileName?: string | null): boolean {
@@ -54,6 +93,117 @@ function parseFolderAndName(filePath: string): { folder: string; name: string } 
     folder: clean.slice(0, idx),
     name: clean.slice(idx + 1),
   };
+}
+
+function normalizeIsoDate(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function readLocalCompressionStatusMap(): Record<string, CompressionStatusRecord> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COMPRESSION_STATUS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CompressionStatusRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCompressionStatus(record: CompressionStatusRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readLocalCompressionStatusMap();
+    current[record.storageKey] = record;
+    window.localStorage.setItem(LOCAL_COMPRESSION_STATUS_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore quota failure
+  }
+}
+
+async function fetchCompressionStatusMap(): Promise<Map<string, CompressionStatusRecord>> {
+  const map = new Map<string, CompressionStatusRecord>();
+  const local = readLocalCompressionStatusMap();
+  for (const [k, v] of Object.entries(local)) {
+    if (v && typeof v.compressedBytes === 'number') {
+      map.set(k, v);
+    }
+  }
+
+  if (!supabase) return map;
+  try {
+    const { data, error } = await supabase
+      .from('pdf_compression_status')
+      .select('storage_key, bucket, file_path, original_bytes, compressed_bytes, compressed_at');
+
+    if (!error && Array.isArray(data)) {
+      for (const row of data as Array<Record<string, unknown>>) {
+        const storageKey = String(row.storage_key || '').trim();
+        const compressedBytes = Number(row.compressed_bytes);
+        if (!storageKey || !Number.isFinite(compressedBytes)) continue;
+        const rec: CompressionStatusRecord = {
+          storageKey,
+          bucket: String(row.bucket || ''),
+          filePath: String(row.file_path || ''),
+          originalBytes:
+            row.original_bytes !== null && Number.isFinite(Number(row.original_bytes))
+              ? Number(row.original_bytes)
+              : null,
+          compressedBytes,
+          compressedAt: normalizeIsoDate(row.compressed_at) || new Date().toISOString(),
+        };
+        map.set(storageKey, rec);
+        writeLocalCompressionStatus(rec);
+      }
+    }
+  } catch {
+    // Table optional before migration 046; localStorage cache still works seamlessly
+  }
+  return map;
+}
+
+async function persistCompressionStatus(
+  entry: OldPdfEntry,
+  beforeBytes: number,
+  afterBytes: number
+): Promise<string> {
+  const nowIso = new Date().toISOString();
+  const storageKey = `${entry.bucket}::${entry.filePath}`;
+  const rec: CompressionStatusRecord = {
+    storageKey,
+    bucket: entry.bucket,
+    filePath: entry.filePath,
+    originalBytes: beforeBytes,
+    compressedBytes: afterBytes,
+    compressedAt: nowIso,
+  };
+  writeLocalCompressionStatus(rec);
+
+  if (supabase) {
+    try {
+      await supabase.from('pdf_compression_status').upsert(
+        [
+          {
+            storage_key: storageKey,
+            bucket: entry.bucket,
+            file_path: entry.filePath,
+            original_bytes: beforeBytes,
+            compressed_bytes: afterBytes,
+            compressed_at: nowIso,
+            updated_at: nowIso,
+          },
+        ],
+        { onConflict: 'storage_key' }
+      );
+    } catch {
+      // Non-fatal if migration 046 hasn't been applied yet
+    }
+  }
+
+  return nowIso;
 }
 
 async function ensureAdminSession(): Promise<{ ok: boolean; error?: string }> {
@@ -149,17 +299,216 @@ function inferExamPortionSection(
   };
 }
 
+function inferStoragePathMetadata(
+  filePath: string,
+  subjectMap: Map<string, string>
+): { subjectId: string; subjectName: string; sectionLabel: string } {
+  const clean = filePath.replace(/^\/+/, '');
+  const segments = clean.split('/').filter(Boolean);
+  const first = (segments[0] || '').toLowerCase();
+  const second = segments[1] || '';
+
+  if (first === 'pyq' || first === 'pyqs') {
+    const subjId = second || 'general';
+    return {
+      subjectId: subjId,
+      subjectName: subjectMap.get(subjId) || subjId || 'General',
+      sectionLabel: 'PYQ',
+    };
+  }
+  if (first === 'sample' || first === 'sample-papers' || first === 'sample_papers') {
+    const subjId = second || 'general';
+    return {
+      subjectId: subjId,
+      subjectName: subjectMap.get(subjId) || subjId || 'General',
+      sectionLabel: 'Sample Paper',
+    };
+  }
+  if (first === 'evs' || first === 'evs-project' || first === 'evs_project') {
+    return {
+      subjectId: 'evs',
+      subjectName: 'EVS Project',
+      sectionLabel: 'EVS',
+    };
+  }
+  if (first === 'timetable' || first === 'timetables' || first === 'exam-timetables') {
+    return {
+      subjectId: 'timetable',
+      subjectName: 'Exam Timetable',
+      sectionLabel: 'Timetable',
+    };
+  }
+  if (first === 'announcements') {
+    return {
+      subjectId: 'announcements',
+      subjectName: 'Announcements',
+      sectionLabel: 'Announcement PDF',
+    };
+  }
+  if (first === 'classroom' || first === 'google-classroom' || first === 'gc') {
+    const subjId = second && subjectMap.has(second) ? second : 'classroom';
+    return {
+      subjectId: subjId,
+      subjectName: subjectMap.get(subjId) || 'Classroom Notes',
+      sectionLabel: 'Classroom Notes',
+    };
+  }
+  if (first === 'exam-portion' || first === 'exam-portions' || first === 'portions') {
+    const subjId = second && subjectMap.has(second) ? second : 'exam-portion';
+    return {
+      subjectId: subjId,
+      subjectName: subjectMap.get(subjId) || 'Exam Portion',
+      sectionLabel: 'Exam Portion',
+    };
+  }
+  if (first === 'doubts' || first === 'queries') {
+    return {
+      subjectId: 'doubts',
+      subjectName: 'Student Doubts',
+      sectionLabel: 'Doubt Attachment',
+    };
+  }
+  if (first === 'results' || first === 'test-results') {
+    return {
+      subjectId: 'results',
+      subjectName: 'Test Results',
+      sectionLabel: 'Result PDF',
+    };
+  }
+  for (const seg of segments) {
+    if (subjectMap.has(seg)) {
+      return {
+        subjectId: seg,
+        subjectName: subjectMap.get(seg) || seg,
+        sectionLabel: 'Subject PDF',
+      };
+    }
+  }
+  return {
+    subjectId: first || 'general',
+    subjectName: first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Dashboard Storage',
+    sectionLabel: 'Uploaded PDF',
+  };
+}
+
+interface ScannedStorageObject {
+  bucket: string;
+  filePath: string;
+  fileName: string;
+  sizeBytes: number | null;
+  createdAt: string | null;
+}
+
+async function scanAllBucketsRecursively(
+  bucketsToScan: string[]
+): Promise<{
+  pdfObjects: ScannedStorageObject[];
+  totalBucketStorageBytes: number;
+}> {
+  if (!supabase) return { pdfObjects: [], totalBucketStorageBytes: 0 };
+
+  const pdfObjects: ScannedStorageObject[] = [];
+  let totalBucketStorageBytes = 0;
+
+  await Promise.all(
+    bucketsToScan.map(async (bucket) => {
+      const visitedFolders = new Set<string>();
+      const queue: Array<{ folder: string; depth: number }> = [{ folder: '', depth: 0 }];
+
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (visitedFolders.has(current.folder) || current.depth > 8) continue;
+        visitedFolders.add(current.folder);
+
+        let offset = 0;
+        const limit = 1000;
+        while (true) {
+          try {
+            const { data: objs, error } = await supabase!.storage
+              .from(bucket)
+              .list(current.folder, { limit, offset });
+
+            if (error || !Array.isArray(objs) || objs.length === 0) {
+              break;
+            }
+
+            for (const obj of objs) {
+              const name = (obj?.name || '').trim();
+              if (!name || name === '.emptyFolderPlaceholder') continue;
+
+              const fullPath = current.folder ? `${current.folder}/${name}` : name;
+              const metaObj =
+                obj.metadata && typeof obj.metadata === 'object'
+                  ? (obj.metadata as Record<string, unknown>)
+                  : null;
+              const hasSize =
+                metaObj !== null &&
+                typeof metaObj.size === 'number' &&
+                Number.isFinite(metaObj.size);
+              const isFolder = !obj.id && !hasSize && !name.includes('.');
+
+              if (isFolder) {
+                if (!visitedFolders.has(fullPath)) {
+                  queue.push({ folder: fullPath, depth: current.depth + 1 });
+                }
+                continue;
+              }
+
+              const sizeBytes = hasSize ? Number(metaObj!.size) : null;
+              if (sizeBytes !== null && sizeBytes >= 0) {
+                totalBucketStorageBytes += sizeBytes;
+              }
+
+              const mime =
+                metaObj && typeof metaObj.mimetype === 'string'
+                  ? metaObj.mimetype.toLowerCase()
+                  : '';
+              if (isPdfPath(fullPath, name) || mime === 'application/pdf') {
+                const rawDate =
+                  (obj as { created_at?: unknown; updated_at?: unknown }).updated_at ||
+                  (obj as { created_at?: unknown }).created_at;
+                pdfObjects.push({
+                  bucket,
+                  filePath: fullPath,
+                  fileName: name,
+                  sizeBytes,
+                  createdAt: normalizeIsoDate(rawDate),
+                });
+              }
+            }
+
+            if (objs.length < limit) break;
+            offset += objs.length;
+          } catch {
+            break;
+          }
+        }
+      }
+    })
+  );
+
+  return { pdfObjects, totalBucketStorageBytes };
+}
+
 export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
   ok: boolean;
   entries: OldPdfEntry[];
+  totalPdfBytes: number;
+  totalStorageBytes: number;
   error?: string;
 }> {
   const guard = await ensureAdminSession();
   if (!guard.ok) {
-    return { ok: false, entries: [], error: guard.error };
+    return { ok: false, entries: [], totalPdfBytes: 0, totalStorageBytes: 0, error: guard.error };
   }
   if (!supabase) {
-    return { ok: false, entries: [], error: 'Supabase is not configured.' };
+    return {
+      ok: false,
+      entries: [],
+      totalPdfBytes: 0,
+      totalStorageBytes: 0,
+      error: 'Supabase is not configured.',
+    };
   }
 
   const resolvedBucketRes = await resolveStorageBucket();
@@ -170,21 +519,39 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
     subjectMap.set(subj.id, subj.name);
   }
 
+  const compressionStatusPromise = fetchCompressionStatusMap();
+
   const deduped = new Map<string, OldPdfEntry>();
   const addEntry = (entry: OldPdfEntry) => {
-    const key = `${entry.bucket}::${entry.filePath}`;
+    const cleanPath = entry.filePath.replace(/^\/+/, '');
+    if (!cleanPath) return;
+    const normalized: OldPdfEntry = { ...entry, filePath: cleanPath };
+    const key = `${normalized.bucket}::${cleanPath}`;
     const existing = deduped.get(key);
     if (!existing) {
-      deduped.set(key, entry);
+      deduped.set(key, normalized);
       return;
     }
-    // Prefer entry that already carries a known size or richer dbRowId
-    if (existing.sizeBytes === null && entry.sizeBytes !== null) {
-      existing.sizeBytes = entry.sizeBytes;
+    if (existing.sizeBytes === null && normalized.sizeBytes !== null) {
+      existing.sizeBytes = normalized.sizeBytes;
     }
-    if (!existing.dbRowId && entry.dbRowId) {
-      existing.dbRowId = entry.dbRowId;
-      existing.source = entry.source;
+    if (!existing.uploadDate && normalized.uploadDate) {
+      existing.uploadDate = normalized.uploadDate;
+    }
+    if (!existing.dbRowId && normalized.dbRowId) {
+      existing.dbRowId = normalized.dbRowId;
+      existing.source = normalized.source;
+    }
+    if (
+      (existing.source === 'storage_bucket' || existing.title === 'Untitled PDF') &&
+      normalized.source !== 'storage_bucket'
+    ) {
+      existing.title = normalized.title;
+      existing.subjectId = normalized.subjectId;
+      existing.subjectName = normalized.subjectName;
+      existing.sectionLabel = normalized.sectionLabel;
+      existing.source = normalized.source;
+      existing.dbRowId = normalized.dbRowId || existing.dbRowId;
     }
   };
 
@@ -208,17 +575,20 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
           filePath: p.path,
           fileName: p.fileName || parseFolderAndName(p.path).name,
           sizeBytes: typeof p.fileSize === 'number' && p.fileSize > 0 ? p.fileSize : null,
+          uploadDate: normalizeIsoDate(p.createdAt),
+          isCompressed: false,
+          compressedAt: null,
           source: 'storage_paper',
         });
       }
     })
   );
 
-  // 2. exam_portions table rows (Exam Portion, Internal Eval, Appreciation, PYQ Sub-Tabs, GC fallback)
+  // 2. exam_portions (Exam Portion, Internal Eval, Appreciation, PYQ Sub-Tabs, GC fallback)
   try {
     const { data: epRows } = await supabase
       .from('exam_portions')
-      .select('id, subject_id, title, instructions, file_path, file_name')
+      .select('id, subject_id, title, instructions, file_path, file_name, created_at')
       .not('file_path', 'is', null)
       .order('created_at', { ascending: false });
 
@@ -276,6 +646,9 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
           filePath,
           fileName,
           sizeBytes: null,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
           source: 'exam_portion',
           dbRowId: typeof row.id === 'string' ? row.id : undefined,
         });
@@ -285,11 +658,160 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
     // Non-fatal
   }
 
-  // 3. google_classroom_items (Notes PDFs)
+  // 3. evs_project_items
+  try {
+    const { data: evsRows } = await supabase
+      .from('evs_project_items')
+      .select('id, item_type, title, file_path, file_name, storage_bucket, created_at')
+      .not('file_path', 'is', null)
+      .order('created_at', { ascending: false });
+
+    if (Array.isArray(evsRows)) {
+      for (const row of evsRows as Array<Record<string, unknown>>) {
+        const filePath = typeof row.file_path === 'string' ? row.file_path.trim() : '';
+        const fileName =
+          typeof row.file_name === 'string' && row.file_name.trim()
+            ? row.file_name.trim()
+            : parseFolderAndName(filePath).name;
+        if (!filePath || !isPdfPath(filePath, fileName)) continue;
+        const bucket =
+          typeof row.storage_bucket === 'string' && row.storage_bucket.trim()
+            ? row.storage_bucket.trim()
+            : defaultBucket;
+        addEntry({
+          id: `evs::${String(row.id || filePath)}`,
+          title:
+            stripPdfExtension(typeof row.title === 'string' ? row.title : '') ||
+            stripPdfExtension(fileName) ||
+            'EVS Document',
+          subjectId: 'evs',
+          subjectName: 'EVS',
+          sectionLabel: 'EVS Project',
+          bucket,
+          filePath,
+          fileName,
+          sizeBytes: null,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
+          source: 'evs_project',
+          dbRowId: typeof row.id === 'string' ? row.id : undefined,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 4. examination_timetables
+  try {
+    const { data: ttRows } = await supabase
+      .from('examination_timetables')
+      .select('id, exam_type, title, file_path, file_name, storage_bucket, created_at')
+      .not('file_path', 'is', null)
+      .order('created_at', { ascending: false });
+
+    if (Array.isArray(ttRows)) {
+      for (const row of ttRows as Array<Record<string, unknown>>) {
+        const filePath = typeof row.file_path === 'string' ? row.file_path.trim() : '';
+        const fileName =
+          typeof row.file_name === 'string' && row.file_name.trim()
+            ? row.file_name.trim()
+            : parseFolderAndName(filePath).name;
+        if (!filePath || !isPdfPath(filePath, fileName)) continue;
+        const bucket =
+          typeof row.storage_bucket === 'string' && row.storage_bucket.trim()
+            ? row.storage_bucket.trim()
+            : defaultBucket;
+        const examTypeLabel =
+          row.exam_type === 'annual_exam' ? 'Annual Exam Timetable' : 'Unit Test II Timetable';
+        addEntry({
+          id: `tt::${String(row.id || filePath)}`,
+          title:
+            stripPdfExtension(typeof row.title === 'string' ? row.title : '') ||
+            stripPdfExtension(fileName) ||
+            examTypeLabel,
+          subjectId: 'timetable',
+          subjectName: 'Exam Timetable',
+          sectionLabel: examTypeLabel,
+          bucket,
+          filePath,
+          fileName,
+          sizeBytes: null,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
+          source: 'exam_timetable',
+          dbRowId: typeof row.id === 'string' ? row.id : undefined,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 5. announcements attachments
+  try {
+    const { data: annRows } = await supabase
+      .from('announcements')
+      .select(
+        'id, title, section_name, subject_name, target_subject_id, attachment_path, attachment_name, attachment_bucket, created_at'
+      )
+      .not('attachment_path', 'is', null)
+      .order('created_at', { ascending: false });
+
+    if (Array.isArray(annRows)) {
+      for (const row of annRows as Array<Record<string, unknown>>) {
+        const filePath = typeof row.attachment_path === 'string' ? row.attachment_path.trim() : '';
+        const fileName =
+          typeof row.attachment_name === 'string' && row.attachment_name.trim()
+            ? row.attachment_name.trim()
+            : parseFolderAndName(filePath).name;
+        if (!filePath || !isPdfPath(filePath, fileName)) continue;
+        const bucket =
+          typeof row.attachment_bucket === 'string' && row.attachment_bucket.trim()
+            ? row.attachment_bucket.trim()
+            : defaultBucket;
+        const targetSubjId =
+          typeof row.target_subject_id === 'string' ? row.target_subject_id.trim() : '';
+        const explicitSubjName =
+          typeof row.subject_name === 'string' ? row.subject_name.trim() : '';
+        addEntry({
+          id: `ann::${String(row.id || filePath)}`,
+          title:
+            stripPdfExtension(typeof row.title === 'string' ? row.title : '') ||
+            stripPdfExtension(fileName) ||
+            'Announcement PDF',
+          subjectId: targetSubjId || 'announcements',
+          subjectName:
+            explicitSubjName ||
+            (targetSubjId ? subjectMap.get(targetSubjId) || targetSubjId : '') ||
+            'Announcements',
+          sectionLabel:
+            typeof row.section_name === 'string' && row.section_name.trim()
+              ? row.section_name.trim()
+              : 'Announcement',
+          bucket,
+          filePath,
+          fileName,
+          sizeBytes: null,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
+          source: 'announcement',
+          dbRowId: typeof row.id === 'string' ? row.id : undefined,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 6. google_classroom_items (Notes PDFs)
   try {
     const { data: gcRows } = await supabase
       .from('google_classroom_items')
-      .select('id, subject_id, item_type, title, file_path, file_name, storage_bucket, file_size')
+      .select('id, subject_id, item_type, title, file_path, file_name, storage_bucket, file_size, created_at')
       .eq('item_type', 'note')
       .order('created_at', { ascending: false });
 
@@ -322,16 +844,19 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
           filePath,
           fileName,
           sizeBytes: fileSize,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
           source: 'google_classroom',
           dbRowId: typeof row.id === 'string' ? row.id : undefined,
         });
       }
     }
   } catch {
-    // Table might not exist yet in some setups; handled by exam_portions sentinel fallback above
+    // Non-fatal
   }
 
-  // 4. Custom Subject Tabs PDFs
+  // 7. Custom Subject Tabs PDFs
   try {
     const [tabStoreRes, tabsCfgRes] = await Promise.all([
       fetchCustomTabStore(),
@@ -379,6 +904,9 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
         filePath: pdf.filePath,
         fileName: pdf.fileName || parseFolderAndName(pdf.filePath).name,
         sizeBytes: null,
+        uploadDate: normalizeIsoDate((pdf as { createdAt?: unknown }).createdAt),
+        isCompressed: false,
+        compressedAt: null,
         source: 'custom_tab',
         dbRowId: pdf.id,
       });
@@ -387,63 +915,148 @@ export async function scanAllSubjectOldPdfs(subjects: SubjectItem[]): Promise<{
     // Non-fatal
   }
 
-  // 5. Batch-resolve any missing file sizes via storage.list(folder) metadata (no full PDF downloads)
-  const entries = Array.from(deduped.values());
-  const folderBucketsToList = new Map<string, { bucket: string; folder: string }>();
-  for (const entry of entries) {
-    if (entry.sizeBytes !== null) continue;
-    const { folder } = parseFolderAndName(entry.filePath);
-    const key = `${entry.bucket}::${folder}`;
-    if (!folderBucketsToList.has(key)) {
-      folderBucketsToList.set(key, { bucket: entry.bucket, folder });
+  // 8. content_drafts (any drafted PDFs saved in Storage)
+  try {
+    const { data: draftRows } = await supabase
+      .from('content_drafts')
+      .select('id, section_label, subject_id, subject_name, title, metadata, created_at')
+      .order('created_at', { ascending: false });
+
+    if (Array.isArray(draftRows)) {
+      for (const row of draftRows as Array<Record<string, unknown>>) {
+        const meta =
+          row.metadata && typeof row.metadata === 'object'
+            ? (row.metadata as Record<string, unknown>)
+            : null;
+        if (!meta) continue;
+        const filePath =
+          typeof meta.filePath === 'string'
+            ? meta.filePath.trim()
+            : typeof meta.file_path === 'string'
+            ? meta.file_path.trim()
+            : '';
+        const fileName =
+          typeof meta.fileName === 'string'
+            ? meta.fileName.trim()
+            : typeof meta.file_name === 'string'
+            ? meta.file_name.trim()
+            : parseFolderAndName(filePath).name;
+        if (!filePath || !isPdfPath(filePath, fileName)) continue;
+        const bucket =
+          typeof meta.storageBucket === 'string' && meta.storageBucket.trim()
+            ? meta.storageBucket.trim()
+            : defaultBucket;
+        const subjId = typeof row.subject_id === 'string' ? row.subject_id.trim() : 'drafts';
+        const subjName =
+          (typeof row.subject_name === 'string' && row.subject_name.trim()) ||
+          subjectMap.get(subjId) ||
+          'Drafts';
+        addEntry({
+          id: `draft::${String(row.id || filePath)}`,
+          title:
+            stripPdfExtension(typeof row.title === 'string' ? row.title : '') ||
+            stripPdfExtension(fileName) ||
+            'Draft PDF',
+          subjectId: subjId,
+          subjectName: subjName,
+          sectionLabel:
+            typeof row.section_label === 'string' && row.section_label.trim()
+              ? `Draft (${row.section_label.trim()})`
+              : 'Draft PDF',
+          bucket,
+          filePath,
+          fileName,
+          sizeBytes: null,
+          uploadDate: normalizeIsoDate(row.created_at),
+          isCompressed: false,
+          compressedAt: null,
+          source: 'draft',
+          dbRowId: typeof row.id === 'string' ? row.id : undefined,
+        });
+      }
     }
+  } catch {
+    // Non-fatal
   }
 
-  const sizeLookup = new Map<string, number>();
-  const folderTasks = Array.from(folderBucketsToList.values());
-  await Promise.all(
-    folderTasks.map(async ({ bucket, folder }) => {
-      try {
-        const { data: objs } = await supabase!.storage.from(bucket).list(folder, {
-          limit: 500,
-        });
-        if (!Array.isArray(objs)) return;
-        for (const obj of objs) {
-          if (!obj?.name) continue;
-          const metaObj =
-            obj.metadata && typeof obj.metadata === 'object'
-              ? (obj.metadata as Record<string, unknown>)
-              : null;
-          const sz = metaObj && typeof metaObj.size === 'number' ? metaObj.size : null;
-          if (sz !== null && sz >= 0) {
-            const fullPath = folder ? `${folder}/${obj.name}` : obj.name;
-            sizeLookup.set(`${bucket}::${fullPath}`, sz);
-          }
-        }
-      } catch {
-        // Non-fatal
+  // 9. Dynamic full recursive scan of ALL Supabase Storage buckets
+  const bucketSet = new Set<string>([defaultBucket, ...CANDIDATE_BUCKETS]);
+  try {
+    const { data: apiBuckets } = await supabase.storage.listBuckets();
+    if (Array.isArray(apiBuckets)) {
+      for (const b of apiBuckets) {
+        if (b?.name) bucketSet.add(b.name);
+        if (b?.id) bucketSet.add(b.id);
       }
-    })
+    }
+  } catch {
+    // Non-fatal: listBuckets may be restricted without migration 046; CANDIDATE_BUCKETS still scanned
+  }
+
+  for (const existing of deduped.values()) {
+    if (existing.bucket) bucketSet.add(existing.bucket);
+  }
+
+  const { pdfObjects, totalBucketStorageBytes } = await scanAllBucketsRecursively(
+    Array.from(bucketSet)
   );
 
+  for (const obj of pdfObjects) {
+    const inferred = inferStoragePathMetadata(obj.filePath, subjectMap);
+    addEntry({
+      id: `storage::${obj.bucket}::${obj.filePath}`,
+      title: stripPdfExtension(obj.fileName) || 'Untitled PDF',
+      subjectId: inferred.subjectId,
+      subjectName: inferred.subjectName,
+      sectionLabel: inferred.sectionLabel,
+      bucket: obj.bucket,
+      filePath: obj.filePath,
+      fileName: obj.fileName,
+      sizeBytes: obj.sizeBytes,
+      uploadDate: obj.createdAt,
+      isCompressed: false,
+      compressedAt: null,
+      source: 'storage_bucket',
+    });
+  }
+
+  // 10. Resolve Compression Status + compute total PDF bytes + sort Biggest MB on Top
+  const statusMap = await compressionStatusPromise;
+  const entries = Array.from(deduped.values());
+
+  let totalPdfBytes = 0;
   for (const entry of entries) {
-    if (entry.sizeBytes === null) {
-      const found = sizeLookup.get(`${entry.bucket}::${entry.filePath}`);
-      if (typeof found === 'number') {
-        entry.sizeBytes = found;
+    if (typeof entry.sizeBytes === 'number' && entry.sizeBytes >= 0) {
+      totalPdfBytes += entry.sizeBytes;
+    }
+    const key = `${entry.bucket}::${entry.filePath}`;
+    const savedStatus = statusMap.get(key);
+    if (savedStatus) {
+      // Matches compressed size OR file did not grow after compression
+      const matchesCompressedSize =
+        entry.sizeBytes === null ||
+        entry.sizeBytes <= savedStatus.compressedBytes + 512;
+      if (matchesCompressedSize) {
+        entry.isCompressed = true;
+        entry.compressedAt = savedStatus.compressedAt;
       }
     }
   }
 
-  // Sort largest files first (unknown sizes at bottom) so Admin immediately spots heavy PDFs
+  const totalStorageBytes = Math.max(totalBucketStorageBytes, totalPdfBytes);
+
+  // Sort strictly by File Size descending (Biggest MB on Top)
   entries.sort((a, b) => {
     const sa = a.sizeBytes ?? -1;
     const sb = b.sizeBytes ?? -1;
     if (sb !== sa) return sb - sa;
+    const da = a.uploadDate ? new Date(a.uploadDate).getTime() : 0;
+    const db = b.uploadDate ? new Date(b.uploadDate).getTime() : 0;
+    if (db !== da) return db - da;
     return a.title.localeCompare(b.title);
   });
 
-  return { ok: true, entries };
+  return { ok: true, entries, totalPdfBytes, totalStorageBytes };
 }
 
 export async function compressSingleOldPdf(
@@ -510,7 +1123,6 @@ export async function compressSingleOldPdf(
   });
 
   if (!comp.ok) {
-    // Original PDF remains completely untouched in Storage
     return {
       entry,
       ok: false,
@@ -524,7 +1136,7 @@ export async function compressSingleOldPdf(
   }
 
   if (!comp.didShrink) {
-    // Already maximally optimized -> keep exact original file in Storage
+    await persistCompressionStatus(entry, comp.originalBytes, comp.originalBytes);
     return {
       entry,
       ok: true,
@@ -577,8 +1189,9 @@ export async function compressSingleOldPdf(
     };
   }
 
-  // 4. Clear cached view URL so next view loads the freshly compressed PDF
+  // 4. Clear cached view URL + persist Admin compression status
   clearCachedPdfUrl(entry.filePath);
+  await persistCompressionStatus(entry, comp.originalBytes, comp.compressedBytes);
 
   // 5. Update DB metadata file_size for Classroom Notes (best-effort)
   if (entry.source === 'google_classroom' && entry.dbRowId) {
