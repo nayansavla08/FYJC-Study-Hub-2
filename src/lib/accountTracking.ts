@@ -55,6 +55,11 @@ const ACTIVE_TRACKING_SESSION_KEY = 'fyjc_active_tracking_session_v1';
 
 let inMemoryTrackingSession: { sessionToken: string; userId: string } | null = null;
 let cachedCallerAccessToken: string | null = null;
+let inFlightStartTracking: Promise<{
+  ok: boolean;
+  forceLogout?: boolean;
+  sessionToken?: string;
+}> | null = null;
 
 function safeRandomToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -263,6 +268,13 @@ function isMissingColumnErr(err: { message?: string; code?: string } | null | un
   );
 }
 
+async function waitForCallerAccessToken(): Promise<string | null> {
+  const immediate = await getCallerAccessToken();
+  if (immediate) return immediate;
+  await new Promise((r) => setTimeout(r, 280));
+  return getCallerAccessToken();
+}
+
 export async function startOrVerifyStudentTracking(
   student: StudentProfile
 ): Promise<{ ok: boolean; forceLogout?: boolean; sessionToken?: string }> {
@@ -270,8 +282,173 @@ export async function startOrVerifyStudentTracking(
     return { ok: false };
   }
 
-  const token = await getCallerAccessToken();
-  if (!token) return { ok: false };
+  if (inFlightStartTracking) {
+    return inFlightStartTracking;
+  }
+
+  const run = async (): Promise<{
+    ok: boolean;
+    forceLogout?: boolean;
+    sessionToken?: string;
+  }> => {
+    const token = await waitForCallerAccessToken();
+    if (!token) return { ok: false };
+
+    const userId = String(student.id);
+    const existing = getActiveTrackingSession();
+    if (existing && existing.userId === userId) {
+      const hb = await sendTrackingHeartbeat(existing.sessionToken);
+      if (hb.forceLogout) {
+        return { ok: false, forceLogout: true };
+      }
+      if (hb.ok) {
+        return { ok: true, sessionToken: existing.sessionToken };
+      }
+      // If existing session wasn't found in DB or was closed, create a fresh one below
+      clearActiveTrackingSession();
+    }
+
+    const sessionToken = safeRandomToken();
+    const deviceId = getOrCreateDeviceId();
+    const { deviceType, deviceName, browser } = detectClientDeviceInfo();
+    const fullName =
+      [student.first_name, student.surname].filter(Boolean).join(' ').trim() ||
+      student.full_name ||
+      student.email ||
+      'Student';
+    const rollNo = (student.roll_no || student.seat_no || '').trim();
+    const email = (student.email || '').trim().toLowerCase();
+    const phone = (student.phone || '').trim();
+
+    let serverHardRejected = false;
+
+    try {
+      const res = await fetch('/api/tracking/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          sessionToken,
+          deviceId,
+          deviceType,
+          deviceName,
+          browser,
+          name: fullName,
+          rollNo,
+          email,
+          phone,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        forceLogout?: boolean;
+        sessionToken?: string;
+        missingTable?: boolean;
+      };
+
+      if (res.status === 403 && data.forceLogout) {
+        return { ok: false, forceLogout: true };
+      }
+      if (res.status === 403) {
+        serverHardRejected = true;
+      }
+
+      if (res.ok && data.ok) {
+        const resolvedToken = data.sessionToken || sessionToken;
+        setActiveTrackingSession(resolvedToken, userId);
+        return { ok: true, sessionToken: resolvedToken };
+      }
+    } catch {
+      // Fall through to direct Supabase client insert/RPC fallback
+    }
+
+    if (serverHardRejected || !supabase) {
+      return { ok: false };
+    }
+
+    // Direct Supabase fallback if Express route errored or was bypassed
+    try {
+      const { data: userRes } = await supabase.auth.getUser();
+      const authUid = userRes?.user?.id || userId;
+      const authEmail = (userRes?.user?.email || email).trim().toLowerCase();
+      const nowIso = new Date().toISOString();
+
+      const rowWithPhone: Record<string, unknown> = {
+        user_id: authUid,
+        email: authEmail,
+        name: fullName,
+        roll_no: rollNo,
+        phone,
+        device_id: deviceId,
+        session_token: sessionToken,
+        device_type: deviceType,
+        device_name: deviceName,
+        browser,
+        ip_address: 'Unknown',
+        location: 'Unknown',
+        login_at: nowIso,
+        last_seen_at: nowIso,
+        is_active: true,
+        force_logout: false,
+      };
+
+      let { error: insErr } = await supabase.from('login_tracking').insert([rowWithPhone]);
+      if (insErr && isMissingColumnErr(insErr)) {
+        const { phone: _omit, ...rowWithoutPhone } = rowWithPhone;
+        void _omit;
+        const retry = await supabase.from('login_tracking').insert([rowWithoutPhone]);
+        insErr = retry.error;
+      }
+
+      if (!insErr) {
+        setActiveTrackingSession(sessionToken, userId);
+        return { ok: true, sessionToken };
+      }
+
+      const rpcRes = await supabase.rpc('track_student_login', {
+        p_session_token: sessionToken,
+        p_device_id: deviceId,
+        p_device_type: deviceType,
+        p_device_name: deviceName,
+        p_browser: browser,
+        p_ip_address: 'Unknown',
+        p_location: 'Unknown',
+        p_name: fullName,
+        p_roll_no: rollNo,
+        p_phone: phone,
+      });
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const rpcPayload = rpcRes.data as { ok?: boolean; force_logout?: boolean };
+        if (rpcPayload.force_logout) {
+          return { ok: false, forceLogout: true };
+        }
+        if (rpcPayload.ok) {
+          setActiveTrackingSession(sessionToken, userId);
+          return { ok: true, sessionToken };
+        }
+      }
+    } catch {
+      // Silently non-blocking so student experience is never disrupted
+    }
+
+    return { ok: false };
+  };
+
+  inFlightStartTracking = run().finally(() => {
+    inFlightStartTracking = null;
+  });
+  return inFlightStartTracking;
+}
+
+export async function ensureOrHeartbeatStudentTracking(
+  student: StudentProfile
+): Promise<{ ok: boolean; forceLogout?: boolean; sessionToken?: string }> {
+  if (!isApprovedActiveTrackingStudent(student) || !student.id) {
+    return { ok: false };
+  }
 
   const userId = String(student.id);
   const existing = getActiveTrackingSession();
@@ -283,115 +460,11 @@ export async function startOrVerifyStudentTracking(
     if (hb.ok) {
       return { ok: true, sessionToken: existing.sessionToken };
     }
-    // If existing session wasn't found in DB (e.g. migration just applied), create one below
+    // Session closed or missing in backend/DB -> re-establish cleanly below
+    clearActiveTrackingSession();
   }
 
-  const sessionToken = safeRandomToken();
-  const deviceId = getOrCreateDeviceId();
-  const { deviceType, deviceName, browser } = detectClientDeviceInfo();
-  const fullName =
-    [student.first_name, student.surname].filter(Boolean).join(' ').trim() ||
-    student.full_name ||
-    student.email ||
-    'Student';
-  const rollNo = (student.roll_no || student.seat_no || '').trim();
-  const email = (student.email || '').trim().toLowerCase();
-  const phone = (student.phone || '').trim();
-
-  let serverHardRejected = false;
-
-  try {
-    const res = await fetch('/api/tracking/login', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        sessionToken,
-        deviceId,
-        deviceType,
-        deviceName,
-        browser,
-        name: fullName,
-        rollNo,
-        email,
-        phone,
-      }),
-    });
-
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      forceLogout?: boolean;
-      sessionToken?: string;
-      missingTable?: boolean;
-    };
-
-    if (res.status === 403 && data.forceLogout) {
-      return { ok: false, forceLogout: true };
-    }
-    if (res.status === 403) {
-      serverHardRejected = true;
-    }
-
-    if (res.ok && data.ok) {
-      const resolvedToken = data.sessionToken || sessionToken;
-      if (!data.missingTable) {
-        setActiveTrackingSession(resolvedToken, userId);
-      }
-      return { ok: true, sessionToken: resolvedToken };
-    }
-  } catch {
-    // Fall through to direct Supabase client insert fallback
-  }
-
-  if (serverHardRejected || !supabase) {
-    return { ok: false };
-  }
-
-  // Direct Supabase fallback if Express route errored or was bypassed
-  try {
-    const { data: userRes } = await supabase.auth.getUser();
-    const authUid = userRes?.user?.id || userId;
-    const authEmail = (userRes?.user?.email || email).trim().toLowerCase();
-    const nowIso = new Date().toISOString();
-
-    const rowWithPhone: Record<string, unknown> = {
-      user_id: authUid,
-      email: authEmail,
-      name: fullName,
-      roll_no: rollNo,
-      phone,
-      device_id: deviceId,
-      session_token: sessionToken,
-      device_type: deviceType,
-      device_name: deviceName,
-      browser,
-      ip_address: 'Unknown',
-      location: 'Unknown',
-      login_at: nowIso,
-      last_seen_at: nowIso,
-      is_active: true,
-      force_logout: false,
-    };
-
-    let { error: insErr } = await supabase.from('login_tracking').insert([rowWithPhone]);
-    if (insErr && isMissingColumnErr(insErr)) {
-      const { phone: _omit, ...rowWithoutPhone } = rowWithPhone;
-      void _omit;
-      const retry = await supabase.from('login_tracking').insert([rowWithoutPhone]);
-      insErr = retry.error;
-    }
-
-    if (!insErr) {
-      setActiveTrackingSession(sessionToken, userId);
-      return { ok: true, sessionToken };
-    }
-  } catch {
-    // Silently non-blocking so student experience is never disrupted
-  }
-
-  return { ok: false };
+  return startOrVerifyStudentTracking(student);
 }
 
 export async function sendTrackingHeartbeat(
@@ -439,23 +512,41 @@ export async function sendTrackingHeartbeat(
       .eq('session_token', sessionToken)
       .maybeSingle();
 
-    if (error || !row) return { ok: false };
-    const rec = row as {
-      id?: string;
-      is_active?: boolean;
-      force_logout?: boolean;
-      logout_at?: string | null;
-    };
-    if (rec.force_logout === true || rec.is_active === false || Boolean(rec.logout_at)) {
-      if (rec.force_logout) clearActiveTrackingSession();
-      return { ok: false, forceLogout: Boolean(rec.force_logout) };
+    if (!error && row) {
+      const rec = row as {
+        id?: string;
+        is_active?: boolean;
+        force_logout?: boolean;
+        logout_at?: string | null;
+      };
+      if (rec.force_logout === true || rec.is_active === false || Boolean(rec.logout_at)) {
+        if (rec.force_logout) clearActiveTrackingSession();
+        return { ok: false, forceLogout: Boolean(rec.force_logout) };
+      }
+
+      await supabase
+        .from('login_tracking')
+        .update({ last_seen_at: new Date().toISOString() })
+        .eq('id', String(rec.id));
+      return { ok: true, forceLogout: false };
     }
 
-    await supabase
-      .from('login_tracking')
-      .update({ last_seen_at: new Date().toISOString() })
-      .eq('id', String(rec.id));
-    return { ok: true, forceLogout: false };
+    const rpcRes = await supabase.rpc('track_student_heartbeat', {
+      p_session_token: sessionToken,
+      p_ip_address: '',
+      p_location: '',
+    });
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const rpcData = rpcRes.data as { ok?: boolean; force_logout?: boolean };
+      if (rpcData.force_logout) {
+        clearActiveTrackingSession();
+        return { ok: false, forceLogout: true };
+      }
+      if (rpcData.ok) {
+        return { ok: true, forceLogout: false };
+      }
+    }
+    return { ok: false };
   } catch {
     return { ok: false };
   }
@@ -675,12 +766,7 @@ export async function fetchAdminAccountTracking(): Promise<{
 
   try {
     const [studentsRes, logsRes] = await Promise.all([
-      supabase
-        .from('profiles')
-        .select('*')
-        .eq('role', 'student')
-        .eq('approval_status', 'approved')
-        .eq('is_blocked', false),
+      supabase.from('profiles').select('*'),
       supabase
         .from('login_tracking')
         .select('*')
@@ -688,7 +774,44 @@ export async function fetchAdminAccountTracking(): Promise<{
         .limit(5000),
     ]);
 
-    if (studentsRes.error) {
+    let rawStudents: StudentProfile[] = [];
+    if (!studentsRes.error && Array.isArray(studentsRes.data)) {
+      rawStudents = studentsRes.data as StudentProfile[];
+    }
+
+    let tableMissing = false;
+    let logs: LoginTrackingRecord[] = [];
+    if (logsRes.error) {
+      const code = (logsRes.error as { code?: string }).code || '';
+      const msg = (logsRes.error.message || '').toLowerCase();
+      if (code === 'PGRST205' || code === '42P01' || msg.includes('does not exist')) {
+        tableMissing = true;
+      }
+    } else {
+      logs = (logsRes.data || []) as LoginTrackingRecord[];
+    }
+
+    if (rawStudents.length === 0 || logsRes.error || logs.length === 0) {
+      const rpcRes = await supabase.rpc('admin_get_account_tracking');
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const rpcData = rpcRes.data as {
+          ok?: boolean;
+          students?: StudentProfile[];
+          logs?: LoginTrackingRecord[];
+        };
+        if (rpcData.ok) {
+          if (rawStudents.length === 0 && Array.isArray(rpcData.students)) {
+            rawStudents = rpcData.students;
+          }
+          if (Array.isArray(rpcData.logs) && rpcData.logs.length >= logs.length) {
+            logs = rpcData.logs;
+            tableMissing = false;
+          }
+        }
+      }
+    }
+
+    if (studentsRes.error && rawStudents.length === 0) {
       return {
         ok: false,
         students: [],
@@ -698,27 +821,16 @@ export async function fetchAdminAccountTracking(): Promise<{
       };
     }
 
-    const rawStudents = (studentsRes.data || []) as StudentProfile[];
     const students = rawStudents.filter(isApprovedActiveTrackingStudent);
 
-    let tableMissing = false;
-    let logs: LoginTrackingRecord[] = [];
-    if (logsRes.error) {
-      const code = (logsRes.error as { code?: string }).code || '';
-      const msg = (logsRes.error.message || '').toLowerCase();
-      if (code === 'PGRST205' || code === '42P01' || msg.includes('does not exist')) {
-        tableMissing = true;
-      } else {
-        return {
-          ok: false,
-          students: [],
-          logs: [],
-          serverNow: new Date().toISOString(),
-          error: 'Unable to load login tracking history.',
-        };
-      }
-    } else {
-      logs = (logsRes.data || []) as LoginTrackingRecord[];
+    if (logsRes.error && !tableMissing && logs.length === 0) {
+      return {
+        ok: false,
+        students: [],
+        logs: [],
+        serverNow: new Date().toISOString(),
+        error: 'Unable to load login tracking history.',
+      };
     }
 
     return {

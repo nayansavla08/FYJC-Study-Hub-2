@@ -22,9 +22,8 @@ import {
 import { ButtonLabelsProvider } from './components/EditableButtonLabel';
 import {
   clearActiveTrackingSession,
+  ensureOrHeartbeatStudentTracking,
   isApprovedActiveTrackingStudent,
-  sendTrackingHeartbeat,
-  startOrVerifyStudentTracking,
   subscribeStudentForceLogout,
   triggerSynchronousLogoutTracking,
 } from './lib/accountTracking';
@@ -713,12 +712,18 @@ function MainPortalApp() {
       setMode('login');
     };
 
-    void startOrVerifyStudentTracking(student!).then((res) => {
-      if (!active) return;
-      if (res.forceLogout) {
-        void handleForcedSignOut();
-      }
-    });
+    const runTrackingCheck = () => {
+      if (!active || !student) return;
+      void ensureOrHeartbeatStudentTracking(student).then((res) => {
+        if (!active) return;
+        if (res.forceLogout) {
+          void handleForcedSignOut();
+        }
+      });
+    };
+
+    runTrackingCheck();
+    const quickVerifyTimer = window.setTimeout(runTrackingCheck, 3_000);
 
     const unsubRealtime = subscribeStudentForceLogout(
       student?.id,
@@ -728,38 +733,38 @@ function MainPortalApp() {
       student?.email
     );
 
-    const runHeartbeat = () => {
-      if (!active) return;
-      void sendTrackingHeartbeat().then((res) => {
-        if (!active) return;
-        if (res.forceLogout) {
-          void handleForcedSignOut();
-        }
-      });
-    };
-
-    const hbTimer = window.setInterval(runHeartbeat, 25_000);
+    const hbTimer = window.setInterval(runTrackingCheck, 25_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        runHeartbeat();
+        runTrackingCheck();
       }
     };
-    const onPageClose = () => {
+    const onPageShow = () => {
+      runTrackingCheck();
+    };
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      triggerSynchronousLogoutTracking();
+    };
+    const onBeforeUnload = () => {
       triggerSynchronousLogoutTracking();
     };
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', runHeartbeat);
-    window.addEventListener('pagehide', onPageClose);
-    window.addEventListener('beforeunload', onPageClose);
+    window.addEventListener('focus', runTrackingCheck);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
       active = false;
       unsubRealtime();
+      window.clearTimeout(quickVerifyTimer);
       window.clearInterval(hbTimer);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', runHeartbeat);
-      window.removeEventListener('pagehide', onPageClose);
-      window.removeEventListener('beforeunload', onPageClose);
+      window.removeEventListener('focus', runTrackingCheck);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
     };
   }, [
     student?.id,
@@ -811,15 +816,18 @@ function MainPortalApp() {
     result: Extract<AuthActionResult, { ok: true }>
   ) => {
     if (result.role === 'admin' && isExplicitAdminRole(result.admin.role)) {
+      clearActiveTrackingSession();
       setAdmin(result.admin);
       setStudent(null);
     } else if (
       result.role === 'student' &&
       result.student.role === 'student'
     ) {
+      clearActiveTrackingSession();
       setStudent(result.student);
       setAdmin(null);
     } else {
+      clearActiveTrackingSession();
       clearSession();
       setStudent(null);
       setAdmin(null);

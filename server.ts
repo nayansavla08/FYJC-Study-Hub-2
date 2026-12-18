@@ -147,6 +147,7 @@ const RESULT_NOTIFICATIONS_FILE = path.resolve(
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const ADVERTISEMENTS_FILE = path.resolve(DATA_DIR, 'advertisements.json');
 const REGISTRATION_BANNERS_FILE = path.resolve(DATA_DIR, 'registration-banners.json');
+const LOGIN_TRACKING_MIRROR_FILE = path.resolve(DATA_DIR, 'login-tracking-mirror.json');
 
 const DEFAULT_FREEZE_POPUP_ID = 'ad_freeze_registration_notice';
 
@@ -5587,9 +5588,164 @@ async function startServer(): Promise<void> {
     return licenseStatus !== 'deactivated' && licenseStatus !== 'awaiting';
   }
 
+  interface ServerMirrorTrackingRow {
+    id: string;
+    user_id: string;
+    email: string;
+    name: string;
+    roll_no: string;
+    phone: string;
+    device_id: string;
+    session_token: string;
+    device_type: 'Mobile' | 'Tablet' | 'Laptop';
+    device_name: string;
+    browser: string;
+    ip_address: string;
+    location: string;
+    login_at: string;
+    last_seen_at: string;
+    logout_at: string | null;
+    is_active: boolean;
+    force_logout: boolean;
+  }
+
+  function readTrackingMirror(): ServerMirrorTrackingRow[] {
+    const raw = readJsonFile<{ rows?: ServerMirrorTrackingRow[] }>(LOGIN_TRACKING_MIRROR_FILE, {
+      rows: [],
+    });
+    return Array.isArray(raw.rows) ? raw.rows : [];
+  }
+
+  function writeTrackingMirror(rows: ServerMirrorTrackingRow[]): void {
+    const bounded = rows.slice(0, 2500);
+    writeJsonFile(LOGIN_TRACKING_MIRROR_FILE, { rows: bounded });
+  }
+
+  function upsertMirrorLogin(row: Omit<ServerMirrorTrackingRow, 'id'>): ServerMirrorTrackingRow | { forceLogout: true } {
+    const rows = readTrackingMirror();
+    const existingIdx = rows.findIndex((r) => r.session_token === row.session_token);
+    if (existingIdx >= 0) {
+      const existing = rows[existingIdx];
+      if (existing.force_logout) {
+        return { forceLogout: true };
+      }
+      if (existing.is_active && !existing.logout_at) {
+        existing.last_seen_at = row.last_seen_at;
+        if ((!existing.ip_address || existing.ip_address === 'Unknown') && row.ip_address && row.ip_address !== 'Unknown') {
+          existing.ip_address = row.ip_address;
+        }
+        if ((!existing.location || existing.location === 'Unknown') && row.location && row.location !== 'Unknown') {
+          existing.location = row.location;
+        }
+        writeTrackingMirror(rows);
+        return existing;
+      }
+    }
+    const created: ServerMirrorTrackingRow = {
+      id: `loc_${crypto.randomUUID()}`,
+      ...row,
+    };
+    rows.unshift(created);
+    writeTrackingMirror(rows);
+    return created;
+  }
+
+  function heartbeatMirrorSession(
+    sessionToken: string,
+    ipAddress: string,
+    location: string
+  ): { found: boolean; ok: boolean; forceLogout: boolean } {
+    const rows = readTrackingMirror();
+    const idx = rows.findIndex((r) => r.session_token === sessionToken);
+    if (idx < 0) return { found: false, ok: false, forceLogout: false };
+    const row = rows[idx];
+    if (row.force_logout) {
+      return { found: true, ok: false, forceLogout: true };
+    }
+    if (!row.is_active || row.logout_at) {
+      return { found: true, ok: false, forceLogout: false };
+    }
+    row.last_seen_at = new Date().toISOString();
+    if ((!row.ip_address || row.ip_address === 'Unknown') && ipAddress && ipAddress !== 'Unknown') {
+      row.ip_address = ipAddress;
+    }
+    if (
+      (!row.location || row.location === 'Unknown' || row.location === 'Local Network') &&
+      location &&
+      location !== 'Unknown'
+    ) {
+      row.location = location;
+    }
+    writeTrackingMirror(rows);
+    return { found: true, ok: true, forceLogout: false };
+  }
+
+  function logoutMirrorSession(userId: string, email: string, sessionToken: string, deviceId: string): void {
+    const rows = readTrackingMirror();
+    const nowIso = new Date().toISOString();
+    const normalizedEmail = email.trim().toLowerCase();
+    let changed = false;
+    for (const row of rows) {
+      if (!row.is_active) continue;
+      const belongs =
+        row.user_id === userId ||
+        (normalizedEmail && row.email.trim().toLowerCase() === normalizedEmail);
+      if (!belongs) continue;
+      const matchesTarget = sessionToken
+        ? row.session_token === sessionToken
+        : deviceId
+        ? row.device_id === deviceId
+        : true;
+      if (matchesTarget) {
+        row.is_active = false;
+        row.logout_at = row.logout_at || nowIso;
+        row.last_seen_at = nowIso;
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeTrackingMirror(rows);
+    }
+  }
+
+  function forceLogoutMirrorStudent(studentId: string, studentEmail: string): number {
+    const rows = readTrackingMirror();
+    const nowIso = new Date().toISOString();
+    const targetEmail = studentEmail.trim().toLowerCase();
+    let count = 0;
+    for (const row of rows) {
+      if (!row.is_active) continue;
+      if (
+        row.user_id === studentId ||
+        (targetEmail && row.email.trim().toLowerCase() === targetEmail)
+      ) {
+        row.is_active = false;
+        row.force_logout = true;
+        row.logout_at = row.logout_at || nowIso;
+        row.last_seen_at = nowIso;
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      writeTrackingMirror(rows);
+    }
+    return count;
+  }
+
+  function isMissingRpcResponse(status: number, bodyText: string): boolean {
+    const lower = (bodyText || '').toLowerCase();
+    return (
+      status === 404 ||
+      lower.includes('42883') ||
+      lower.includes('pgrst202') ||
+      lower.includes('could not find the function') ||
+      lower.includes('does not exist')
+    );
+  }
+
   app.post('/api/tracking/login', async (req: Request, res: Response) => {
     applyNoStoreHeaders(res);
-    if (!checkAuthRateLimit(req, 'tracking_login', 180)) {
+    if (!checkAuthRateLimit(req, 'tracking_login', 2000)) {
       res.status(429).json({ ok: false, error: 'Too many requests.' });
       return;
     }
@@ -5625,6 +5781,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const canonicalUserId =
+      typeof ctx.profile.id === 'string' && UUID_REGEX.test(ctx.profile.id)
+        ? ctx.profile.id
+        : ctx.userId;
+
     const studentFullName =
       [
         sanitizeTrackingField(ctx.profile.first_name, 80),
@@ -5651,8 +5812,28 @@ async function startServer(): Promise<void> {
     const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
     const nowIso = new Date().toISOString();
 
+    const mirrorRowPayload: Omit<ServerMirrorTrackingRow, 'id'> = {
+      user_id: canonicalUserId,
+      email: ctx.email,
+      name: studentFullName,
+      roll_no: rollNo,
+      phone,
+      device_id: deviceId,
+      session_token: sessionToken,
+      device_type: deviceType,
+      device_name: deviceName,
+      browser,
+      ip_address: ipAddress,
+      location,
+      login_at: nowIso,
+      last_seen_at: nowIso,
+      logout_at: null,
+      is_active: true,
+      force_logout: false,
+    };
+
     try {
-      // Check if this session_token already exists (prevents duplicate rows on race/refresh)
+      // Check if this session_token already exists in Supabase (prevents duplicate rows on race/refresh)
       const existingRes = await fetch(
         `${baseUrl}/rest/v1/login_tracking?session_token=eq.${encodeURIComponent(
           sessionToken
@@ -5665,11 +5846,11 @@ async function startServer(): Promise<void> {
         }
       );
 
+      let missingTable = false;
       if (!existingRes.ok) {
         const msg = await existingRes.text().catch(() => '');
         if (isMissingTableResponse(existingRes.status, msg)) {
-          res.json({ ok: true, missingTable: true, sessionToken });
-          return;
+          missingTable = true;
         }
       } else {
         const rows = (await existingRes.json()) as Array<{
@@ -5702,67 +5883,122 @@ async function startServer(): Promise<void> {
         }
       }
 
-      const baseRow: Record<string, unknown> = {
-        user_id: ctx.userId,
-        email: ctx.email,
-        name: studentFullName,
-        roll_no: rollNo,
-        phone,
-        device_id: deviceId,
-        session_token: sessionToken,
-        device_type: deviceType,
-        device_name: deviceName,
-        browser,
-        ip_address: ipAddress,
-        location,
-        login_at: nowIso,
-        last_seen_at: nowIso,
-        is_active: true,
-        force_logout: false,
-      };
+      let dbSaved = false;
 
-      let insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
-        method: 'POST',
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${ctx.token}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=minimal',
-        },
-        body: JSON.stringify([baseRow]),
-      });
+      if (!missingTable) {
+        const baseRow: Record<string, unknown> = {
+          user_id: ctx.userId,
+          email: ctx.email,
+          name: studentFullName,
+          roll_no: rollNo,
+          phone,
+          device_id: deviceId,
+          session_token: sessionToken,
+          device_type: deviceType,
+          device_name: deviceName,
+          browser,
+          ip_address: ipAddress,
+          location,
+          login_at: nowIso,
+          last_seen_at: nowIso,
+          is_active: true,
+          force_logout: false,
+        };
 
-      if (!insertRes.ok) {
-        const msg = await insertRes.text().catch(() => '');
-        if (isMissingTableResponse(insertRes.status, msg)) {
-          res.json({ ok: true, missingTable: true, sessionToken });
+        let insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify([baseRow]),
+        });
+
+        if (!insertRes.ok) {
+          const msg = await insertRes.text().catch(() => '');
+          if (isMissingTableResponse(insertRes.status, msg)) {
+            missingTable = true;
+          } else if (isMissingColumnResponse(insertRes.status, msg)) {
+            const { phone: _omit, ...fallbackRow } = baseRow;
+            void _omit;
+            insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
+              method: 'POST',
+              headers: {
+                apikey: SUPABASE_ANON_KEY,
+                Authorization: `Bearer ${ctx.token}`,
+                'Content-Type': 'application/json',
+                Prefer: 'return=minimal',
+              },
+              body: JSON.stringify([fallbackRow]),
+            });
+          } else {
+            console.warn('[Tracking Login] Direct insert failed:', insertRes.status, msg.slice(0, 300));
+          }
+        }
+
+        if (insertRes.ok) {
+          dbSaved = true;
+        }
+      }
+
+      // Fallback RPC (Migration 047) handles auth.uid() vs profiles.id mismatches & RLS safely
+      if (!dbSaved) {
+        const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/track_student_login`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            p_session_token: sessionToken,
+            p_device_id: deviceId,
+            p_device_type: deviceType,
+            p_device_name: deviceName,
+            p_browser: browser,
+            p_ip_address: ipAddress,
+            p_location: location,
+            p_name: studentFullName,
+            p_roll_no: rollNo,
+            p_phone: phone,
+          }),
+        }).catch(() => null);
+
+        if (rpcRes?.ok) {
+          const rpcData = (await rpcRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            force_logout?: boolean;
+          };
+          if (rpcData.force_logout) {
+            res.status(403).json({ ok: false, forceLogout: true });
+            return;
+          }
+          if (rpcData.ok) {
+            dbSaved = true;
+          }
+        }
+      }
+
+      // Emergency server mirror if Supabase table/RLS is unavailable so live tracking is never blank
+      if (!dbSaved) {
+        const mirrored = upsertMirrorLogin(mirrorRowPayload);
+        if ('forceLogout' in mirrored) {
+          res.status(403).json({ ok: false, forceLogout: true });
           return;
         }
-        // Retry cleanly without optional phone column if migration 046 hasn't run yet
-        if (isMissingColumnResponse(insertRes.status, msg)) {
-          const { phone: _omit, ...fallbackRow } = baseRow;
-          void _omit;
-          insertRes = await fetch(`${baseUrl}/rest/v1/login_tracking`, {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${ctx.token}`,
-              'Content-Type': 'application/json',
-              Prefer: 'return=minimal',
-            },
-            body: JSON.stringify([fallbackRow]),
-          });
-        }
       }
 
-      if (!insertRes.ok) {
-        res.status(500).json({ ok: false, error: 'Unable to save login tracking.' });
+      res.json({ ok: true, sessionToken, ipAddress, location, missingTable: missingTable && !dbSaved });
+    } catch (err) {
+      console.warn('[Tracking Login] Exception, falling back to mirror:', err);
+      const mirrored = upsertMirrorLogin(mirrorRowPayload);
+      if ('forceLogout' in mirrored) {
+        res.status(403).json({ ok: false, forceLogout: true });
         return;
       }
-
       res.json({ ok: true, sessionToken, ipAddress, location });
-    } catch {
-      res.status(500).json({ ok: false, error: 'Unable to save login tracking.' });
     }
   });
 
@@ -5786,12 +6022,20 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const ipAddress = extractClientIp(req) || '';
+    const location = ipAddress ? await resolveIpLocation(ipAddress) : '';
+    const mirrorStatus = heartbeatMirrorSession(sessionToken, ipAddress, location);
+    if (mirrorStatus.found && mirrorStatus.forceLogout) {
+      res.json({ ok: false, forceLogout: true });
+      return;
+    }
+
     const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
     try {
       const checkRes = await fetch(
         `${baseUrl}/rest/v1/login_tracking?session_token=eq.${encodeURIComponent(
           sessionToken
-        )}&select=id,is_active,force_logout,logout_at&limit=1`,
+        )}&select=id,is_active,force_logout,logout_at,ip_address,location&limit=1`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -5800,48 +6044,95 @@ async function startServer(): Promise<void> {
         }
       );
 
-      if (!checkRes.ok) {
-        const msg = await checkRes.text().catch(() => '');
-        if (isMissingTableResponse(checkRes.status, msg)) {
-          res.json({ ok: true, forceLogout: false, missingTable: true });
+      if (checkRes.ok) {
+        const rows = (await checkRes.json()) as Array<{
+          id?: string;
+          is_active?: boolean;
+          force_logout?: boolean;
+          logout_at?: string | null;
+          ip_address?: string;
+          location?: string;
+        }>;
+        const row = rows[0];
+        if (row) {
+          if (row.force_logout === true || row.is_active === false || Boolean(row.logout_at)) {
+            res.json({ ok: false, forceLogout: Boolean(row.force_logout) });
+            return;
+          }
+
+          const patchBody: Record<string, unknown> = {
+            last_seen_at: new Date().toISOString(),
+          };
+          if ((!row.ip_address || row.ip_address === 'Unknown') && ipAddress) {
+            patchBody.ip_address = ipAddress;
+          }
+          if (
+            (!row.location || row.location === 'Unknown' || row.location === 'Local Network') &&
+            location &&
+            location !== 'Unknown'
+          ) {
+            patchBody.location = location;
+          }
+
+          await fetch(
+            `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(String(row.id))}`,
+            {
+              method: 'PATCH',
+              headers: {
+                apikey: SUPABASE_ANON_KEY,
+                Authorization: `Bearer ${ctx.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(patchBody),
+            }
+          ).catch(() => undefined);
+
+          res.json({ ok: true, forceLogout: false });
           return;
         }
-        res.status(500).json({ ok: false, forceLogout: false });
-        return;
       }
 
-      const rows = (await checkRes.json()) as Array<{
-        id?: string;
-        is_active?: boolean;
-        force_logout?: boolean;
-        logout_at?: string | null;
-      }>;
-      const row = rows[0];
-      if (!row) {
-        res.json({ ok: false, forceLogout: false });
-        return;
-      }
+      // Try SECURITY DEFINER heartbeat RPC (Migration 047)
+      const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/track_student_heartbeat`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${ctx.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          p_session_token: sessionToken,
+          p_ip_address: ipAddress,
+          p_location: location,
+        }),
+      }).catch(() => null);
 
-      if (row.force_logout === true || row.is_active === false || Boolean(row.logout_at)) {
-        res.json({ ok: false, forceLogout: Boolean(row.force_logout) });
-        return;
-      }
-
-      await fetch(
-        `${baseUrl}/rest/v1/login_tracking?id=eq.${encodeURIComponent(String(row.id))}`,
-        {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${ctx.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ last_seen_at: new Date().toISOString() }),
+      if (rpcRes?.ok) {
+        const rpcData = (await rpcRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          force_logout?: boolean;
+        };
+        if (rpcData.force_logout) {
+          res.json({ ok: false, forceLogout: true });
+          return;
         }
-      ).catch(() => undefined);
+        if (rpcData.ok) {
+          res.json({ ok: true, forceLogout: false });
+          return;
+        }
+      }
 
-      res.json({ ok: true, forceLogout: false });
+      if (mirrorStatus.found) {
+        res.json({ ok: mirrorStatus.ok, forceLogout: mirrorStatus.forceLogout });
+        return;
+      }
+
+      res.json({ ok: false, forceLogout: false });
     } catch {
+      if (mirrorStatus.found) {
+        res.json({ ok: mirrorStatus.ok, forceLogout: mirrorStatus.forceLogout });
+        return;
+      }
       res.status(500).json({ ok: false, forceLogout: false });
     }
   });
@@ -5857,6 +6148,13 @@ async function startServer(): Promise<void> {
     const { ctx } = authCheck;
     const sessionToken = sanitizeTrackingField(req.body?.sessionToken, 120);
     const deviceId = sanitizeTrackingField(req.body?.deviceId, 120);
+    const canonicalUserId =
+      typeof ctx.profile.id === 'string' && UUID_REGEX.test(ctx.profile.id)
+        ? ctx.profile.id
+        : ctx.userId;
+
+    logoutMirrorSession(canonicalUserId, ctx.email, sessionToken, deviceId);
+
     const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
     const nowIso = new Date().toISOString();
 
@@ -5867,7 +6165,7 @@ async function startServer(): Promise<void> {
         ? `device_id=eq.${encodeURIComponent(deviceId)}&is_active=eq.true`
         : `user_id=eq.${encodeURIComponent(ctx.userId)}&is_active=eq.true`;
 
-      await fetch(`${baseUrl}/rest/v1/login_tracking?${filterQuery}`, {
+      const patchRes = await fetch(`${baseUrl}/rest/v1/login_tracking?${filterQuery}`, {
         method: 'PATCH',
         headers: {
           apikey: SUPABASE_ANON_KEY,
@@ -5879,11 +6177,26 @@ async function startServer(): Promise<void> {
           logout_at: nowIso,
           last_seen_at: nowIso,
         }),
-      }).catch(() => undefined);
+      }).catch(() => null);
+
+      if (!patchRes || !patchRes.ok) {
+        await fetch(`${baseUrl}/rest/v1/rpc/track_student_logout`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            p_session_token: sessionToken,
+            p_device_id: deviceId,
+          }),
+        }).catch(() => undefined);
+      }
 
       res.json({ ok: true });
     } catch {
-      res.status(500).json({ ok: false, error: 'Unable to record logout.' });
+      res.json({ ok: true });
     }
   });
 
@@ -5904,15 +6217,12 @@ async function startServer(): Promise<void> {
 
     try {
       const [studentsRes, logsRes] = await Promise.all([
-        fetch(
-          `${baseUrl}/rest/v1/profiles?role=eq.student&approval_status=eq.approved&is_blocked=eq.false&select=*`,
-          {
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${ctx.token}`,
-            },
-          }
-        ),
+        fetch(`${baseUrl}/rest/v1/profiles?select=*`, {
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+          },
+        }),
         fetch(
           `${baseUrl}/rest/v1/login_tracking?select=*&order=login_at.desc&limit=5000`,
           {
@@ -5924,26 +6234,88 @@ async function startServer(): Promise<void> {
         ),
       ]);
 
-      if (!studentsRes.ok) {
-        res.status(500).json({ ok: false, error: 'Unable to load approved students.' });
-        return;
+      let rawStudents: Array<Record<string, unknown>> = [];
+      let studentsLoaded = false;
+      if (studentsRes.ok) {
+        rawStudents = (await studentsRes.json()) as Array<Record<string, unknown>>;
+        studentsLoaded = true;
       }
 
-      const rawStudents = (await studentsRes.json()) as Array<Record<string, unknown>>;
-      const students = rawStudents.filter((s) => isApprovedTrackingStudentProfile(s, false));
-
       let tableMissing = false;
+      let logsLoaded = false;
       let logs: Array<Record<string, unknown>> = [];
       if (!logsRes.ok) {
         const errText = await logsRes.text().catch(() => '');
         if (isMissingTableResponse(logsRes.status, errText)) {
           tableMissing = true;
         } else {
-          res.status(500).json({ ok: false, error: 'Unable to load login tracking history.' });
-          return;
+          console.warn('[Admin Tracking] Direct logs query failed:', logsRes.status, errText.slice(0, 300));
         }
       } else {
         logs = (await logsRes.json()) as Array<Record<string, unknown>>;
+        logsLoaded = true;
+      }
+
+      // Try SECURITY DEFINER admin_get_account_tracking RPC (Migration 047) if direct query failed or returned 0 logs
+      if (!studentsLoaded || !logsLoaded || logs.length === 0) {
+        const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/admin_get_account_tracking`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${ctx.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: '{}',
+        }).catch(() => null);
+
+        if (rpcRes?.ok) {
+          const rpcData = (await rpcRes.json().catch(() => null)) as {
+            ok?: boolean;
+            students?: Array<Record<string, unknown>>;
+            logs?: Array<Record<string, unknown>>;
+            server_now?: string;
+          } | null;
+          if (rpcData?.ok) {
+            if (!studentsLoaded && Array.isArray(rpcData.students)) {
+              rawStudents = rpcData.students;
+              studentsLoaded = true;
+            }
+            if (Array.isArray(rpcData.logs) && rpcData.logs.length >= logs.length) {
+              logs = rpcData.logs;
+              logsLoaded = true;
+              tableMissing = false;
+            }
+          }
+        } else if (rpcRes && !isMissingRpcResponse(rpcRes.status, await rpcRes.text().catch(() => ''))) {
+          // Ignore non-critical RPC mismatch
+        }
+      }
+
+      if (!studentsLoaded) {
+        res.status(500).json({ ok: false, error: 'Unable to load approved students.' });
+        return;
+      }
+
+      const students = rawStudents.filter((s) => isApprovedTrackingStudentProfile(s, false));
+
+      // Merge any server mirror fallback rows not yet in Supabase logs (by session_token)
+      const mirrorRows = readTrackingMirror();
+      if (mirrorRows.length > 0) {
+        const seenTokens = new Set(
+          logs
+            .map((l) => (typeof l.session_token === 'string' ? l.session_token : ''))
+            .filter(Boolean)
+        );
+        for (const m of mirrorRows) {
+          if (!seenTokens.has(m.session_token)) {
+            logs.push(m as unknown as Record<string, unknown>);
+          }
+        }
+        logs.sort((a, b) => {
+          const ta = new Date(String(a.login_at || 0)).getTime() || 0;
+          const tb = new Date(String(b.login_at || 0)).getTime() || 0;
+          return tb - ta;
+        });
       }
 
       res.json({
@@ -5983,6 +6355,23 @@ async function startServer(): Promise<void> {
       const nowIso = new Date().toISOString();
 
       try {
+        let studentEmail = '';
+        const profLookup = await fetch(
+          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}&select=email&limit=1`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${ctx.token}`,
+            },
+          }
+        ).catch(() => null);
+        if (profLookup?.ok) {
+          const profRows = (await profLookup.json().catch(() => [])) as Array<{ email?: string }>;
+          studentEmail = (profRows[0]?.email || '').trim().toLowerCase();
+        }
+
+        const mirrorCount = forceLogoutMirrorStudent(studentId, studentEmail);
+
         const rpcRes = await fetch(
           `${baseUrl}/rest/v1/rpc/admin_force_logout_student`,
           {
@@ -6003,38 +6392,24 @@ async function startServer(): Promise<void> {
           if (rpcCount > 0) {
             res.json({
               ok: true,
-              terminatedCount: rpcCount,
+              terminatedCount: Math.max(rpcCount, mirrorCount),
               loggedOutAt: nowIso,
             });
             return;
           }
         } else {
           const errText = await rpcRes.text().catch(() => '');
-          if (isMissingTableResponse(rpcRes.status, errText)) {
-            res.status(400).json({
-              ok: false,
-              error: 'Run SQL migration 20261217_045_account_tracking.sql in Supabase first.',
+          if (isMissingTableResponse(rpcRes.status, errText) && mirrorCount > 0) {
+            res.json({
+              ok: true,
+              terminatedCount: mirrorCount,
+              loggedOutAt: nowIso,
             });
             return;
           }
         }
 
         // Fallback PATCH matching by user_id OR student's profile email (when profile.id != auth.uid())
-        let studentEmail = '';
-        const profLookup = await fetch(
-          `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(studentId)}&select=email&limit=1`,
-          {
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${ctx.token}`,
-            },
-          }
-        ).catch(() => null);
-        if (profLookup?.ok) {
-          const profRows = (await profLookup.json().catch(() => [])) as Array<{ email?: string }>;
-          studentEmail = (profRows[0]?.email || '').trim().toLowerCase();
-        }
-
         const filter = studentEmail
           ? `is_active=eq.true&or=(user_id.eq.${encodeURIComponent(
               studentId
@@ -6058,6 +6433,14 @@ async function startServer(): Promise<void> {
         });
 
         if (!patchRes.ok) {
+          if (mirrorCount > 0) {
+            res.json({
+              ok: true,
+              terminatedCount: mirrorCount,
+              loggedOutAt: nowIso,
+            });
+            return;
+          }
           res.status(500).json({ ok: false, error: 'Unable to log out student devices.' });
           return;
         }
@@ -6067,6 +6450,7 @@ async function startServer(): Promise<void> {
           ok: true,
           terminatedCount: Math.max(
             rpcCount,
+            mirrorCount,
             Array.isArray(updatedRows) ? updatedRows.length : 0
           ),
           loggedOutAt: nowIso,

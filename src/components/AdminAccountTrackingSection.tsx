@@ -74,6 +74,7 @@ export default function AdminAccountTrackingSection({
     text: string;
   } | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -93,8 +94,13 @@ export default function AdminAccountTrackingSection({
       setLogs(res.logs);
       setTableMissing(Boolean(res.tableMissing));
       setError(null);
-      setLastUpdatedAt(res.serverNow || new Date().toISOString());
-      setNowTick(Date.now());
+      const localNow = Date.now();
+      const parsedServerNow = res.serverNow ? new Date(res.serverNow).getTime() : NaN;
+      if (Number.isFinite(parsedServerNow)) {
+        setServerClockOffsetMs(parsedServerNow - localNow);
+      }
+      setLastUpdatedAt(res.serverNow || new Date(localNow).toISOString());
+      setNowTick(localNow);
     } else if (res.error) {
       setError(res.error);
     }
@@ -125,9 +131,11 @@ export default function AdminAccountTrackingSection({
     };
   }, [isAdmin, loadTracking]);
 
+  const effectiveNowMs = nowTick + serverClockOffsetMs;
+
   const allAccounts = useMemo(
-    () => buildTrackedAccountSummaries(students, logs, nowTick),
-    [students, logs, nowTick]
+    () => buildTrackedAccountSummaries(students, logs, effectiveNowMs),
+    [students, logs, effectiveNowMs]
   );
 
   // Keep open Full History modal synchronized with live updates
@@ -407,9 +415,9 @@ export default function AdminAccountTrackingSection({
           <div>
             <strong>Database setup required:</strong> Please run migration{' '}
             <code className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 font-mono text-[11px]">
-              supabase/migrations/20261217_045_account_tracking.sql
+              supabase/migrations/20261218_047_account_tracking_complete_fix.sql
             </code>{' '}
-            in your Supabase SQL Editor to start storing live login/logout history in{' '}
+            in your Supabase SQL Editor to store permanent login/logout history in{' '}
             <code className="font-mono text-[11px]">login_tracking</code>.
           </div>
         </div>
@@ -821,7 +829,7 @@ export default function AdminAccountTrackingSection({
                   </thead>
                   <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
                     {activeHistoryAccount.allLogs.map((log, idx) => {
-                      const online = isTrackingRowOnlineNow(log, nowTick);
+                      const online = isTrackingRowOnlineNow(log, effectiveNowMs);
                       const mismatch = activeHistoryAccount.hasIpOrLocationMismatch;
                       return (
                         <tr

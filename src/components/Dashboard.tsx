@@ -108,6 +108,10 @@ const UniversalPublishModal = lazyWithRetry(() => import('./UniversalPublishModa
 import LicenseTab from './LicenseTab';
 const AdminLicensePanel = lazyWithRetry(() => import('./AdminLicensePanel'));
 import {
+  ensureOrHeartbeatStudentTracking,
+  getActiveTrackingSession,
+} from '../lib/accountTracking';
+import {
   DEFAULT_LICENSE_VALID_TILL,
   fetchMyLicense,
   fetchAdminStudentLicenses,
@@ -586,7 +590,10 @@ export default function Dashboard(props: DashboardProps) {
     if (activeTab !== 'subjects' || !selectedSubjectId) {
       setMcqFullTestMode(false);
     }
-  }, [activeTab, selectedSubjectId]);
+    if (!isAdmin && student && !getActiveTrackingSession()) {
+      void ensureOrHeartbeatStudentTracking(student);
+    }
+  }, [activeTab, selectedSubjectId, isAdmin, student]);
 
   // Background warmup for My Subjects (Change 2: instant subject open without loading stall)
   useEffect(() => {
