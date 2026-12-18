@@ -1219,7 +1219,8 @@ async function startServer(): Promise<void> {
         role === 'student' &&
         status === 'approved' &&
         !isBlocked &&
-        licenseStatus === 'activated';
+        licenseStatus !== 'deactivated' &&
+        licenseStatus !== 'awaiting';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
@@ -1251,6 +1252,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Disposition', 'inline');
       res.setHeader('Cache-Control', 'no-store, private');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Robots-Tag', 'noindex, noarchive, nosnippet');
       if (contentLength) {
         res.setHeader('X-Media-Length', contentLength);
         res.setHeader('Content-Length', contentLength);
@@ -1378,7 +1380,8 @@ async function startServer(): Promise<void> {
         role === 'student' &&
         status === 'approved' &&
         !isBlocked &&
-        licenseStatus === 'activated';
+        licenseStatus !== 'deactivated' &&
+        licenseStatus !== 'awaiting';
       if (!profile || (!isAdminRole && !isApprovedStudent)) {
         res.status(403).json({ error: 'Access denied' });
         return;
@@ -1410,6 +1413,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Disposition', 'inline');
       res.setHeader('Cache-Control', 'no-store, private');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Robots-Tag', 'noindex, noarchive, nosnippet');
       if (contentLength) {
         res.setHeader('X-Media-Length', contentLength);
         res.setHeader('Content-Length', contentLength);

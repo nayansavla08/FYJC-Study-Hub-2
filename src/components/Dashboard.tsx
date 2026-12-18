@@ -318,6 +318,7 @@ import {
 import {
   parseContentWithLink,
   sanitizeExternalUrl,
+  sanitizeStudentExternalUrl,
   validateExternalUrlInput,
 } from '../lib/urlUtils';
 import {
@@ -1235,6 +1236,30 @@ export default function Dashboard(props: DashboardProps) {
       active = false;
       unsub();
     };
+  }, []);
+
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(
+        () => {
+          void import('./PdfViewerModal');
+        },
+        { timeout: 2200 }
+      );
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleId);
+        }
+      };
+    }
+    const timer = window.setTimeout(() => {
+      void import('./PdfViewerModal');
+    }, 1000);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -3577,18 +3602,19 @@ export default function Dashboard(props: DashboardProps) {
   }, []);
 
   const handleOpenHubFile = useCallback(
-    async (filePath: string, title: string, storageBucket?: string) => {
-      const res = await getHubFileViewUrl(filePath, storageBucket);
-      const safeUrl = sanitizePdfViewUrl(res.url) || '';
+    (filePath: string, title: string, storageBucket?: string) => {
+      let attempt = 0;
       setViewingHubFile({
         title: isAdmin ? title : stripPdfExtension(title) || 'Document',
-        url: safeUrl,
+        url: '',
         onRetryUrl: async () => {
-          const retryRes = await getHubFileViewUrl(filePath, storageBucket, {
-            bypassCache: true,
-            preferBlob: true,
-          });
-          return sanitizePdfViewUrl(retryRes.url);
+          attempt += 1;
+          const res = await getHubFileViewUrl(
+            filePath,
+            storageBucket,
+            attempt > 1 ? { bypassCache: true, preferBlob: true } : undefined
+          );
+          return sanitizePdfViewUrl(res.url);
         },
       });
     },
@@ -7010,7 +7036,7 @@ export default function Dashboard(props: DashboardProps) {
                         {evsInstructionItems.length > 0 && (
                           <div className="space-y-2.5">
                             {evsInstructionItems.map((item) => {
-                              const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                              const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, false);
                               const cleanTitle =
                                 stripPdfExtension(item.display_title || item.title) ||
                                 'EVS Guidelines';
@@ -7302,7 +7328,7 @@ export default function Dashboard(props: DashboardProps) {
                     ) : (
                       <div className="space-y-2.5">
                         {evsInstructionItems.map((item) => {
-                          const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                          const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, true);
                           return (
                             <div
                               key={item.id}
@@ -11772,7 +11798,16 @@ export default function Dashboard(props: DashboardProps) {
 
       {/* In-App Hub File / PDF Viewer Modal (95% Viewport + Fallback, Zero New Tab) */}
       {viewingHubFile && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 text-white text-sm font-semibold">
+              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
+                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                <span>Loading PDF...</span>
+              </div>
+            </div>
+          }
+        >
           <PdfViewerModal
             title={viewingHubFile.title}
             url={viewingHubFile.url}

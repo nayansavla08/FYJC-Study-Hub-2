@@ -55,7 +55,8 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
 }: PdfCanvasPageProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2);
+  const hasBitmapRef = useRef(false);
+  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 3);
   const [rendered, setRendered] = useState(false);
   const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
 
@@ -67,7 +68,7 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
     [onRegisterNode, pageNumber]
   );
 
-  // Windowed lazy observation so 50+ MB multi-page PDFs never exhaust mobile/WebView memory
+  // Windowed lazy observation so large multi-page PDFs scroll smoothly across mobile, tablet & desktop
   useEffect(() => {
     const node = wrapperRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
@@ -83,7 +84,7 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
       },
       {
         root: scrollRoot,
-        rootMargin: '450px 0px',
+        rootMargin: '750px 0px',
       }
     );
 
@@ -91,15 +92,32 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
     return () => observer.disconnect();
   }, [scrollRoot]);
 
+  // Clear offscreen canvas bitmap when leaving the viewport window or on unmount
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!isNearViewport) {
-      // Release offscreen canvas bitmap when far out of view
+      hasBitmapRef.current = false;
       setRendered(false);
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
       }
+    }
+  }, [isNearViewport]);
+
+  useEffect(() => {
+    return () => {
+      const canvas = canvasRef.current;
+      hasBitmapRef.current = false;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isNearViewport) {
       return;
     }
 
@@ -107,7 +125,9 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
     let renderTask: { cancel: () => void } | null = null;
 
     const renderPage = async () => {
-      setRendered(false);
+      if (!hasBitmapRef.current) {
+        setRendered(false);
+      }
       try {
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
@@ -137,19 +157,32 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
         const effectiveDpr = Math.max(1, baseDpr * pixelCapRatio);
         const renderViewport = page.getViewport({ scale: cssScale * effectiveDpr });
 
-        targetCanvas.width = Math.max(1, Math.floor(renderViewport.width));
-        targetCanvas.height = Math.max(1, Math.floor(renderViewport.height));
-        targetCanvas.style.width = `${Math.floor(cssViewport.width)}px`;
-        targetCanvas.style.height = `${Math.floor(cssViewport.height)}px`;
+        const nextWidth = Math.max(1, Math.floor(renderViewport.width));
+        const nextHeight = Math.max(1, Math.floor(renderViewport.height));
+        const nextCssWidth = `${Math.floor(cssViewport.width)}px`;
+        const nextCssHeight = `${Math.floor(cssViewport.height)}px`;
 
-        const ctx = targetCanvas.getContext('2d');
+        // Double-buffer into a scratch canvas when re-rendering zoom so the user never sees a blank flash
+        const shouldDoubleBuffer = hasBitmapRef.current;
+        const drawCanvas = shouldDoubleBuffer
+          ? document.createElement('canvas')
+          : targetCanvas;
+
+        drawCanvas.width = nextWidth;
+        drawCanvas.height = nextHeight;
+        if (!shouldDoubleBuffer) {
+          drawCanvas.style.width = nextCssWidth;
+          drawCanvas.style.height = nextCssHeight;
+        }
+
+        const ctx = drawCanvas.getContext('2d');
         if (!ctx) return;
 
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+        ctx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
 
         const task = page.render({
-          canvas: targetCanvas,
+          canvas: drawCanvas,
           canvasContext: ctx,
           viewport: renderViewport,
         });
@@ -157,7 +190,23 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
         await task.promise;
 
         if (!cancelled) {
+          if (shouldDoubleBuffer) {
+            targetCanvas.width = nextWidth;
+            targetCanvas.height = nextHeight;
+            targetCanvas.style.width = nextCssWidth;
+            targetCanvas.style.height = nextCssHeight;
+            const targetCtx = targetCanvas.getContext('2d');
+            if (targetCtx) {
+              targetCtx.drawImage(drawCanvas, 0, 0);
+            }
+            drawCanvas.width = 0;
+            drawCanvas.height = 0;
+          }
+          hasBitmapRef.current = true;
           setRendered(true);
+        } else if (shouldDoubleBuffer) {
+          drawCanvas.width = 0;
+          drawCanvas.height = 0;
         }
       } catch {
         // Ignore cancelled renders on zoom/scroll/unmount
@@ -172,10 +221,6 @@ const PdfCanvasPage = memo(function PdfCanvasPage({
         renderTask?.cancel();
       } catch {
         // Ignore cancellation errors
-      }
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
       }
     };
   }, [pdfDoc, pageNumber, targetWidth, isNearViewport]);
@@ -249,6 +294,7 @@ export default function PdfViewerModal({
   const pageNodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const onRetryUrlRef = useRef(onRetryUrl);
   onRetryUrlRef.current = onRetryUrl;
+  const initialResolveAttemptedRef = useRef(false);
   const autoRecoveryAttemptedRef = useRef(false);
 
   const [activeUrl, setActiveUrl] = useState(url);
@@ -256,7 +302,10 @@ export default function PdfViewerModal({
   const [retryNonce, setRetryNonce] = useState(0);
   const [retrying, setRetrying] = useState(false);
 
-  const [containerWidth, setContainerWidth] = useState<number>(800);
+  const [containerWidth, setContainerWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 800;
+    return Math.max(260, Math.min(840, window.innerWidth - 40));
+  });
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -292,6 +341,7 @@ export default function PdfViewerModal({
   }, []);
 
   useEffect(() => {
+    initialResolveAttemptedRef.current = false;
     autoRecoveryAttemptedRef.current = false;
     setActiveUrl(url);
     setDetectedImageUrl(null);
@@ -374,18 +424,38 @@ export default function PdfViewerModal({
     return () => window.removeEventListener('resize', updateWidth);
   }, [isFullscreen]);
 
-  // Student-only strict Print, Save, Copy, Drag & Right-Click Protection
+  // Escape key close for all users (when not in native fullscreen) + Student-only strict Print, Save, Copy, Drag & Right-Click Protection
   useEffect(() => {
-    if (isAdmin) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.fullscreenElement) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+
+    if (isAdmin) {
+      return () => {
+        window.removeEventListener('keydown', handleEsc);
+      };
+    }
 
     document.body.classList.add('student-pdf-secure-print');
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
+      const rawKey = typeof e.key === 'string' ? e.key : '';
+      const key = rawKey.toLowerCase();
+      const code = typeof e.code === 'string' ? e.code : '';
       const hasModifier = e.ctrlKey || e.metaKey;
       const isDevToolsShortcut =
-        e.key === 'F12' ||
-        (hasModifier && e.shiftKey && (key === 'i' || key === 'j' || key === 'c'));
+        rawKey === 'F12' ||
+        code === 'F12' ||
+        (e.ctrlKey &&
+          e.shiftKey &&
+          !e.altKey &&
+          (key === 'i' || key === 'j' || key === 'c' || key === 'k' || key === 's')) ||
+        (e.metaKey &&
+          e.altKey &&
+          (key === 'i' || key === 'j' || key === 'c' || key === 'k' || key === 'u'));
       const isBlockedShortcut =
         (hasModifier &&
           (key === 'p' ||
@@ -394,7 +464,7 @@ export default function PdfViewerModal({
             key === 'c' ||
             key === 'x' ||
             key === 'a')) ||
-        e.key === 'PrintScreen' ||
+        rawKey === 'PrintScreen' ||
         isDevToolsShortcut;
 
       if (isBlockedShortcut) {
@@ -439,6 +509,7 @@ export default function PdfViewerModal({
     window.addEventListener('afterprint', handleAfterPrint);
 
     return () => {
+      window.removeEventListener('keydown', handleEsc);
       document.body.classList.remove('student-pdf-secure-print');
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
       window.removeEventListener('contextmenu', handleContextMenu, { capture: true });
@@ -449,7 +520,7 @@ export default function PdfViewerModal({
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
     };
-  }, [isAdmin, triggerProtectedNotice]);
+  }, [isAdmin, onClose, triggerProtectedNotice]);
 
   // Load PDF document in-app via cross-browser legacy pdfjsClient + silent authenticated blob auto-recovery
   useEffect(() => {
@@ -473,9 +544,9 @@ export default function PdfViewerModal({
 
       let urlToLoad = safeDirectUrl;
 
-      // If opened with an empty initial URL, try resolving via onRetryUrl automatically first
-      if (!urlToLoad && onRetryUrlRef.current && !autoRecoveryAttemptedRef.current) {
-        autoRecoveryAttemptedRef.current = true;
+      // If opened immediately with an empty initial URL, resolve via onRetryUrl while spinner displays
+      if (!urlToLoad && onRetryUrlRef.current && !initialResolveAttemptedRef.current) {
+        initialResolveAttemptedRef.current = true;
         try {
           const recovered = sanitizePdfViewUrl(await onRetryUrlRef.current());
           if (cancelled) return;
@@ -720,7 +791,7 @@ export default function PdfViewerModal({
           className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[60] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#0F172A]/95 text-white border border-white/20 shadow-xl text-[12.5px] font-bold tracking-wide"
         >
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>This content is protected</span>
+          <span>This action is not allowed.</span>
         </div>
       )}
       <div

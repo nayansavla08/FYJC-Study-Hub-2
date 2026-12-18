@@ -64,6 +64,40 @@ export function parseContentWithLink(raw?: string | null): {
   };
 }
 
+export function isRestrictedPdfOrStorageUrl(raw?: string | null): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('blob:') || lower.startsWith('pdfmem:')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.toLowerCase();
+    if (pathname.includes('/storage/v1/object/')) {
+      return true;
+    }
+    if (pathname.endsWith('.pdf')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return lower.includes('/storage/v1/object/') || /\.pdf(\?|$)/i.test(lower);
+  }
+}
+
+export function sanitizeStudentExternalUrl(
+  raw?: string | null,
+  isAdmin = false
+): string {
+  const safe = sanitizeExternalUrl(raw);
+  if (!safe) return '';
+  if (!isAdmin && isRestrictedPdfOrStorageUrl(safe)) {
+    return '';
+  }
+  return safe;
+}
+
 export function buildContentWithLink(
   content?: string | null,
   linkUrl?: string | null

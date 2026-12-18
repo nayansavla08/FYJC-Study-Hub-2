@@ -56,9 +56,9 @@ import {
   savePdfOrder,
   subscribePdfOrder,
 } from '../lib/pdfOrder';
-import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
+import { sanitizeStudentExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import PdfViewerModal from './PdfViewerModal';
-import { validatePdfFile } from '../lib/pdfUtils';
+import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 const PAGE_SIZE = 9;
 
@@ -570,9 +570,9 @@ export default function PyqSubTabsSection({
         (it) =>
           !it.filePath ||
           Boolean(stripRichText(it.noteHtml)) ||
-          Boolean(sanitizeExternalUrl(it.linkUrl))
+          Boolean(sanitizeStudentExternalUrl(it.linkUrl, isAdmin))
       ),
-    [currentItems]
+    [currentItems, isAdmin]
   );
 
   const rawPdfItems = useMemo(
@@ -879,26 +879,23 @@ export default function PyqSubTabsSection({
     });
   };
 
-  const handleViewItem = useCallback(async (item: PyqSubTabItem) => {
+  const handleViewItem = useCallback((item: PyqSubTabItem) => {
     setErrorMsg(null);
     if (!item.filePath) {
       setViewingNoteItem(item);
       return;
     }
-    const res = await getPyqItemViewUrl(item);
-    if (!res.url) {
-      setErrorMsg(res.error || 'Unable to open PDF.');
-      return;
-    }
+    let attempt = 0;
     setViewingPdf({
       title: formatPyqDisplayTitle(item),
-      url: res.url,
+      url: '',
       onRetryUrl: async () => {
-        const retry = await getPyqItemViewUrl(item, {
-          bypassCache: true,
-          preferBlob: true,
-        });
-        return retry.url;
+        attempt += 1;
+        const res = await getPyqItemViewUrl(
+          item,
+          attempt > 1 ? { bypassCache: true, preferBlob: true } : undefined
+        );
+        return sanitizePdfViewUrl(res.url);
       },
     });
   }, []);
@@ -1670,7 +1667,7 @@ export default function PyqSubTabsSection({
             {infoItems.length > 0 && (
               <div className="space-y-2.5">
                 {infoItems.map((item) => {
-                  const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                  const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, isAdmin);
                   const displayTitle = formatPyqDisplayTitle(item);
                   return (
                     <div
@@ -2090,7 +2087,16 @@ export default function PyqSubTabsSection({
 
       {/* In-App PDF Viewer Modal */}
       {viewingPdf && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 text-white text-sm font-semibold">
+              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
+                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                <span>Loading PDF...</span>
+              </div>
+            </div>
+          }
+        >
           <PdfViewerModal
             title={viewingPdf.title}
             url={viewingPdf.url}

@@ -152,6 +152,16 @@ interface CachedResolvedUrl {
 const resolvedUrlCache = new Map<string, CachedResolvedUrl>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 60;
+let streamProxyUnavailable = false;
+
+interface ResolvedPdfViewResult {
+  url: string | null;
+  bucket?: string;
+  isImage?: boolean;
+  error?: string;
+}
+
+const inFlightResolveRequests = new Map<string, Promise<ResolvedPdfViewResult>>();
 
 function setUrlCacheEntry(key: string, entry: CachedResolvedUrl): void {
   if (resolvedUrlCache.size >= MAX_CACHE_ENTRIES && !resolvedUrlCache.has(key)) {
@@ -186,6 +196,7 @@ export function clearCachedPdfUrl(filePath?: string): void {
     }
     resolvedUrlCache.clear();
     pdfMemoryStore.clear();
+    inFlightResolveRequests.clear();
     return;
   }
   const norm = filePath.trim().replace(/^\/+/, '');
@@ -486,46 +497,159 @@ export async function resolveReliableStorageViewUrl(params: {
     }
   }
 
-  // If this is a non-Supabase external HTTPS URL, verify and return it (when not view-only storage object)
-  if (!isViewOnly && parsed.directExternalUrl && parsed.pathVariants.length === 0) {
-    const ok = await probeUrlAccessible(parsed.directExternalUrl, isPdfPath(trimmedInput));
-    if (ok) {
-      setUrlCacheEntry(cacheKey, {
-        url: parsed.directExternalUrl,
-        isImage: isImagePath(trimmedInput),
-        isBlob: false,
-        expiresAt: Date.now() + CACHE_TTL_MS,
-      });
-      return {
-        url: parsed.directExternalUrl,
-        isImage: isImagePath(trimmedInput),
-      };
-    }
+  const requestDedupKey = `${cacheKey}::${bypassCache ? '1' : '0'}::${preferBlob ? '1' : '0'}`;
+  const existingRequest = inFlightResolveRequests.get(requestDedupKey);
+  if (existingRequest) {
+    return existingRequest;
   }
 
-  await ensureFreshSessionForStorage(client);
+  const runResolve = async (): Promise<ResolvedPdfViewResult> => {
+    // If this is a non-Supabase external HTTPS URL, verify and return it (when not view-only storage object)
+    if (!isViewOnly && parsed.directExternalUrl && parsed.pathVariants.length === 0) {
+      const ok = await probeUrlAccessible(parsed.directExternalUrl, isPdfPath(trimmedInput));
+      if (ok) {
+        setUrlCacheEntry(cacheKey, {
+          url: parsed.directExternalUrl,
+          isImage: isImagePath(trimmedInput),
+          isBlob: false,
+          expiresAt: Date.now() + CACHE_TTL_MS,
+        });
+        return {
+          url: parsed.directExternalUrl,
+          isImage: isImagePath(trimmedInput),
+        };
+      }
+    }
 
-  const tryStreamProxyMemory = async (): Promise<{
-    url: string;
-    bucket: string;
-    isImage: boolean;
-  } | null> => {
-    try {
-      const { data: sessionData } = await client.auth.getSession();
-      const token = sessionData?.session?.access_token;
-      if (!token) return null;
+    await ensureFreshSessionForStorage(client);
 
+    const tryStreamProxyMemory = async (): Promise<{
+      url: string;
+      bucket: string;
+      isImage: boolean;
+    } | null> => {
+      if (streamProxyUnavailable) return null;
+      try {
+        const { data: sessionData } = await client.auth.getSession();
+        const token = sessionData?.session?.access_token;
+        if (!token) return null;
+
+        for (const bucket of buckets) {
+          for (const pathVariant of parsed.pathVariants) {
+            try {
+              const resp = await fetch('/api/classroom/stream-chunk', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ bucket, path: pathVariant }),
+              });
+              const respContentType = (resp.headers.get('content-type') || '').toLowerCase();
+              if (
+                resp.status === 404 ||
+                resp.status === 405 ||
+                resp.status === 503 ||
+                respContentType.includes('text/html')
+              ) {
+                streamProxyUnavailable = true;
+                return null;
+              }
+              if (!resp.ok) continue;
+              const blob = await resp.blob();
+              if (!blob || blob.size <= 0) continue;
+              const checked = await classifyBlob(blob, pathVariant);
+              if (!checked.valid) continue;
+              const arrBuf = await checked.normalizedBlob.arrayBuffer();
+              const memToken = registerPdfMemoryBytes(
+                new Uint8Array(arrBuf),
+                checked.normalizedBlob.type || (checked.isImage ? 'image/png' : 'application/pdf'),
+                checked.isImage,
+                cacheKey
+              );
+              setUrlCacheEntry(cacheKey, {
+                url: memToken,
+                bucket,
+                isImage: checked.isImage,
+                isBlob: false,
+                viewOnly: true,
+                expiresAt: Date.now() + CACHE_TTL_MS,
+              });
+              return { url: memToken, bucket, isImage: checked.isImage };
+            } catch {
+              // Try next variant / fallback
+            }
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+      return null;
+    };
+
+    const tryAuthenticatedDownload = async (asMemoryToken: boolean): Promise<{
+      url: string;
+      bucket: string;
+      isImage: boolean;
+    } | null> => {
       for (const bucket of buckets) {
         for (const pathVariant of parsed.pathVariants) {
           try {
-            const resp = await fetch('/api/classroom/stream-chunk', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ bucket, path: pathVariant }),
-            });
+            const { data: blob, error: dlErr } = await client.storage
+              .from(bucket)
+              .download(pathVariant);
+            if (!dlErr && blob && blob.size > 0) {
+              const checked = await classifyBlob(blob, pathVariant);
+              if (!checked.valid) continue;
+              if (asMemoryToken) {
+                const arrBuf = await checked.normalizedBlob.arrayBuffer();
+                const memToken = registerPdfMemoryBytes(
+                  new Uint8Array(arrBuf),
+                  checked.normalizedBlob.type || (checked.isImage ? 'image/png' : 'application/pdf'),
+                  checked.isImage,
+                  cacheKey
+                );
+                setUrlCacheEntry(cacheKey, {
+                  url: memToken,
+                  bucket,
+                  isImage: checked.isImage,
+                  isBlob: false,
+                  viewOnly: true,
+                  expiresAt: Date.now() + CACHE_TTL_MS,
+                });
+                return { url: memToken, bucket, isImage: checked.isImage };
+              }
+              const objectUrl = URL.createObjectURL(checked.normalizedBlob);
+              setUrlCacheEntry(cacheKey, {
+                url: objectUrl,
+                bucket,
+                isImage: checked.isImage,
+                isBlob: true,
+                expiresAt: Date.now() + CACHE_TTL_MS,
+              });
+              return { url: objectUrl, bucket, isImage: checked.isImage };
+            }
+          } catch {
+            // Try next pathVariant / bucket
+          }
+        }
+      }
+      return null;
+    };
+
+    const tryShortLivedSignedDownloadMemory = async (): Promise<{
+      url: string;
+      bucket: string;
+      isImage: boolean;
+    } | null> => {
+      for (const bucket of buckets) {
+        for (const pathVariant of parsed.pathVariants) {
+          try {
+            const { data: signedData } = await client.storage
+              .from(bucket)
+              .createSignedUrl(pathVariant, 90);
+            if (!signedData?.signedUrl) continue;
+            const resp = await fetch(signedData.signedUrl, { cache: 'no-store' });
             if (!resp.ok) continue;
             const blob = await resp.blob();
             if (!blob || blob.size <= 0) continue;
@@ -548,85 +672,34 @@ export async function resolveReliableStorageViewUrl(params: {
             });
             return { url: memToken, bucket, isImage: checked.isImage };
           } catch {
-            // Try next variant / fallback
+            // Try next pathVariant / bucket
           }
         }
       }
-    } catch {
-      // Fallback below
-    }
-    return null;
-  };
-
-  const tryAuthenticatedDownload = async (asMemoryToken: boolean): Promise<{
-    url: string;
-    bucket: string;
-    isImage: boolean;
-  } | null> => {
-    for (const bucket of buckets) {
-      for (const pathVariant of parsed.pathVariants) {
-        try {
-          const { data: blob, error: dlErr } = await client.storage
-            .from(bucket)
-            .download(pathVariant);
-          if (!dlErr && blob && blob.size > 0) {
-            const checked = await classifyBlob(blob, pathVariant);
-            if (!checked.valid) continue;
-            if (asMemoryToken) {
-              const arrBuf = await checked.normalizedBlob.arrayBuffer();
-              const memToken = registerPdfMemoryBytes(
-                new Uint8Array(arrBuf),
-                checked.normalizedBlob.type || (checked.isImage ? 'image/png' : 'application/pdf'),
-                checked.isImage,
-                cacheKey
-              );
-              setUrlCacheEntry(cacheKey, {
-                url: memToken,
-                bucket,
-                isImage: checked.isImage,
-                isBlob: false,
-                viewOnly: true,
-                expiresAt: Date.now() + CACHE_TTL_MS,
-              });
-              return { url: memToken, bucket, isImage: checked.isImage };
-            }
-            const objectUrl = URL.createObjectURL(checked.normalizedBlob);
-            setUrlCacheEntry(cacheKey, {
-              url: objectUrl,
-              bucket,
-              isImage: checked.isImage,
-              isBlob: true,
-              expiresAt: Date.now() + CACHE_TTL_MS,
-            });
-            return { url: objectUrl, bucket, isImage: checked.isImage };
-          }
-        } catch {
-          // Try next pathVariant / bucket
-        }
-      }
-    }
-    return null;
-  };
-
-  // STRICT VIEW-ONLY STUDENT PATH:
-  // Never expose signed URLs, public URLs, or persistent blob URLs to students.
-  // Always stream opaque bytes into in-memory pdfmem:// store for PDF.js / Canvas rendering only.
-  if (isViewOnly) {
-    if (!preferBlob) {
-      const streamed = await tryStreamProxyMemory();
-      if (streamed) return streamed;
-    }
-    const memDownload = await tryAuthenticatedDownload(true);
-    if (memDownload) return memDownload;
-    if (preferBlob) {
-      const streamed = await tryStreamProxyMemory();
-      if (streamed) return streamed;
-    }
-    return {
-      url: null,
-      error: 'Unable to open PDF. Please try again or contact Admin.',
+      return null;
     };
-  }
+
+    // STRICT VIEW-ONLY STUDENT PATH:
+    // Never expose signed URLs, public URLs, or persistent blob URLs to students.
+    // Always stream opaque bytes into in-memory pdfmem:// store for PDF.js / Canvas rendering only.
+    if (isViewOnly) {
+      if (!preferBlob) {
+        const streamed = await tryStreamProxyMemory();
+        if (streamed) return streamed;
+      }
+      const memDownload = await tryAuthenticatedDownload(true);
+      if (memDownload) return memDownload;
+      if (preferBlob) {
+        const streamed = await tryStreamProxyMemory();
+        if (streamed) return streamed;
+      }
+      const shortSignedMem = await tryShortLivedSignedDownloadMemory();
+      if (shortSignedMem) return shortSignedMem;
+      return {
+        url: null,
+        error: 'Unable to open PDF. Please try again or contact Admin.',
+      };
+    }
 
   // Admin path: preferBlob forces authenticated binary download first
   if (preferBlob) {
@@ -702,8 +775,15 @@ export async function resolveReliableStorageViewUrl(params: {
     }
   }
 
-  return {
-    url: null,
-    error: 'Unable to open PDF. Please try again or contact Admin.',
+    return {
+      url: null,
+      error: 'Unable to open PDF. Please try again or contact Admin.',
+    };
   };
+
+  const promise = runResolve().finally(() => {
+    inFlightResolveRequests.delete(requestDedupKey);
+  });
+  inFlightResolveRequests.set(requestDedupKey, promise);
+  return promise;
 }

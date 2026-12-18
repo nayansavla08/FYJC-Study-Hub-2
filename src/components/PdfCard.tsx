@@ -11,7 +11,7 @@ import {
   GripVertical,
 } from 'lucide-react';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
-import { sanitizeExternalUrl } from '../lib/urlUtils';
+import { sanitizeStudentExternalUrl } from '../lib/urlUtils';
 import { EditableButtonControl } from './EditableButtonLabel';
 
 let pdfClientPromise: Promise<typeof import('../lib/pdfjsClient')> | null = null;
@@ -251,7 +251,7 @@ function PdfCardBase({
   const resolvedPrefix =
     buttonIdPrefix ||
     `pdf_${(resolvedPdfId || cleanLabel).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 120)}`;
-  const safeExternalUrl = sanitizeExternalUrl(externalUrl);
+  const safeExternalUrl = sanitizeStudentExternalUrl(externalUrl, isAdmin);
 
   const resolveUrlRef = useRef(resolveUrl);
   resolveUrlRef.current = resolveUrl;

@@ -99,7 +99,7 @@ import {
   sortSamplePapersDefault,
   subscribePdfOrder,
 } from '../lib/pdfOrder';
-import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
+import { sanitizeStudentExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import { createApprovedAnnouncement } from '../lib/announcements';
 import { saveContentDraft, uploadDraftFile } from '../lib/drafts';
 import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
@@ -1048,19 +1048,19 @@ export default function SubjectDetailView({
     });
   }, []);
 
-  const handleViewPaper = useCallback(async (paper: SubjectPaper) => {
+  const handleViewPaper = useCallback((paper: SubjectPaper) => {
     setPaperError(null);
-    const res = await getPaperViewUrl(paper);
-    const safeUrl = sanitizePdfViewUrl(res.url) || '';
+    let attempt = 0;
     setViewingPaper({
       title: paper.year ? `${paper.title} (${paper.year})` : paper.title,
-      url: safeUrl,
+      url: '',
       onRetryUrl: async () => {
-        const retryRes = await getPaperViewUrl(paper, {
-          bypassCache: true,
-          preferBlob: true,
-        });
-        return sanitizePdfViewUrl(retryRes.url);
+        attempt += 1;
+        const res = await getPaperViewUrl(
+          paper,
+          attempt > 1 ? { bypassCache: true, preferBlob: true } : undefined
+        );
+        return sanitizePdfViewUrl(res.url);
       },
     });
   }, []);
@@ -1271,24 +1271,24 @@ export default function SubjectDetailView({
   );
 
   const handleViewPortionFile = useCallback(
-    async (item: ExamPortionItem) => {
+    (item: ExamPortionItem) => {
       if (!item.file_path) return;
+      const targetPath = item.file_path;
       setPortionError(null);
-      const res = await getHubFileViewUrl(item.file_path, item.storage_bucket);
-      const safeUrl = sanitizePdfViewUrl(res.url) || '';
+      let attempt = 0;
       setViewingPaper({
         title: canManage
           ? item.file_name || item.display_title || stripPdfExtension(item.title)
           : item.display_title || stripPdfExtension(item.title),
-        url: safeUrl,
+        url: '',
         onRetryUrl: async () => {
-          if (!item.file_path) return null;
-          const retryRes = await getHubFileViewUrl(
-            item.file_path,
+          attempt += 1;
+          const res = await getHubFileViewUrl(
+            targetPath,
             item.storage_bucket,
-            { bypassCache: true, preferBlob: true }
+            attempt > 1 ? { bypassCache: true, preferBlob: true } : undefined
           );
-          return sanitizePdfViewUrl(retryRes.url);
+          return sanitizePdfViewUrl(res.url);
         },
       });
     },
@@ -1312,18 +1312,19 @@ export default function SubjectDetailView({
   );
 
   const handleOpenCustomTabPdf = useCallback(
-    async (filePath: string, title: string, storageBucket?: string) => {
-      const res = await getHubFileViewUrl(filePath, storageBucket);
-      const safeUrl = sanitizePdfViewUrl(res.url) || '';
+    (filePath: string, title: string, storageBucket?: string) => {
+      let attempt = 0;
       setViewingPaper({
         title: canManage ? title : stripPdfExtension(title) || 'Document',
-        url: safeUrl,
+        url: '',
         onRetryUrl: async () => {
-          const retryRes = await getHubFileViewUrl(filePath, storageBucket, {
-            bypassCache: true,
-            preferBlob: true,
-          });
-          return sanitizePdfViewUrl(retryRes.url);
+          attempt += 1;
+          const res = await getHubFileViewUrl(
+            filePath,
+            storageBucket,
+            attempt > 1 ? { bypassCache: true, preferBlob: true } : undefined
+          );
+          return sanitizePdfViewUrl(res.url);
         },
       });
     },
@@ -2923,7 +2924,7 @@ export default function SubjectDetailView({
                 {paperTextNotes.length > 0 && (
                   <div className="space-y-2.5">
                     {paperTextNotes.map((noteItem) => {
-                      const safeNoteLink = sanitizeExternalUrl(noteItem.linkUrl);
+                      const safeNoteLink = sanitizeStudentExternalUrl(noteItem.linkUrl, canManage);
                       return (
                         <div
                           key={noteItem.id}
@@ -3302,7 +3303,7 @@ export default function SubjectDetailView({
                 {evalTextPortions.length > 0 && (
                   <div className="space-y-2.5">
                     {evalTextPortions.map((item) => {
-                      const safeItemLink = sanitizeExternalUrl(item.linkUrl);
+                      const safeItemLink = sanitizeStudentExternalUrl(item.linkUrl, canManage);
                       return (
                         <div
                           key={`${item.id}-text`}
@@ -3614,7 +3615,16 @@ export default function SubjectDetailView({
 
       {/* In-App PDF Viewer Modal (95% Viewport + Fallback, Zero New Tab) */}
       {viewingPaper && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 text-white text-sm font-semibold">
+              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
+                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                <span>Loading PDF...</span>
+              </div>
+            </div>
+          }
+        >
           <PdfViewerModal
             title={viewingPaper.title}
             url={viewingPaper.url}

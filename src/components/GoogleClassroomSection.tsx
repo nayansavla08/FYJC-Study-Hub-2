@@ -59,10 +59,10 @@ import {
   savePdfOrder,
   subscribePdfOrder,
 } from '../lib/pdfOrder';
-import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
+import { sanitizeStudentExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import PdfViewerModal from './PdfViewerModal';
 import VideoPlayerModal from './VideoPlayerModal';
-import { validatePdfFile } from '../lib/pdfUtils';
+import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import { stripPdfExtension } from '../lib/subjectResources';
 import { formatCompressionSummary, formatFileSize } from '../lib/pdfCompressor';
 
@@ -228,7 +228,7 @@ const MemoClassroomVideoCard = memo(function MemoClassroomVideoCard({
 }: MemoVideoCardProps) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [thumbLoaded, setThumbLoaded] = useState<boolean>(!item.thumbnailPath);
-  const safeExternalUrl = sanitizeExternalUrl(item.linkUrl);
+  const safeExternalUrl = sanitizeStudentExternalUrl(item.linkUrl, isAdmin);
 
   useEffect(() => {
     let cancelled = false;
@@ -667,9 +667,9 @@ export default function GoogleClassroomSection({
         (item) =>
           !item.filePath ||
           Boolean(stripRichText(item.noteHtml || '')) ||
-          Boolean(sanitizeExternalUrl(item.linkUrl))
+          Boolean(sanitizeStudentExternalUrl(item.linkUrl, isAdmin))
       ),
-    [notesList]
+    [notesList, isAdmin]
   );
 
   const rawNotePdfItems = useMemo(
@@ -940,19 +940,19 @@ export default function GoogleClassroomSection({
     await loadData();
   };
 
-  const handleViewNote = useCallback(async (item: GoogleClassroomItem) => {
+  const handleViewNote = useCallback((item: GoogleClassroomItem) => {
     setErrorMsg(null);
-    const res = await getClassroomNoteViewUrl(item);
-    if (!res.url) {
-      setErrorMsg(res.error || 'Unable to open PDF note.');
-      return;
-    }
+    let attempt = 0;
     setViewingNote({
       title: item.title,
-      url: res.url,
+      url: '',
       onRetryUrl: async () => {
-        const retry = await getClassroomNoteViewUrl(item, { bypassCache: true });
-        return retry.url;
+        attempt += 1;
+        const res = await getClassroomNoteViewUrl(
+          item,
+          attempt > 1 ? { bypassCache: true } : undefined
+        );
+        return sanitizePdfViewUrl(res.url);
       },
     });
   }, []);
@@ -1810,7 +1810,7 @@ export default function GoogleClassroomSection({
             {noteInfoItems.length > 0 && (
               <div className="space-y-2.5">
                 {noteInfoItems.map((item) => {
-                  const safeUrl = sanitizeExternalUrl(item.linkUrl);
+                  const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, isAdmin);
                   return (
                     <div
                       key={`${item.id}-info`}
@@ -2251,7 +2251,16 @@ export default function GoogleClassroomSection({
 
       {/* Non-Downloadable In-App PDF Viewer Modal for Google Classroom Notes */}
       {viewingNote && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 text-white text-sm font-semibold">
+              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
+                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                <span>Loading PDF...</span>
+              </div>
+            </div>
+          }
+        >
           <PdfViewerModal
             title={viewingNote.title}
             url={viewingNote.url}
@@ -2265,7 +2274,16 @@ export default function GoogleClassroomSection({
 
       {/* Non-Downloadable Stream-Only In-App Video Player Modal */}
       {watchingVideo && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 text-white text-sm font-semibold">
+              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
+                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                <span>Loading Video...</span>
+              </div>
+            </div>
+          }
+        >
           <VideoPlayerModal
             item={watchingVideo}
             isAdmin={isAdmin}

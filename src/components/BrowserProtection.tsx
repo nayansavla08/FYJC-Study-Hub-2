@@ -5,8 +5,9 @@ interface BrowserProtectionProps {
   enabled?: boolean;
 }
 
-const WARNING_COOLDOWN_MS = 5000;
-const WARNING_VISIBLE_MS = 3500;
+const WARNING_COOLDOWN_MS = 1500;
+const WARNING_VISIBLE_MS = 2800;
+const BLOCKED_ACTION_MESSAGE = 'This action is not allowed.';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -40,7 +41,7 @@ export default function BrowserProtection({
       return;
     }
 
-    const showThrottledWarning = (message: string) => {
+    const showThrottledWarning = (message = BLOCKED_ACTION_MESSAGE) => {
       const now = Date.now();
       if (now - lastShownAtRef.current < WARNING_COOLDOWN_MS) {
         return;
@@ -67,7 +68,7 @@ export default function BrowserProtection({
         return;
       }
       e.preventDefault();
-      showThrottledWarning('Right-click inspection is disabled on this portal.');
+      showThrottledWarning(BLOCKED_ACTION_MESSAGE);
     };
 
     const handleCopyOrCut = (e: ClipboardEvent) => {
@@ -76,7 +77,7 @@ export default function BrowserProtection({
       }
       e.preventDefault();
       e.stopPropagation();
-      showThrottledWarning('Copying portal content is disabled.');
+      showThrottledWarning(BLOCKED_ACTION_MESSAGE);
     };
 
     const handleDragStart = (e: DragEvent) => {
@@ -89,14 +90,20 @@ export default function BrowserProtection({
     const handleKeyDown = (e: KeyboardEvent) => {
       const rawKey = typeof e.key === 'string' ? e.key : '';
       const key = rawKey.toLowerCase();
-      const isF12 = rawKey === 'F12' || e.code === 'F12';
+      const code = typeof e.code === 'string' ? e.code : '';
+      const isF12 = rawKey === 'F12' || code === 'F12';
       const hasModifier = e.ctrlKey || e.metaKey;
 
-      // DevTools & View Source: F12, Ctrl+Shift+I/J/C, Ctrl+U (+ macOS Cmd+Option+I/J/C, Cmd+U)
+      // DevTools & View Source: F12, Ctrl+Shift+I/J/C/K/S, Ctrl+U (+ macOS Cmd+Option+I/J/C/K/U, Cmd+U)
       const isInspectShortcut =
         isF12 ||
-        (e.ctrlKey && e.shiftKey && !e.altKey && (key === 'i' || key === 'j' || key === 'c')) ||
-        (e.metaKey && e.altKey && (key === 'i' || key === 'j' || key === 'c')) ||
+        (e.ctrlKey &&
+          e.shiftKey &&
+          !e.altKey &&
+          (key === 'i' || key === 'j' || key === 'c' || key === 'k' || key === 's')) ||
+        (e.metaKey &&
+          e.altKey &&
+          (key === 'i' || key === 'j' || key === 'c' || key === 'k' || key === 'u')) ||
         (e.ctrlKey && !e.shiftKey && !e.altKey && key === 'u') ||
         (e.metaKey && !e.shiftKey && key === 'u');
 
@@ -124,18 +131,7 @@ export default function BrowserProtection({
 
       e.preventDefault();
       e.stopPropagation();
-
-      if (isSaveShortcut) {
-        showThrottledWarning('Saving portal pages is disabled.');
-      } else if (isPrintShortcut) {
-        showThrottledWarning('Printing portal pages is disabled.');
-      } else if (isCopyOrSelectShortcut) {
-        showThrottledWarning('Copying portal content is disabled.');
-      } else {
-        showThrottledWarning(
-          'Developer inspection shortcuts are disabled on this portal.'
-        );
-      }
+      showThrottledWarning(BLOCKED_ACTION_MESSAGE);
     };
 
     document.addEventListener('contextmenu', handleContextMenu, true);

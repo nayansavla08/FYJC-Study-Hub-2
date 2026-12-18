@@ -53,7 +53,7 @@ import {
   savePdfOrder,
   subscribePdfOrder,
 } from '../lib/pdfOrder';
-import { sanitizeExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
+import { sanitizeStudentExternalUrl, validateExternalUrlInput } from '../lib/urlUtils';
 import { validatePdfFile } from '../lib/pdfUtils';
 import { formatCompressionSummary } from '../lib/pdfCompressor';
 
@@ -1030,7 +1030,7 @@ export default function CustomTabContentView({
           {textBlocks.length > 0 && (
             <div className="space-y-2.5">
               {textBlocks.map((block) => {
-                const safeLink = sanitizeExternalUrl(block.linkUrl);
+                const safeLink = sanitizeStudentExternalUrl(block.linkUrl, isAdmin);
                 return (
                   <div
                     key={block.id}
