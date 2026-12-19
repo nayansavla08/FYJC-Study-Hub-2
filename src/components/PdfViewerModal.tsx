@@ -21,6 +21,8 @@ import { stripPdfExtension } from '../lib/subjectResources';
 import { getPdfMemoryEntry, sanitizePdfViewUrl } from '../lib/pdfUtils';
 import { EditableButtonControl } from './EditableButtonLabel';
 import ProtectedCanvasImage from './ProtectedCanvasImage';
+import SecurityWatermark from './SecurityWatermark';
+import { reportSecurityAlert, setSecurityPageContext } from '../lib/securityAlerts';
 
 interface PdfViewerModalProps {
   title: string;
@@ -445,12 +447,17 @@ export default function PdfViewerModal({
     }
 
     document.body.classList.add('student-pdf-secure-print');
+    const resetContext = setSecurityPageContext(`PDF Viewer: ${safeTitle}`);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const rawKey = typeof e.key === 'string' ? e.key : '';
       const key = rawKey.toLowerCase();
       const code = typeof e.code === 'string' ? e.code : '';
       const hasModifier = e.ctrlKey || e.metaKey;
+      const isPrintScreenKey = rawKey === 'PrintScreen' || code === 'PrintScreen';
+      const isMacScreenshotChord =
+        e.metaKey && e.shiftKey && !e.altKey && (key === '3' || key === '4' || key === '5');
+      const isWinSnipChord = e.metaKey && e.shiftKey && !e.altKey && key === 's';
       const isDevToolsShortcut =
         rawKey === 'F12' ||
         code === 'F12' ||
@@ -469,13 +476,62 @@ export default function PdfViewerModal({
             key === 'c' ||
             key === 'x' ||
             key === 'a')) ||
-        rawKey === 'PrintScreen' ||
+        isPrintScreenKey ||
+        isMacScreenshotChord ||
+        isWinSnipChord ||
         isDevToolsShortcut;
 
       if (isBlockedShortcut) {
-        e.preventDefault();
-        e.stopPropagation();
+        if (!isMacScreenshotChord && !isWinSnipChord) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         triggerProtectedNotice();
+        if (isPrintScreenKey) {
+          reportSecurityAlert({
+            eventType: 'print_screen',
+            severity: 'high',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: 'PrintScreen key pressed while viewing PDF',
+          });
+        } else if (isMacScreenshotChord || isWinSnipChord) {
+          reportSecurityAlert({
+            eventType: 'screenshot_shortcut',
+            severity: 'high',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: isMacScreenshotChord
+              ? `macOS screenshot shortcut (Cmd+Shift+${key})`
+              : 'Screen snip shortcut (Win/Cmd+Shift+S)',
+          });
+        } else if (isDevToolsShortcut) {
+          reportSecurityAlert({
+            eventType: 'devtools_shortcut',
+            severity: 'medium',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: `Inspect/DevTools shortcut (${rawKey || key}) while viewing PDF`,
+          });
+        } else if (key === 'p') {
+          reportSecurityAlert({
+            eventType: 'print_attempt',
+            severity: 'high',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: 'Print shortcut (Ctrl/Cmd+P) blocked on PDF',
+          });
+        } else if (key === 's') {
+          reportSecurityAlert({
+            eventType: 'save_shortcut',
+            severity: 'medium',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: 'Save shortcut (Ctrl/Cmd+S) blocked on PDF',
+          });
+        } else if (key === 'c' || key === 'x') {
+          reportSecurityAlert({
+            eventType: 'copy_attempt',
+            severity: 'low',
+            pageContext: `PDF Viewer: ${safeTitle}`,
+            details: `Copy/Cut shortcut blocked on PDF`,
+          });
+        }
       }
     };
 
@@ -483,12 +539,24 @@ export default function PdfViewerModal({
       e.preventDefault();
       e.stopPropagation();
       triggerProtectedNotice();
+      reportSecurityAlert({
+        eventType: 'context_menu',
+        severity: 'low',
+        pageContext: `PDF Viewer: ${safeTitle}`,
+        details: 'Right-click blocked while viewing PDF',
+      });
     };
 
     const handleClipboardBlock = (e: ClipboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
       triggerProtectedNotice();
+      reportSecurityAlert({
+        eventType: 'copy_attempt',
+        severity: 'low',
+        pageContext: `PDF Viewer: ${safeTitle}`,
+        details: `${e.type === 'cut' ? 'Cut' : 'Copy'} blocked while viewing PDF`,
+      });
     };
 
     const handleSelectOrDragBlock = (e: Event) => {
@@ -498,6 +566,12 @@ export default function PdfViewerModal({
 
     const handleBeforePrint = () => {
       setIsPrintingBlank(true);
+      reportSecurityAlert({
+        eventType: 'print_attempt',
+        severity: 'high',
+        pageContext: `PDF Viewer: ${safeTitle}`,
+        details: 'Browser print dialog triggered on PDF',
+      });
     };
 
     const handleAfterPrint = () => {
@@ -514,6 +588,7 @@ export default function PdfViewerModal({
     window.addEventListener('afterprint', handleAfterPrint);
 
     return () => {
+      resetContext();
       window.removeEventListener('keydown', handleEsc);
       document.body.classList.remove('student-pdf-secure-print');
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
@@ -525,7 +600,7 @@ export default function PdfViewerModal({
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
     };
-  }, [isAdmin, onClose, triggerProtectedNotice]);
+  }, [isAdmin, onClose, safeTitle, triggerProtectedNotice]);
 
   // Load PDF document in-app via cross-browser legacy pdfjsClient + silent authenticated blob auto-recovery
   useEffect(() => {
@@ -1089,6 +1164,9 @@ export default function PdfViewerModal({
             </>
           )}
         </div>
+        {!isAdmin && !isLoading && !loadError && !isPrintingBlank && (
+          <SecurityWatermark isAdmin={isAdmin} tone="light" />
+        )}
       </div>
     </div>
   );

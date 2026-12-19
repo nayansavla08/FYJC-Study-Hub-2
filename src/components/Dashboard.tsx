@@ -57,6 +57,7 @@ import {
   Fingerprint,
   Music,
   Activity,
+  ShieldAlert,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 import { EditableButtonControl } from './EditableButtonLabel';
@@ -72,6 +73,7 @@ const AdminProfileInstructionEditor = lazyWithRetry(() => import('./AdminProfile
 const AdminAdvertisementSection = lazyWithRetry(() => import('./AdminAdvertisementSection'));
 const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstructionsSection'));
 const AdminAccountTrackingSection = lazyWithRetry(() => import('./AdminAccountTrackingSection'));
+const AdminSecurityAlertsSection = lazyWithRetry(() => import('./AdminSecurityAlertsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
 import StudentDashboardAudioButton, {
   DASHBOARD_CLIP_TRACK_KEY,
@@ -348,6 +350,12 @@ import {
   stopAllBackgroundAudio,
   stopBackgroundAudioIfMatches,
 } from '../lib/backgroundAudioManager';
+import {
+  fetchUnreviewedSecurityAlertCount,
+  SECURITY_EVENT_META,
+  subscribeSecurityAlerts,
+  type SecurityAlertEventType,
+} from '../lib/securityAlerts';
 
 type NavTab =
   | SidebarMenuTabId
@@ -359,7 +367,8 @@ type NavTab =
   | 'live_announcement'
   | 'advertisement'
   | 'mcq_instructions'
-  | 'account_tracking';
+  | 'account_tracking'
+  | 'security_alerts';
 
 type DashboardProps =
   | {
@@ -629,6 +638,7 @@ export default function Dashboard(props: DashboardProps) {
   } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [unreviewedSecurityAlertsCount, setUnreviewedSecurityAlertsCount] = useState(0);
 
   useEffect(() => {
     if (activeTab !== 'subjects' || !selectedSubjectId) {
@@ -1862,6 +1872,37 @@ export default function Dashboard(props: DashboardProps) {
     };
   }, [isAdmin, isApprovedStudent, hasLiveAccount, student?.id]);
 
+  // Live Admin-only Security Alerts count & discreet high-severity toast (never runs for students)
+  useEffect(() => {
+    if (!isAdmin) {
+      setUnreviewedSecurityAlertsCount(0);
+      return;
+    }
+    let active = true;
+    const refreshAlertCount = () => {
+      void fetchUnreviewedSecurityAlertCount().then((res) => {
+        if (!active) return;
+        setUnreviewedSecurityAlertsCount(res.count);
+      });
+    };
+    refreshAlertCount();
+    const unsub = subscribeSecurityAlerts(({ eventType, record }) => {
+      refreshAlertCount();
+      if (eventType === 'INSERT' && record?.severity === 'high') {
+        const evLabel =
+          (record.event_type &&
+            SECURITY_EVENT_META[record.event_type as SecurityAlertEventType]?.label) ||
+          'Unusual Activity';
+        const who = record.student_name || record.student_email || 'A student';
+        showDashboardToast(`Security Alert: ${who} — ${evLabel}`);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isAdmin, showDashboardToast]);
+
   // Live subscription for Admin Saved Drafts
   useEffect(() => {
     if (!isAdmin) {
@@ -2484,7 +2525,8 @@ export default function Dashboard(props: DashboardProps) {
       (tab === 'live_announcement' ||
         tab === 'advertisement' ||
         tab === 'mcq_instructions' ||
-        tab === 'account_tracking')
+        tab === 'account_tracking' ||
+        tab === 'security_alerts')
     ) {
       setActiveTab('dashboard');
       setSelectedSubjectId(null);
@@ -5169,11 +5211,21 @@ export default function Dashboard(props: DashboardProps) {
         label: 'Account Tracking',
         icon: Activity,
       };
+      const securityAlertsItem = {
+        id: 'security_alerts' as NavTab,
+        label: 'Security Alerts',
+        icon: ShieldAlert,
+        badge:
+          unreviewedSecurityAlertsCount > 0
+            ? unreviewedSecurityAlertsCount
+            : undefined,
+      };
       if (dashboardIdx >= 0) {
         orderedItems.splice(
           dashboardIdx + 1,
           0,
           accountTrackingItem,
+          securityAlertsItem,
           dashboardAnnouncementItem,
           audioClipItem,
           liveItem,
@@ -5183,6 +5235,7 @@ export default function Dashboard(props: DashboardProps) {
       } else {
         orderedItems.unshift(
           accountTrackingItem,
+          securityAlertsItem,
           dashboardAnnouncementItem,
           audioClipItem,
           liveItem,
@@ -5202,6 +5255,7 @@ export default function Dashboard(props: DashboardProps) {
     unreadApprovedAnnouncements.length,
     unrepliedQueriesCount,
     unseenRepliesCount,
+    unreviewedSecurityAlertsCount,
   ]);
 
   useEffect(() => {
@@ -5218,7 +5272,8 @@ export default function Dashboard(props: DashboardProps) {
         activeTab === 'live_announcement' ||
         activeTab === 'advertisement' ||
         activeTab === 'mcq_instructions' ||
-        activeTab === 'account_tracking')
+        activeTab === 'account_tracking' ||
+        activeTab === 'security_alerts')
     ) {
       setActiveTab('dashboard');
       return;
@@ -9042,6 +9097,15 @@ export default function Dashboard(props: DashboardProps) {
                 <AdminAccountTrackingSection
                   isAdmin={isAdmin}
                   onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
+            ) : isAdmin && activeTab === 'security_alerts' ? (
+              <Suspense fallback={<DashboardSubViewFallback />}>
+                <AdminSecurityAlertsSection
+                  isAdmin={isAdmin}
+                  adminEmail={admin?.email}
+                  onBack={() => handleSelectNav('dashboard')}
+                  onUnreadCountChange={setUnreviewedSecurityAlertsCount}
                 />
               </Suspense>
             ) : activeTab === 'founders_signature' ? (

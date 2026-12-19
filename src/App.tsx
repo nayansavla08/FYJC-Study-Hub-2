@@ -35,6 +35,7 @@ import {
   subscribeStudentForceLogout,
   triggerSynchronousLogoutTracking,
 } from './lib/accountTracking';
+import { setSecurityAlertStudent } from './lib/securityAlerts';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
 const AdminAuthGate = lazyWithRetry(() =>
@@ -947,6 +948,28 @@ function MainPortalApp() {
     student?.license_status,
     student?.is_blocked,
   ]);
+
+  // Sync active student identity for silent Admin-only security alerts (strictly cleared for Admins)
+  useEffect(() => {
+    if (admin && isExplicitAdminRole(admin.role)) {
+      setSecurityAlertStudent(null);
+      return;
+    }
+    if (
+      student &&
+      student.role === 'student' &&
+      !student.is_blocked &&
+      student.license_status !== 'deactivated'
+    ) {
+      setSecurityAlertStudent({
+        id: String(student.id || ''),
+        name: String(student.full_name || student.email || 'Student'),
+        email: String(student.email || ''),
+      });
+      return;
+    }
+    setSecurityAlertStudent(null);
+  }, [admin, student]);
 
   // Re-verify active admin session on auth state change (fail-closed)
   useEffect(() => {

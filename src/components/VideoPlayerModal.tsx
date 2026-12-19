@@ -19,6 +19,8 @@ import {
   resolveClassroomVideoStreamBlobUrl,
 } from '../lib/googleClassroom';
 import { EditableButtonControl } from './EditableButtonLabel';
+import SecurityWatermark from './SecurityWatermark';
+import { reportSecurityAlert, setSecurityPageContext } from '../lib/securityAlerts';
 
 interface VideoPlayerModalProps {
   item: GoogleClassroomItem;
@@ -69,19 +71,63 @@ export default function VideoPlayerModal({
   // Anti-download & shortcut guard for everyone in Google Classroom player
   useEffect(() => {
     document.body.classList.add('student-pdf-secure-print');
+    const videoTitle = item?.title || 'Class Video';
+    const resetContext = !isAdmin ? setSecurityPageContext(`Video Player: ${videoTitle}`) : null;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       const hasMod = e.ctrlKey || e.metaKey;
+      const isPrintScreenKey = e.key === 'PrintScreen' || e.code === 'PrintScreen';
+      const isMacScreenshotChord =
+        e.metaKey && e.shiftKey && !e.altKey && (key === '3' || key === '4' || key === '5');
+      const isWinSnipChord = e.metaKey && e.shiftKey && !e.altKey && key === 's';
+      const isDevTools =
+        (hasMod && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) || e.key === 'F12';
+      const isSaveOrPrint = hasMod && (key === 's' || key === 'p' || key === 'u');
 
-      if (
-        (hasMod && (key === 's' || key === 'p' || key === 'u')) ||
-        (hasMod && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) ||
-        e.key === 'F12' ||
-        e.key === 'PrintScreen'
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
+      if (isSaveOrPrint || isDevTools || isPrintScreenKey || isMacScreenshotChord || isWinSnipChord) {
+        if (!isMacScreenshotChord && !isWinSnipChord) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        if (!isAdmin) {
+          if (isPrintScreenKey) {
+            reportSecurityAlert({
+              eventType: 'print_screen',
+              severity: 'high',
+              pageContext: `Video Player: ${videoTitle}`,
+              details: 'PrintScreen pressed during video playback',
+            });
+          } else if (isMacScreenshotChord || isWinSnipChord) {
+            reportSecurityAlert({
+              eventType: 'screenshot_shortcut',
+              severity: 'high',
+              pageContext: `Video Player: ${videoTitle}`,
+              details: 'Screenshot shortcut pressed during video playback',
+            });
+          } else if (isDevTools) {
+            reportSecurityAlert({
+              eventType: 'devtools_shortcut',
+              severity: 'medium',
+              pageContext: `Video Player: ${videoTitle}`,
+              details: 'DevTools shortcut pressed during video playback',
+            });
+          } else if (key === 's') {
+            reportSecurityAlert({
+              eventType: 'save_shortcut',
+              severity: 'medium',
+              pageContext: `Video Player: ${videoTitle}`,
+              details: 'Save shortcut pressed during video playback',
+            });
+          } else if (key === 'p') {
+            reportSecurityAlert({
+              eventType: 'print_attempt',
+              severity: 'medium',
+              pageContext: `Video Player: ${videoTitle}`,
+              details: 'Print shortcut pressed during video playback',
+            });
+          }
+        }
       } else if (key === 'escape' && !document.fullscreenElement) {
         onClose();
       } else if (key === ' ' && videoRef.current) {
@@ -99,10 +145,11 @@ export default function VideoPlayerModal({
 
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => {
+      if (resetContext) resetContext();
       document.body.classList.remove('student-pdf-secure-print');
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
     };
-  }, [onClose]);
+  }, [isAdmin, item?.title, onClose]);
 
   useEffect(() => {
     const onFs = () => {
@@ -475,6 +522,8 @@ export default function VideoPlayerModal({
                 className="absolute inset-0 z-10 cursor-pointer select-none"
                 aria-label={isPlaying ? 'Pause video' : 'Play video'}
               />
+
+              {!isAdmin && <SecurityWatermark isAdmin={false} tone="dark" />}
 
               {autoplayMutedNotice && (
                 <div className="absolute top-3 left-3 z-20 inline-flex items-center gap-1">

@@ -17,6 +17,8 @@ import {
 } from '../../utils/examStorage';
 import { BoardCrest } from '../BoardCrest';
 import { EditableButtonControl } from '../EditableButtonLabel';
+import SecurityWatermark from '../SecurityWatermark';
+import { reportSecurityAlert, setSecurityPageContext } from '../../lib/securityAlerts';
 
 interface ExamInterfaceProps {
   paper: ExamPaper;
@@ -121,6 +123,80 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
       lastSavedAt: new Date().toISOString(),
     });
   }, [answers, submittedSections, paper.paperId, session, remainingSeconds, previewMode]);
+
+  // Silent Admin-only monitoring during live student exam attempts (never shown to student)
+  useEffect(() => {
+    if (previewMode) return;
+    const examLabel = `IT Online Exam: ${paper?.title || paper?.paperId || 'Exam'}`;
+    const resetContext = setSecurityPageContext(examLabel);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        reportSecurityAlert({
+          eventType: 'tab_switch',
+          severity: 'medium',
+          pageContext: examLabel,
+          details: 'Switched tab or minimized browser during online exam',
+        });
+      }
+    };
+
+    const onBlur = () => {
+      reportSecurityAlert({
+        eventType: 'window_blur',
+        severity: 'medium',
+        pageContext: examLabel,
+        details: 'Exam window lost focus',
+      });
+    };
+
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        reportSecurityAlert({
+          eventType: 'fullscreen_exit',
+          severity: 'medium',
+          pageContext: examLabel,
+          details: 'Exited fullscreen mode during online exam',
+        });
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const rawKey = typeof e.key === 'string' ? e.key : '';
+      const key = rawKey.toLowerCase();
+      const code = typeof e.code === 'string' ? e.code : '';
+      const isPrintScreenKey = rawKey === 'PrintScreen' || code === 'PrintScreen';
+      const isMacShot =
+        e.metaKey && e.shiftKey && !e.altKey && (key === '3' || key === '4' || key === '5');
+      if (isPrintScreenKey) {
+        reportSecurityAlert({
+          eventType: 'print_screen',
+          severity: 'high',
+          pageContext: examLabel,
+          details: 'PrintScreen pressed during online exam',
+        });
+      } else if (isMacShot) {
+        reportSecurityAlert({
+          eventType: 'screenshot_shortcut',
+          severity: 'high',
+          pageContext: examLabel,
+          details: `macOS screenshot shortcut (Cmd+Shift+${key}) during online exam`,
+        });
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      resetContext();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [previewMode, paper?.paperId, paper?.title]);
 
   const updateAnswer = (sectionId: string, subQuestionId: string, val: AnswerValue) => {
     setSelectionWarning('');
@@ -297,7 +373,14 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
   }
 
   return (
-    <div className="min-h-screen lg:h-screen bg-[#f2f2f2] flex flex-col exam-classic-font text-slate-900 select-none">
+    <div className="relative min-h-screen lg:h-screen bg-[#f2f2f2] flex flex-col exam-classic-font text-slate-900 select-none">
+      {!previewMode && (
+        <SecurityWatermark
+          isAdmin={false}
+          tone="light"
+          studentLabel={studentName || undefined}
+        />
+      )}
       {/* Slim Compact Board Header */}
       <header className="bg-[#0a368a] text-white px-3 py-1 border-b-2 border-[#06225a] shrink-0">
         <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
