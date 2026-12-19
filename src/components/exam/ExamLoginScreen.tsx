@@ -22,8 +22,8 @@ export const ExamLoginScreen: React.FC<ExamLoginScreenProps> = ({
   onLoginSuccess,
   onExit,
 }) => {
-  const [booting, setBooting] = useState(true);
-  const [bootProgress, setBootProgress] = useState(20);
+  const [booting, setBooting] = useState(false);
+  const [bootProgress, setBootProgress] = useState(100);
   const [invigilatorCodeInput, setInvigilatorCodeInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -36,15 +36,8 @@ export const ExamLoginScreen: React.FC<ExamLoginScreenProps> = ({
 
   useEffect(() => {
     if (!booting) return;
-    setBootProgress(20);
-    const t1 = setTimeout(() => setBootProgress(68), 160);
-    const t2 = setTimeout(() => setBootProgress(100), 380);
-    const t3 = setTimeout(() => setBooting(false), 600);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
+    setBootProgress(100);
+    setBooting(false);
   }, [booting]);
 
   const handleLoginClick = async (e: React.FormEvent) => {

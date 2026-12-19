@@ -42,9 +42,15 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
   onSubmitExamToServer,
   onFinishExam,
 }) => {
-  const totalExamSeconds = paper.durationMinutes * 60;
+  const safeSections = useMemo(
+    () => (Array.isArray(paper?.sections) ? paper.sections : []),
+    [paper?.sections]
+  );
+  const totalExamSeconds = Math.max(1, Number(paper?.durationMinutes) || 30) * 60;
 
-  const [activeSectionId, setActiveSectionId] = useState<string>(paper.sections[0].id);
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    safeSections[0]?.id || ''
+  );
   const [answers, setAnswers] = useState<ExamAnswersMap>(
     initialProgress?.answers || {}
   );
@@ -67,11 +73,19 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
   const questionContainerRef = useRef<HTMLDivElement>(null);
 
   const activeSectionIndex = useMemo(
-    () => Math.max(0, paper.sections.findIndex((s) => s.id === activeSectionId)),
-    [paper.sections, activeSectionId]
+    () => Math.max(0, safeSections.findIndex((s) => s.id === activeSectionId)),
+    [safeSections, activeSectionId]
   );
 
-  const activeSection: ExamSection = paper.sections[activeSectionIndex] || paper.sections[0];
+  const activeSection: ExamSection = safeSections[activeSectionIndex] || safeSections[0] || {
+    id: 'empty',
+    shortLabel: 'Q1',
+    title: 'No Questions Loaded',
+    type: 'fill-blank',
+    marksPerQuestion: 1,
+    totalMarks: 0,
+    questions: [],
+  };
 
   // Countdown timer only
   useEffect(() => {
@@ -87,13 +101,13 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // Auto-submit if countdown reaches 0
+  // Auto-submit if countdown reaches 0 (only when valid questions exist)
   useEffect(() => {
-    if (remainingSeconds === 0) {
+    if (safeSections.length > 0 && remainingSeconds === 0) {
       void finalizeExam();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remainingSeconds]);
+  }, [remainingSeconds, safeSections.length]);
 
   // Persist progress whenever answers or submitted sections change
   useEffect(() => {
@@ -266,6 +280,21 @@ export const ExamInterface: React.FC<ExamInterfaceProps> = ({
   }, [paper.sections, answers]);
 
   const completionPct = totalSlots > 0 ? Math.round((submittedSlotCount / totalSlots) * 100) : 0;
+
+  if (safeSections.length === 0) {
+    return (
+      <div className="min-h-[100dvh] bg-[#dce4f0] flex items-center justify-center p-4 exam-classic-font">
+        <div className="w-full max-w-md bg-white border-2 border-[#7f9db9] shadow-xl p-6 text-center space-y-4">
+          <h2 className="text-lg font-bold text-slate-900">
+            Unable to load questions right now
+          </h2>
+          <p className="text-sm text-slate-600">
+            Please refresh or try opening this test again.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen lg:h-screen bg-[#f2f2f2] flex flex-col exam-classic-font text-slate-900 select-none">

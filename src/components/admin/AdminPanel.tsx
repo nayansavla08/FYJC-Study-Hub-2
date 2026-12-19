@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Download,
   Power,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   AdminNotification,
@@ -36,6 +37,8 @@ import {
   fetchAdminSupabaseExamSubmissions,
   getItExamVisibilityStatus,
   normalizeExamVisibility,
+  resetAllItExamSubmissions,
+  resetSingleItExamSubmission,
   syncAdminExamDeleteToSupabase,
   syncAdminExamFlagsToSupabase,
   syncAdminExamSaveToSupabase,
@@ -75,6 +78,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedResultPaperId, setSelectedResultPaperId] = useState<string>('ALL');
   const [toggleBusyId, setToggleBusyId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingResetSub, setPendingResetSub] = useState<ExamAttemptResult | null>(null);
+  const [pendingResetAll, setPendingResetAll] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const seenNotifIds = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
 
@@ -190,6 +196,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const subFound = submissions.find((s) => s.paperId === selectedResultPaperId);
     return subFound?.paperTitle || selectedResultPaperId;
   }, [selectedResultPaperId, exams, submissions]);
+
+  const handleConfirmResetSingle = async () => {
+    if (!pendingResetSub || resetBusy) return;
+    const target = pendingResetSub;
+    setResetBusy(true);
+    setStatusNotice(null);
+    const res = await resetSingleItExamSubmission(target.attemptId, adminToken);
+    setResetBusy(false);
+    setPendingResetSub(null);
+    if (!res.ok) {
+      setStatusNotice(res.error || 'Unable to reset this student test.');
+      return;
+    }
+    setSubmissions((prev) => prev.filter((s) => s.attemptId !== target.attemptId));
+    setStatusNotice(
+      `Test reset for ${target.studentName || 'Student'} (${target.rollNumber || target.seatNo}). Student can now click "Start The Test" again.`
+    );
+    onExamsChanged();
+  };
+
+  const handleConfirmResetAll = async () => {
+    if (resetBusy) return;
+    const paperScope = selectedResultPaperId === 'ALL' ? undefined : selectedResultPaperId;
+    setResetBusy(true);
+    setStatusNotice(null);
+    const res = await resetAllItExamSubmissions(paperScope, adminToken);
+    setResetBusy(false);
+    setPendingResetAll(false);
+    if (!res.ok) {
+      setStatusNotice(res.error || 'Unable to reset student tests.');
+      return;
+    }
+    setSubmissions((prev) =>
+      paperScope ? prev.filter((s) => s.paperId !== paperScope) : []
+    );
+    setStatusNotice(
+      paperScope
+        ? `All attempts for ${selectedResultPaperTitle} have been reset. Students can attempt again.`
+        : 'All IT Online Test attempts have been reset. All students can attempt again.'
+    );
+    onExamsChanged();
+  };
 
   const handleSavePaper = async (paper: ExamPaper, publishNow?: boolean) => {
     const nextPublished =
@@ -898,6 +946,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   )}
                 </EditableButtonControl>
+                <button
+                  type="button"
+                  disabled={filteredSubmissions.length === 0 || resetBusy}
+                  onClick={() => setPendingResetAll(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset All Tests</span>
+                </button>
               </div>
             </div>
 
@@ -919,6 +976,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <th className="py-3 px-4">Test Diya Kab</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4 text-right">Detailed PDF</th>
+                      <th className="py-3 px-4 text-right">Reset Test</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -978,6 +1036,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </button>
                               )}
                             </EditableButtonControl>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              disabled={resetBusy}
+                              onClick={() => setPendingResetSub(sub)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-400 text-amber-800 hover:bg-amber-100 disabled:opacity-50 text-xs font-bold rounded cursor-pointer whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reset Test</span>
+                            </button>
                           </td>
                         </tr>
                       );
@@ -1065,6 +1134,102 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
       </main>
+
+      {/* Single Student Reset Test Confirmation Modal */}
+      {pendingResetSub && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Reset Test"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              Reset Test — {pendingResetSub.studentName || 'Student'}
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              Are you sure you want to reset this student&apos;s test? Student will be able to attempt again.
+            </p>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600 space-y-0.5">
+              <div>
+                <span className="font-semibold text-slate-800">Test:</span>{' '}
+                {pendingResetSub.paperTitle || pendingResetSub.paperId}
+              </div>
+              <div>
+                <span className="font-semibold text-slate-800">Roll / Seat No:</span>{' '}
+                {pendingResetSub.rollNumber || pendingResetSub.seatNo}
+              </div>
+              <div>
+                <span className="font-semibold text-slate-800">Score:</span>{' '}
+                {pendingResetSub.autoGradedScore} /{' '}
+                {pendingResetSub.autoGradedMax || pendingResetSub.totalPaperMarks} (
+                {pendingResetSub.percentage}%)
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setPendingResetSub(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => void handleConfirmResetSingle()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {resetBusy ? 'Resetting...' : 'Yes, Reset Test'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset All Tests Confirmation Modal */}
+      {pendingResetAll && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Reset All Tests"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              Reset All Student Tests
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              This will delete all saved attempts, responses, results, and marks for{' '}
+              <span className="font-bold">
+                {selectedResultPaperId === 'ALL'
+                  ? 'ALL IT Online Tests'
+                  : selectedResultPaperTitle}
+              </span>
+              . Every student will see &quot;Start The Test&quot; again. Your exam papers will NOT be deleted.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setPendingResetAll(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => void handleConfirmResetAll()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {resetBusy ? 'Resetting...' : 'Yes, Reset All'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

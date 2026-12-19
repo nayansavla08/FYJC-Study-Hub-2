@@ -3246,12 +3246,73 @@ async function startServer(): Promise<void> {
     }
   );
 
+  const requireExamOrDashboardAdmin = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const authHeader = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const token = match ? match[1].trim() : '';
+    if (token && (verifyExamAdminToken(token) || verifyAdminToken(token))) {
+      next();
+      return;
+    }
+    await requireAdminOrDashboardAuth(req, res, next);
+  };
+
   app.get(
     '/api/admin/submissions',
-    requireExamAdmin,
+    requireExamOrDashboardAdmin,
     (_req: Request, res: Response) => {
       const db = readExamDatabase();
       res.json({ submissions: db.submissions });
+    }
+  );
+
+  app.delete(
+    '/api/admin/submissions/:attemptId',
+    requireExamOrDashboardAdmin,
+    (req: Request, res: Response) => {
+      const attemptId =
+        typeof req.params?.attemptId === 'string'
+          ? decodeURIComponent(req.params.attemptId).trim()
+          : '';
+      if (!attemptId) {
+        res.status(400).json({ ok: false, error: 'Attempt ID is required.' });
+        return;
+      }
+      const db = readExamDatabase();
+      const targetIdx = db.submissions.findIndex((s) => s.attemptId === attemptId);
+      if (targetIdx === -1) {
+        res.status(404).json({ ok: false, error: 'Student test attempt not found.' });
+        return;
+      }
+      const [deleted] = db.submissions.splice(targetIdx, 1);
+      writeExamDatabase(db);
+      res.json({
+        ok: true,
+        deletedAttemptId: deleted.attemptId,
+        paperId: deleted.paperId,
+        seatNo: deleted.seatNo,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/submissions/reset-all',
+    requireExamOrDashboardAdmin,
+    (req: Request, res: Response) => {
+      const paperId =
+        typeof req.body?.paperId === 'string' ? req.body.paperId.trim() : '';
+      const db = readExamDatabase();
+      const before = db.submissions.length;
+      db.submissions = paperId
+        ? db.submissions.filter((s) => s.paperId !== paperId)
+        : [];
+      const deletedCount = before - db.submissions.length;
+      writeExamDatabase(db);
+      res.json({ ok: true, deletedCount });
     }
   );
 

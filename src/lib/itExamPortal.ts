@@ -362,6 +362,13 @@ export function subscribeItExamPapers(onChange: () => void): () => void {
           onChange();
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'it_exam_submissions' },
+        () => {
+          onChange();
+        }
+      )
       .subscribe();
   } catch {
     return () => {};
@@ -689,6 +696,214 @@ export async function fetchAdminSupabaseExamSubmissions(
   } catch {
     return [];
   }
+}
+
+export async function fetchAdminAllItExamSubmissions(
+  adminToken?: string
+): Promise<ExamAttemptResult[]> {
+  const merged = new Map<string, ExamAttemptResult>();
+  const sbSubs = await fetchAdminSupabaseExamSubmissions();
+  for (const s of sbSubs) {
+    if (s.attemptId) merged.set(s.attemptId, s);
+  }
+  try {
+    const headers: Record<string, string> = {};
+    if (adminToken) {
+      headers.Authorization = `Bearer ${adminToken}`;
+    } else if (supabase) {
+      const session = await getSupabaseSessionWithRetry();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+    const res = await fetch('/api/admin/submissions', {
+      headers,
+      cache: 'no-store',
+    });
+    if (res.ok && isJsonResponse(res)) {
+      const data = (await res.json()) as { submissions?: ExamAttemptResult[] };
+      if (Array.isArray(data.submissions)) {
+        for (const s of data.submissions) {
+          if (s.attemptId && !merged.has(s.attemptId)) {
+            merged.set(s.attemptId, s);
+          }
+        }
+      }
+    }
+  } catch {
+    // Express API may not exist on Vercel
+  }
+  return Array.from(merged.values()).sort(
+    (a, b) =>
+      (new Date(b.completedAt).getTime() || 0) -
+      (new Date(a.completedAt).getTime() || 0)
+  );
+}
+
+export async function resetSingleItExamSubmission(
+  attemptId: string,
+  adminToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanId = attemptId.trim();
+  if (!cleanId) return { ok: false, error: 'Attempt ID is required.' };
+
+  let sbDeleted = false;
+  let sbError: string | undefined;
+  if (supabase) {
+    try {
+      const session = await getSupabaseSessionWithRetry();
+      if (session) {
+        const rpcRes = await supabase.rpc('admin_reset_student_it_exam', {
+          p_attempt_id: cleanId,
+        });
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+          const d = rpcRes.data as { ok?: boolean; error?: string };
+          if (d.ok) {
+            sbDeleted = true;
+          } else {
+            sbError = d.error;
+          }
+        } else if (rpcRes.error) {
+          if (
+            isMissingRelationOrRpcError(
+              rpcRes.error.message,
+              (rpcRes.error as { code?: string }).code
+            )
+          ) {
+            const delRes = await supabase
+              .from('it_exam_submissions')
+              .delete()
+              .eq('attempt_id', cleanId);
+            if (!delRes.error) {
+              sbDeleted = true;
+            } else {
+              sbError = delRes.error.message;
+            }
+          } else {
+            sbError = rpcRes.error.message;
+          }
+        }
+      }
+    } catch (err) {
+      sbError = err instanceof Error ? err.message : undefined;
+    }
+  }
+
+  let apiDeleted = false;
+  let apiError: string | undefined;
+  try {
+    const headers: Record<string, string> = {};
+    if (adminToken) {
+      headers.Authorization = `Bearer ${adminToken}`;
+    } else if (supabase) {
+      const session = await getSupabaseSessionWithRetry();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+    const res = await fetch(
+      `/api/admin/submissions/${encodeURIComponent(cleanId)}`,
+      {
+        method: 'DELETE',
+        headers,
+      }
+    );
+    if (res.ok && isJsonResponse(res)) {
+      const d = (await res.json()) as { ok?: boolean };
+      if (d.ok) apiDeleted = true;
+    } else if (res.status !== 404 && isJsonResponse(res)) {
+      const d = (await res.json()) as { error?: string };
+      apiError = d.error;
+    }
+  } catch {
+    // Express API may not exist on Vercel
+  }
+
+  if (sbDeleted || apiDeleted) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+    }
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    error: sbError || apiError || 'Unable to reset this student test right now.',
+  };
+}
+
+export async function resetAllItExamSubmissions(
+  paperId?: string,
+  adminToken?: string
+): Promise<{ ok: boolean; deletedCount?: number; error?: string }> {
+  let sbDone = false;
+  let sbCount = 0;
+  let sbError: string | undefined;
+  if (supabase) {
+    try {
+      const session = await getSupabaseSessionWithRetry();
+      if (session) {
+        const rpcRes = await supabase.rpc('admin_reset_all_it_exams', {
+          p_paper_id: paperId?.trim() || null,
+        });
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+          const d = rpcRes.data as { ok?: boolean; deletedCount?: number };
+          if (d.ok) {
+            sbDone = true;
+            sbCount = Number(d.deletedCount) || 0;
+          }
+        } else if (rpcRes.error) {
+          sbError = rpcRes.error.message;
+        }
+      }
+    } catch (err) {
+      sbError = err instanceof Error ? err.message : undefined;
+    }
+  }
+
+  let apiDone = false;
+  let apiCount = 0;
+  let apiError: string | undefined;
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (adminToken) {
+      headers.Authorization = `Bearer ${adminToken}`;
+    } else if (supabase) {
+      const session = await getSupabaseSessionWithRetry();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+    const res = await fetch('/api/admin/submissions/reset-all', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ paperId: paperId?.trim() || '' }),
+    });
+    if (res.ok && isJsonResponse(res)) {
+      const d = (await res.json()) as { ok?: boolean; deletedCount?: number };
+      if (d.ok) {
+        apiDone = true;
+        apiCount = Number(d.deletedCount) || 0;
+      }
+    } else if (isJsonResponse(res)) {
+      const d = (await res.json()) as { error?: string };
+      apiError = d.error;
+    }
+  } catch {
+    // Express API may not exist on Vercel
+  }
+
+  if (sbDone || apiDone) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+    }
+    return { ok: true, deletedCount: Math.max(sbCount, apiCount) };
+  }
+  return {
+    ok: false,
+    error: sbError || apiError || 'Unable to reset tests right now.',
+  };
 }
 
 export async function syncSubmissionToSupabase(

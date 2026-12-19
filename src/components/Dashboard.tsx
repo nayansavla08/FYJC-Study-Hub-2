@@ -1,4 +1,4 @@
-import { Fragment, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo, type DragEvent, type FormEvent } from 'react';
+import { Component, Fragment, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import {
   Home,
@@ -77,18 +77,10 @@ import StudentDashboardAudioButton, {
   DASHBOARD_CLIP_TRACK_KEY,
 } from './StudentDashboardAudioButton';
 import { RichTextEditor, RichTextDisplay, stripRichText } from './RichText';
-const ExamLoginScreen = lazyWithRetry(() =>
-  import('./exam/ExamLoginScreen').then((m) => ({ default: m.ExamLoginScreen }))
-);
-const ExamInstructionsScreen = lazyWithRetry(() =>
-  import('./exam/ExamInstructionsScreen').then((m) => ({ default: m.ExamInstructionsScreen }))
-);
-const ExamInterface = lazyWithRetry(() =>
-  import('./exam/ExamInterface').then((m) => ({ default: m.ExamInterface }))
-);
-const ExamResultScreen = lazyWithRetry(() =>
-  import('./exam/ExamResultScreen').then((m) => ({ default: m.ExamResultScreen }))
-);
+import { ExamLoginScreen } from './exam/ExamLoginScreen';
+import { ExamInstructionsScreen } from './exam/ExamInstructionsScreen';
+import { ExamInterface } from './exam/ExamInterface';
+import { ExamResultScreen } from './exam/ExamResultScreen';
 import type {
   ExamAttemptResult,
   ExamPaper,
@@ -392,6 +384,56 @@ function DashboardSubViewFallback() {
   );
 }
 
+class ExamOverlayErrorBoundary extends Component<
+  { children: ReactNode; onRetry: () => void; onExit: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode; onRetry: () => void; onExit: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error?.message || 'Unable to load the test screen. Please tap Retry.',
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[100dvh] bg-[#dce4f0] flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl bg-white border-2 border-[#7f9db9] shadow-2xl p-6 text-center space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Unable to start test</h2>
+            <p className="text-sm text-slate-600">{this.state.message}</p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' });
+                  this.props.onRetry();
+                }}
+                className="px-5 py-2 rounded-lg bg-[#0a368a] hover:bg-[#082c70] text-white text-sm font-bold cursor-pointer"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={this.props.onExit}
+                className="px-5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer"
+              >
+                Back to Dashboard
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface MemoEvsPdfCardProps {
   item: EvsProjectItem;
   isAdmin: boolean;
@@ -689,13 +731,14 @@ export default function Dashboard(props: DashboardProps) {
   } | null>(null);
   const [bannerImgError, setBannerImgError] = useState(false);
   const [boardExamFlow, setBoardExamFlow] = useState<{
-    step: 'login' | 'instructions' | 'active' | 'result';
+    step: 'preparing' | 'error' | 'login' | 'instructions' | 'active' | 'result';
     paper: ExamPaper;
     session: StudentSession | null;
     progress: SavedExamProgress | null;
     result: ExamAttemptResult | null;
     protectedView?: boolean;
     noticeMessage?: string | null;
+    errorMessage?: string | null;
   } | null>(null);
   const [boardExamSubmitError, setBoardExamSubmitError] = useState<string | null>(null);
 
@@ -726,36 +769,101 @@ export default function Dashboard(props: DashboardProps) {
 
   const handleStartBoardExam = async (paper: ExamPaper) => {
     setBoardExamSubmitError(null);
-    if (!isAdmin) {
-      try {
-        const { fetchMyItExamSubmissions } = await import('../lib/itExamPortal');
-        const attempts = await fetchMyItExamSubmissions(examAutoSeatNo);
-        const existing = attempts[paper.paperId];
-        if (existing) {
-          setBoardExamFlow({
-            step: 'result',
-            paper,
-            session: null,
-            progress: null,
-            result: existing,
-            protectedView: true,
-            noticeMessage: 'You have already attempted this test.',
-          });
-          return;
-        }
-      } catch {
-        // Backend submit endpoint/RPC still enforces one-attempt rule
-      }
-    }
+    // Show "Starting Test..." overlay IMMEDIATELY on first click (never blank screen)
     setBoardExamFlow({
-      step: 'login',
+      step: 'preparing',
       paper,
       session: null,
       progress: null,
       result: null,
       protectedView: false,
       noticeMessage: null,
+      errorMessage: null,
     });
+
+    try {
+      const {
+        fetchAdminItExamPapers,
+        fetchMyItExamSubmissions,
+        fetchStudentItExamPapers,
+      } = await import('../lib/itExamPortal');
+
+      // 1. Ensure Supabase session is awake (if configured) before checking attempts/papers
+      if (supabase) {
+        await supabase.auth.getSession().catch(() => null);
+      }
+
+      // 2. Ensure paper sections are ready in memory before opening UI
+      let readyPaper = paper;
+      if (!Array.isArray(readyPaper?.sections) || readyPaper.sections.length === 0) {
+        const freshList = isAdmin
+          ? await fetchAdminItExamPapers()
+          : await fetchStudentItExamPapers();
+        const found = freshList.find((p) => p.paperId === paper.paperId);
+        if (found && Array.isArray(found.sections) && found.sections.length > 0) {
+          readyPaper = found;
+        }
+      }
+
+      if (!Array.isArray(readyPaper?.sections) || readyPaper.sections.length === 0) {
+        setBoardExamFlow({
+          step: 'error',
+          paper: readyPaper,
+          session: null,
+          progress: null,
+          result: null,
+          errorMessage: 'Test questions are still loading. Please tap Retry.',
+        });
+        return;
+      }
+
+      // 3. Enforce one-attempt rule for non-admins before opening login screen
+      if (!isAdmin) {
+        try {
+          const attempts = await fetchMyItExamSubmissions(examAutoSeatNo);
+          const existing = attempts[readyPaper.paperId];
+          if (existing) {
+            setBoardExamFlow({
+              step: 'result',
+              paper: readyPaper,
+              session: null,
+              progress: null,
+              result: existing,
+              protectedView: true,
+              noticeMessage: 'You have already attempted this test.',
+              errorMessage: null,
+            });
+            return;
+          }
+        } catch {
+          // Backend submit endpoint/RPC still enforces one-attempt rule
+        }
+      }
+
+      // 4. Everything is verified & ready — open test login immediately!
+      setBoardExamFlow({
+        step: 'login',
+        paper: readyPaper,
+        session: null,
+        progress: null,
+        result: null,
+        protectedView: false,
+        noticeMessage: null,
+        errorMessage: null,
+      });
+    } catch (err) {
+      setBoardExamFlow({
+        step: 'error',
+        paper,
+        session: null,
+        progress: null,
+        result: null,
+        errorMessage:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to prepare test right now. Please tap Retry.',
+      });
+    }
   };
 
   const handleViewBoardExamResult = (
@@ -12474,7 +12582,7 @@ export default function Dashboard(props: DashboardProps) {
 
       {/* Full-Screen MSBSHSE IT Online Exam Simulator Overlay */}
       {boardExamFlow && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#f8fafc] text-slate-900">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#dce4f0] text-slate-900 min-h-[100dvh]">
           {boardExamSubmitError && (
             <div className="bg-red-700 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between">
               <span>{boardExamSubmitError}</span>
@@ -12497,7 +12605,54 @@ export default function Dashboard(props: DashboardProps) {
             </div>
           )}
 
-          <Suspense fallback={<DashboardSubViewFallback />}>
+          <ExamOverlayErrorBoundary
+            onRetry={() => void handleStartBoardExam(boardExamFlow.paper)}
+            onExit={() => setBoardExamFlow(null)}
+          >
+            {boardExamFlow.step === 'preparing' && (
+              <div className="min-h-[100dvh] bg-gradient-to-br from-[#0078d7] via-[#005a9e] to-[#003a70] flex items-center justify-center p-4">
+                <div className="w-full max-w-sm rounded-xl bg-white border-2 border-[#7f9db9] shadow-2xl p-6 text-center space-y-3">
+                  <div className="w-10 h-10 mx-auto rounded-full border-4 border-[#0a368a] border-t-transparent animate-spin" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Starting Test...
+                  </h2>
+                  <p className="text-xs font-medium text-slate-600">
+                    Preparing {boardExamFlow.paper.title || 'your IT Online Test'}. Please wait a moment...
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {boardExamFlow.step === 'error' && (
+              <div className="min-h-[100dvh] bg-[#dce4f0] flex items-center justify-center p-4">
+                <div className="w-full max-w-md rounded-xl bg-white border-2 border-[#7f9db9] shadow-2xl p-6 text-center space-y-4">
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Unable to Start Test
+                  </h2>
+                  <p className="text-sm text-slate-600">
+                    {boardExamFlow.errorMessage ||
+                      'Something went wrong while preparing the test. Please tap Retry.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleStartBoardExam(boardExamFlow.paper)}
+                      className="px-5 py-2 rounded-lg bg-[#0a368a] hover:bg-[#082c70] text-white text-sm font-bold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBoardExamFlow(null)}
+                      className="px-5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {boardExamFlow.step === 'login' && (
               <ExamLoginScreen
                 paper={boardExamFlow.paper}
@@ -12725,7 +12880,7 @@ export default function Dashboard(props: DashboardProps) {
                 onBackToDashboard={() => setBoardExamFlow(null)}
               />
             )}
-          </Suspense>
+          </ExamOverlayErrorBoundary>
         </div>
       )}
       {/* Admin-Only Edit Menu & Tabs Modal */}

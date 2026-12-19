@@ -28,10 +28,13 @@ import type { ExamAttemptResult, ExamPaper } from '../types/exam';
 import {
   fetchStudentItExamPapers,
   fetchAdminItExamPapers,
+  fetchAdminAllItExamSubmissions,
   fetchMyItExamSubmissions,
   getItExamVisibilityStatus,
   isItExamVisibleToStudents,
   matchesItSubjectFilter,
+  resetAllItExamSubmissions,
+  resetSingleItExamSubmission,
   subscribeItExamPapers,
   toggleItExamPaperActive,
 } from '../lib/itExamPortal';
@@ -283,6 +286,11 @@ export default function McqTestSection({
   const [adminViewTab, setAdminViewTab] = useState<'tests' | 'results'>('tests');
   const [previewStudentView, setPreviewStudentView] = useState(false);
   const [allResults, setAllResults] = useState<McqResultRecord[]>([]);
+  const [itExamResults, setItExamResults] = useState<ExamAttemptResult[]>([]);
+  const [pendingItResetRow, setPendingItResetRow] =
+    useState<ExamAttemptResult | null>(null);
+  const [pendingItResetAll, setPendingItResetAll] = useState(false);
+  const [itResetBusy, setItResetBusy] = useState(false);
   const [resultsLoading, setResultsLoading] = useState(false);
   const [selectedExcelTestKey, setSelectedExcelTestKey] = useState<string>('ALL');
   const [resultsSearch, setResultsSearch] = useState('');
@@ -379,7 +387,16 @@ export default function McqTestSection({
   const loadResults = async () => {
     if (!canManage) return;
     setResultsLoading(true);
-    const res = await fetchAllMcqResults();
+    const isItMode =
+      mode === 'all' ||
+      normalizeMcqSubjectKey(subjectId || '') === 'it' ||
+      normalizeMcqSubjectKey(subjectName || '') === 'it';
+    const [res, itSubs] = await Promise.all([
+      fetchAllMcqResults(),
+      isItMode
+        ? fetchAdminAllItExamSubmissions()
+        : Promise.resolve<ExamAttemptResult[]>([]),
+    ]);
     if (res.ok) {
       const filtered =
         mode === 'subject' && subjectId
@@ -390,6 +407,9 @@ export default function McqTestSection({
             )
           : res.results;
       setAllResults(filtered);
+    }
+    if (isItMode) {
+      setItExamResults(itSubs);
     }
     setResultsLoading(false);
   };
@@ -1328,6 +1348,47 @@ export default function McqTestSection({
     }
     setMcqSuccess(
       `MCQ attempt reset for ${row.studentName} (${row.testTitle}). Student can now re-attempt.`
+    );
+    await loadResults();
+  };
+
+  const handleConfirmResetItSingle = async () => {
+    if (!pendingItResetRow || itResetBusy) return;
+    const target = pendingItResetRow;
+    setItResetBusy(true);
+    setMcqError(null);
+    setMcqSuccess(null);
+    const res = await resetSingleItExamSubmission(target.attemptId);
+    setItResetBusy(false);
+    setPendingItResetRow(null);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to reset this student test.');
+      return;
+    }
+    setItExamResults((prev) =>
+      prev.filter((item) => item.attemptId !== target.attemptId)
+    );
+    setMcqSuccess(
+      `Test reset for ${target.studentName || 'Student'} (${target.rollNumber || target.seatNo}). Student will now see "Start The Test" again.`
+    );
+    await loadResults();
+  };
+
+  const handleConfirmResetItAll = async () => {
+    if (itResetBusy) return;
+    setItResetBusy(true);
+    setMcqError(null);
+    setMcqSuccess(null);
+    const res = await resetAllItExamSubmissions();
+    setItResetBusy(false);
+    setPendingItResetAll(false);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to reset all student tests.');
+      return;
+    }
+    setItExamResults([]);
+    setMcqSuccess(
+      'All IT Online Test attempts have been reset. All students can attempt again.'
     );
     await loadResults();
   };
@@ -2805,7 +2866,7 @@ export default function McqTestSection({
                     : undefined
                 }
               >
-                {label} ({allResults.length})
+                {label} ({allResults.length + itExamResults.length})
               </button>
             )}
           </EditableButtonControl>
@@ -2947,14 +3008,114 @@ export default function McqTestSection({
             </div>
           </div>
 
+          {/* IT ONLINE TEST SUBMISSIONS (WITH PERMANENT ADMIN "RESET TEST" BUTTON) */}
+          {itExamResults.length > 0 && (
+            <div className="space-y-2.5 pb-2 border-b border-[#E2E8F0] dark:border-[#253066]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white">
+                  IT Online Test Student Submissions ({itExamResults.length})
+                </div>
+                <button
+                  type="button"
+                  disabled={itResetBusy}
+                  onClick={() => setPendingItResetAll(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-[11.5px] font-bold cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset All Tests</span>
+                </button>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] dark:border-[#253066]">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F5F7FA] dark:bg-[#161F4D] border-b border-[#E2E8F0] dark:border-[#253066] text-[11.5px] font-bold text-[#64748B] dark:text-slate-300">
+                      <th className="py-2.5 px-3">Student Name</th>
+                      <th className="py-2.5 px-3">Division</th>
+                      <th className="py-2.5 px-3">Roll / Seat No</th>
+                      <th className="py-2.5 px-3">Test Name</th>
+                      <th className="py-2.5 px-3">Score</th>
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3 text-right">Reset Test</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253066] text-[12.5px]">
+                    {itExamResults
+                      .filter((r) => {
+                        const q = resultsSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          (r.studentName || '').toLowerCase().includes(q) ||
+                          (r.rollNumber || '').toLowerCase().includes(q) ||
+                          (r.seatNo || '').toLowerCase().includes(q) ||
+                          (r.division || '').toLowerCase().includes(q) ||
+                          (r.paperTitle || r.paperId).toLowerCase().includes(q)
+                        );
+                      })
+                      .map((sub) => (
+                        <tr
+                          key={sub.attemptId}
+                          className="bg-white dark:bg-[#11183C] hover:bg-[#F5F7FA]/60 dark:hover:bg-[#161F4D]/60"
+                        >
+                          <td className="py-2.5 px-3 font-bold text-[#0F172A] dark:text-white">
+                            {sub.studentName || 'Student'}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-[#0F172A] dark:text-slate-200">
+                            {sub.division || '-'}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-[#0F172A] dark:text-slate-200 tabular-nums">
+                            {sub.rollNumber || sub.seatNo}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-[#0F172A] dark:text-white">
+                            {sub.paperTitle || sub.paperId}
+                          </td>
+                          <td className="py-2.5 px-3 tabular-nums">
+                            <span className="font-extrabold text-[#0F172A] dark:text-white">
+                              {sub.autoGradedScore}/
+                              {sub.autoGradedMax || sub.totalPaperMarks} (
+                              {sub.percentage}%)
+                            </span>
+                            <span
+                              className={`ml-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                                sub.passed
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {sub.passed ? 'Pass' : 'Fail'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-[#64748B] dark:text-slate-300 whitespace-nowrap tabular-nums">
+                            {formatItTestDateTime(sub.completedAt)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={itResetBusy}
+                              onClick={() => setPendingItResetRow(sub)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11.5px] font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Reset Test</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {resultsLoading ? (
             <div className="py-8 text-center text-[13px] text-[#64748B] dark:text-slate-300">
               Loading student results...
             </div>
           ) : filteredAdminResults.length === 0 ? (
-            <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
-              No student MCQ submissions recorded yet.
-            </div>
+            itExamResults.length === 0 ? (
+              <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
+                No student MCQ submissions recorded yet.
+              </div>
+            ) : null
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] dark:border-[#253066]">
               <table className="w-full text-left border-collapse">
@@ -3846,6 +4007,95 @@ export default function McqTestSection({
             onClose={() => setPendingPublish(null)}
           />
         </Suspense>
+      )}
+      {/* Admin-Only Single Student Reset Test Confirmation Modal */}
+      {canManage && pendingItResetRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Reset Test"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4">
+            <h3 className="text-[15px] font-extrabold text-[#0F172A] dark:text-white">
+              Reset Test — {pendingItResetRow.studentName || 'Student'}
+            </h3>
+            <p className="text-[13px] text-[#334155] dark:text-slate-200 leading-relaxed">
+              Are you sure you want to reset this student&apos;s test? Student will be able to attempt again.
+            </p>
+            <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2 text-[12px] text-[#475569] dark:text-slate-300 space-y-0.5">
+              <div>
+                <span className="font-bold text-[#0F172A] dark:text-white">Test:</span>{' '}
+                {pendingItResetRow.paperTitle || pendingItResetRow.paperId}
+              </div>
+              <div>
+                <span className="font-bold text-[#0F172A] dark:text-white">Roll / Seat No:</span>{' '}
+                {pendingItResetRow.rollNumber || pendingItResetRow.seatNo}
+              </div>
+              <div>
+                <span className="font-bold text-[#0F172A] dark:text-white">Score:</span>{' '}
+                {pendingItResetRow.autoGradedScore} /{' '}
+                {pendingItResetRow.autoGradedMax || pendingItResetRow.totalPaperMarks} (
+                {pendingItResetRow.percentage}%)
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={itResetBusy}
+                onClick={() => setPendingItResetRow(null)}
+                className="px-4 py-2 rounded-lg border border-[#E2E8F0] dark:border-[#2A356B] bg-[#F5F7FA] dark:bg-[#161F4D] text-[12.5px] font-bold text-[#334155] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={itResetBusy}
+                onClick={() => void handleConfirmResetItSingle()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {itResetBusy ? 'Resetting...' : 'Yes, Reset Test'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-Only Reset All IT Tests Confirmation Modal */}
+      {canManage && pendingItResetAll && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Reset All Tests"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl p-5 space-y-4">
+            <h3 className="text-[15px] font-extrabold text-[#0F172A] dark:text-white">
+              Reset All Student Tests
+            </h3>
+            <p className="text-[13px] text-[#334155] dark:text-slate-200 leading-relaxed">
+              This will delete all saved attempts, responses, results, and marks for ALL IT Online Tests so every student sees &quot;Start The Test&quot; again. Your exam papers will NOT be deleted.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={itResetBusy}
+                onClick={() => setPendingItResetAll(false)}
+                className="px-4 py-2 rounded-lg border border-[#E2E8F0] dark:border-[#2A356B] bg-[#F5F7FA] dark:bg-[#161F4D] text-[12.5px] font-bold text-[#334155] dark:text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={itResetBusy}
+                onClick={() => void handleConfirmResetItAll()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {itResetBusy ? 'Resetting...' : 'Yes, Reset All'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
