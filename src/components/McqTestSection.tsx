@@ -27,7 +27,12 @@ import {
 import type { ExamPaper } from '../types/exam';
 import {
   fetchStudentItExamPapers,
+  fetchAdminItExamPapers,
+  getItExamVisibilityStatus,
+  isItExamVisibleToStudents,
   matchesItSubjectFilter,
+  subscribeItExamPapers,
+  toggleItExamPaperActive,
 } from '../lib/itExamPortal';
 import {
   downloadItMcqResultsExcel,
@@ -292,6 +297,7 @@ export default function McqTestSection({
   const [savingTest, setSavingTest] = useState(false);
   const [deletingTestId, setDeletingTestId] = useState<string | null>(null);
   const [togglingTestId, setTogglingTestId] = useState<string | null>(null);
+  const [togglingBoardExamId, setTogglingBoardExamId] = useState<string | null>(null);
   const [resettingAttemptKey, setResettingAttemptKey] = useState<string | null>(null);
   const [confirmResetRowId, setConfirmResetRowId] = useState<string | null>(null);
 
@@ -412,11 +418,13 @@ export default function McqTestSection({
     return unsubscribe;
   }, [mode, subjectId, canManage]);
 
-  // Fetch Published IT Online Board Exam Papers from /api/student/exams
+  // Fetch IT Online Board Exam Papers (Admin gets ALL papers to toggle Active/Deactivate; Students get ONLY Active+Published)
   useEffect(() => {
     const isItView =
       mode === 'all' ||
-      (mode === 'subject' && normalizeMcqSubjectKey(subjectId || '') === 'it');
+      (mode === 'subject' &&
+        (normalizeMcqSubjectKey(subjectId || '') === 'it' ||
+          normalizeMcqSubjectKey(subjectName || '') === 'it'));
     if (!isItView) {
       setBoardExams([]);
       return;
@@ -426,7 +434,9 @@ export default function McqTestSection({
     const loadBoardExams = async (showSpinner: boolean) => {
       if (showSpinner && active) setBoardExamsLoading(true);
       try {
-        const list = await fetchStudentItExamPapers();
+        const list = canManage
+          ? await fetchAdminItExamPapers()
+          : await fetchStudentItExamPapers();
         if (active) {
           setBoardExams(list);
         }
@@ -442,12 +452,25 @@ export default function McqTestSection({
     const handleUpdated = () => {
       void loadBoardExams(false);
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadBoardExams(false);
+      }
+    };
+    const unsubRealtime = subscribeItExamPapers(() => {
+      void loadBoardExams(false);
+    });
     window.addEventListener('fyjc-exam-papers-updated', handleUpdated);
+    window.addEventListener('focus', handleUpdated);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
+      unsubRealtime();
       window.removeEventListener('fyjc-exam-papers-updated', handleUpdated);
+      window.removeEventListener('focus', handleUpdated);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [mode, subjectId]);
+  }, [mode, subjectId, subjectName, canManage]);
 
   // Fetch & subscribe to Admin-managed Start Test instructions
   useEffect(() => {
@@ -1149,6 +1172,39 @@ export default function McqTestSection({
     await loadTests(false);
   };
 
+  const handleToggleBoardExamActive = async (paper: ExamPaper) => {
+    if (!canManage) return;
+    setMcqError(null);
+    setMcqSuccess(null);
+    const currentlyActive = isItExamVisibleToStudents(paper);
+    const nextActive = !currentlyActive;
+    setTogglingBoardExamId(paper.paperId);
+    const res = await toggleItExamPaperActive(paper, nextActive);
+    setTogglingBoardExamId(null);
+    if (!res.ok) {
+      setMcqError(res.error || 'Unable to update IT test status.');
+      return;
+    }
+    setBoardExams((prev) =>
+      prev.map((item) =>
+        item.paperId === paper.paperId
+          ? {
+              ...item,
+              status: nextActive ? 'published' : 'draft',
+              isPublished: nextActive,
+              isActive: nextActive,
+              visibleToStudents: nextActive,
+            }
+          : item
+      )
+    );
+    setMcqSuccess(
+      nextActive
+        ? `${paper.title} is now Active and visible to all Students.`
+        : `${paper.title} has been Deactivated and hidden from Students.`
+    );
+  };
+
   const handleDeleteTest = async (test: McqTest) => {
     if (!canManage) return;
     setMcqError(null);
@@ -1334,13 +1390,31 @@ export default function McqTestSection({
   const visibleBoardExams = useMemo(() => {
     if (!onStartBoardExam) return [];
     const normalizedSubj = subjectId ? normalizeMcqSubjectKey(subjectId) : '';
+    const normalizedSubjName = subjectName ? normalizeMcqSubjectKey(subjectName) : '';
     const isItContext =
-      (mode === 'subject' && normalizedSubj === 'it') ||
+      (mode === 'subject' &&
+        (normalizedSubj === 'it' || normalizedSubjName === 'it')) ||
       (mode === 'all' &&
         (selectedSubjectFilter === 'all' || selectedSubjectFilter === 'it'));
     if (!isItContext) return [];
-    return boardExams.filter((paper) => matchesItSubjectFilter(paper));
-  }, [boardExams, mode, subjectId, selectedSubjectFilter, onStartBoardExam]);
+    const effectiveStudentView = !canManage || previewStudentView;
+    return boardExams.filter((paper) => {
+      if (!matchesItSubjectFilter(paper)) return false;
+      if (effectiveStudentView) {
+        return isItExamVisibleToStudents(paper);
+      }
+      return true;
+    });
+  }, [
+    boardExams,
+    mode,
+    subjectId,
+    subjectName,
+    selectedSubjectFilter,
+    onStartBoardExam,
+    canManage,
+    previewStudentView,
+  ]);
 
   const boardPlacementTabs = useMemo(() => {
     const sections = Array.from(
@@ -3343,7 +3417,9 @@ export default function McqTestSection({
             {/* Admin-only shortcut to Examination Controller for IT Online Board Papers */}
             {canManage &&
               onOpenExamAdmin &&
-              ((mode === 'subject' && normalizeMcqSubjectKey(subjectId || '') === 'it') ||
+              ((mode === 'subject' &&
+                (normalizeMcqSubjectKey(subjectId || '') === 'it' ||
+                  normalizeMcqSubjectKey(subjectName || '') === 'it')) ||
                 (mode === 'all' &&
                   (selectedSubjectFilter === 'all' || selectedSubjectFilter === 'it'))) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-2.5">
@@ -3417,62 +3493,97 @@ export default function McqTestSection({
                 )}
 
                 <div className="space-y-2.5">
-                  {filteredBoardExams.map((paper) => (
-                    <div
-                      key={paper.paperId}
-                      className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start sm:items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
-                          <ClipboardList className="w-4 h-4 text-[#7C3AED]" />
-                        </div>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
-                              {paper.title}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                              Published
-                            </span>
+                  {filteredBoardExams.map((paper) => {
+                    const visStatus = getItExamVisibilityStatus(paper);
+                    const isActiveForStudents = visStatus === 'published';
+                    const isTogglingPaper = togglingBoardExamId === paper.paperId;
+                    return (
+                      <div
+                        key={paper.paperId}
+                        className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="flex items-start sm:items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] flex items-center justify-center shrink-0">
+                            <ClipboardList className="w-4 h-4 text-[#7C3AED]" />
                           </div>
-                          <div className="text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
-                              {paper.placementSection || 'Mock Tests'}
-                            </span>
-                            <span>&bull;</span>
-                            <span>{paper.sections.length} Questions</span>
-                            <span>&bull;</span>
-                            <span>{paper.durationMinutes} min</span>
-                            <span>&bull;</span>
-                            <span>{paper.totalMarks} Marks</span>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[14px] font-bold text-[#0F172A] dark:text-white break-words">
+                                {paper.title}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                                  isActiveForStudents
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                    : visStatus === 'hidden'
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {isActiveForStudents
+                                  ? 'Active'
+                                  : visStatus === 'hidden'
+                                  ? 'Inactive'
+                                  : 'Draft'}
+                              </span>
+                            </div>
+                            <div className="text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                                {paper.placementSection || 'Mock Tests'}
+                              </span>
+                              <span>&bull;</span>
+                              <span>{paper.sections.length} Questions</span>
+                              <span>&bull;</span>
+                              <span>{paper.durationMinutes} min</span>
+                              <span>&bull;</span>
+                              <span>{paper.totalMarks} Marks</span>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <EditableButtonControl
-                          buttonId={`board_exam_${paper.paperId}__start`}
-                          section="Information Technology"
-                          defaultLabel="Start The Test"
-                        >
-                          {(label) => (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canManage && !previewStudentView && (
                             <button
                               type="button"
-                              onClick={() => onStartBoardExam?.(paper)}
-                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                              style={{
-                                background:
-                                  'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                              }}
+                              disabled={isTogglingPaper}
+                              onClick={() => void handleToggleBoardExamActive(paper)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11.5px] font-bold cursor-pointer disabled:opacity-50 transition-colors ${
+                                isActiveForStudents
+                                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-100'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100'
+                              }`}
                             >
-                              <Play className="w-3.5 h-3.5" />
-                              <span>{label}</span>
+                              {isTogglingPaper
+                                ? 'Updating...'
+                                : isActiveForStudents
+                                ? 'Deactivate'
+                                : 'Activate'}
                             </button>
                           )}
-                        </EditableButtonControl>
+                          <EditableButtonControl
+                            buttonId={`board_exam_${paper.paperId}__start`}
+                            section="Information Technology"
+                            defaultLabel="Start The Test"
+                          >
+                            {(label) => (
+                              <button
+                                type="button"
+                                onClick={() => onStartBoardExam?.(paper)}
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                                style={{
+                                  background:
+                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                }}
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            )}
+                          </EditableButtonControl>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

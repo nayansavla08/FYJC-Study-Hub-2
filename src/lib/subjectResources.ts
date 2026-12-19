@@ -1763,7 +1763,7 @@ export async function toggleMcqTestActive(
 
   const { error } = await supabase
     .from('mcq_tests')
-    .update({ is_active: nextActive })
+    .update({ is_active: nextActive, is_published: nextActive })
     .in('id', ids);
 
   if (error && qRes.error) {

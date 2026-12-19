@@ -12538,9 +12538,30 @@ export default function Dashboard(props: DashboardProps) {
                   }).catch(() => null);
 
                   let evaluatedResult: ExamAttemptResult | null = null;
+                  let savedByRpc = false;
                   if (res && res.ok) {
-                    const data = (await res.json()) as { result?: ExamAttemptResult };
-                    if (data.result) evaluatedResult = data.result;
+                    const ct = (res.headers.get('content-type') || '').toLowerCase();
+                    if (ct.includes('application/json')) {
+                      const data = (await res.json()) as { result?: ExamAttemptResult };
+                      if (data.result) evaluatedResult = data.result;
+                    }
+                  }
+                  const {
+                    submitItExamViaSupabaseRpc,
+                    syncSubmissionToSupabase,
+                  } = await import('../lib/itExamPortal');
+                  if (!evaluatedResult) {
+                    evaluatedResult = await submitItExamViaSupabaseRpc({
+                      paperId: activePaper.paperId,
+                      seatNo: activeSession.seatNo,
+                      studentName: examStudentName,
+                      division: studentDivision,
+                      rollNumber: examRollDigits,
+                      stream: activeSession.stream,
+                      answers,
+                      timeTakenSeconds,
+                    });
+                    if (evaluatedResult) savedByRpc = true;
                   }
                   if (!evaluatedResult) {
                     const { evaluateExamSubmission } = await import('../utils/examEvaluator');
@@ -12559,12 +12580,13 @@ export default function Dashboard(props: DashboardProps) {
                       }
                     );
                   }
-                  const { syncSubmissionToSupabase } = await import('../lib/itExamPortal');
-                  await syncSubmissionToSupabase(
-                    evaluatedResult,
-                    studentIdStr,
-                    studentDivision
-                  );
+                  if (!savedByRpc) {
+                    await syncSubmissionToSupabase(
+                      evaluatedResult,
+                      studentIdStr,
+                      studentDivision
+                    );
+                  }
                   return evaluatedResult;
                 }}
                 onFinishExam={(result) =>

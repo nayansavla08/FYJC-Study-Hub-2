@@ -156,6 +156,24 @@ function isMissingRelationOrRpcError(msg: string, code?: string): boolean {
   );
 }
 
+function isJsonResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
+}
+
+async function getSupabaseSessionWithRetry() {
+  if (!supabase) return null;
+  try {
+    const first = await supabase.auth.getSession();
+    if (first.data?.session) return first.data.session;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const second = await supabase.auth.getSession();
+    return second.data?.session || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetches student-visible (Published + Active) IT Exam Papers.
  * Tries Supabase RPC first (persistent across Vercel), falling back cleanly to /api/student/exams.
@@ -165,8 +183,8 @@ export async function fetchStudentItExamPapers(): Promise<ExamPaper[]> {
 
   if (supabase) {
     try {
-      const { data: sesData } = await supabase.auth.getSession();
-      if (sesData?.session) {
+      const session = await getSupabaseSessionWithRetry();
+      if (session) {
         const rpcRes = await supabase.rpc('get_student_it_exam_papers');
         if (!rpcRes.error && Array.isArray(rpcRes.data)) {
           for (const raw of rpcRes.data as Record<string, unknown>[]) {
@@ -184,7 +202,7 @@ export async function fetchStudentItExamPapers(): Promise<ExamPaper[]> {
 
   try {
     const res = await fetch('/api/student/exams', { cache: 'no-store' });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = (await res.json()) as { exams?: ExamPaper[] };
       if (Array.isArray(data.exams)) {
         for (const raw of data.exams) {
@@ -200,6 +218,195 @@ export async function fetchStudentItExamPapers(): Promise<ExamPaper[]> {
   }
 
   return Array.from(merged.values());
+}
+
+/**
+ * Fetches ALL IT Exam Papers for Admin (Active + Inactive + Draft) so Admin can
+ * permanently see and toggle Active / Deactivate on every IT online test.
+ */
+export async function fetchAdminItExamPapers(): Promise<ExamPaper[]> {
+  const merged = new Map<string, ExamPaper>();
+
+  if (supabase) {
+    try {
+      const session = await getSupabaseSessionWithRetry();
+      if (session) {
+        const { data, error } = await supabase
+          .from('it_exam_papers')
+          .select('*')
+          .order('updated_at', { ascending: false });
+        if (!error && Array.isArray(data)) {
+          for (const raw of data as Record<string, unknown>[]) {
+            const p = mapDbRowToExamPaper(raw);
+            merged.set(p.paperId, p);
+          }
+        }
+      }
+    } catch {
+      // ignore and continue to fallbacks
+    }
+  }
+
+  try {
+    const res = await fetch('/api/admin/exams', { cache: 'no-store' });
+    if (res.ok && isJsonResponse(res)) {
+      const data = (await res.json()) as { exams?: ExamPaper[] };
+      if (Array.isArray(data.exams)) {
+        for (const raw of data.exams) {
+          const p = normalizeExamVisibility(raw);
+          if (!merged.has(p.paperId)) {
+            merged.set(p.paperId, p);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore Express API unavailability on Vercel
+  }
+
+  // Always include published papers reachable via student API/RPC as a final merge fallback
+  if (merged.size === 0) {
+    const fallbackStudent = await fetchStudentItExamPapers();
+    for (const p of fallbackStudent) {
+      merged.set(p.paperId, p);
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
+/**
+ * Permanently toggles an IT Exam Paper between Active (visible to students immediately)
+ * and Inactive (hidden from students immediately). Syncs Supabase + Express API.
+ */
+export async function toggleItExamPaperActive(
+  paper: ExamPaper,
+  nextActive: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  let supaSynced = false;
+  let supaError: string | undefined;
+
+  if (supabase) {
+    const flagsRes = await syncAdminExamFlagsToSupabase(paper.paperId, {
+      isPublished: nextActive,
+      isActive: nextActive,
+    });
+    if (flagsRes.synced) {
+      supaSynced = true;
+    } else {
+      // If the paper lived only in Express portal-db.json and wasn't saved to Supabase yet,
+      // upsert it now with the desired active/published flags so Vercel students receive it immediately.
+      const upsertRes = await syncAdminExamSaveToSupabase({
+        ...paper,
+        status: nextActive ? 'published' : 'draft',
+        isPublished: nextActive,
+        isActive: nextActive,
+        visibleToStudents: nextActive,
+      });
+      if (upsertRes.synced) {
+        supaSynced = true;
+      } else {
+        supaError = flagsRes.error || upsertRes.error;
+      }
+    }
+  }
+
+  let apiOk = false;
+  try {
+    const apiRes = await fetch(
+      `/api/admin/exams/${encodeURIComponent(paper.paperId)}/publish`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publish: nextActive,
+          isPublished: nextActive,
+          isActive: nextActive,
+        }),
+      }
+    );
+    apiOk = apiRes.ok && isJsonResponse(apiRes);
+  } catch {
+    // Express API may not exist on Vercel
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+  }
+
+  if (!supaSynced && !apiOk) {
+    return {
+      ok: false,
+      error: supaError || 'Unable to update test status. Please try again.',
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Subscribes to live Supabase changes on public.it_exam_papers so Student Dashboards
+ * immediately reflect Admin Activate / Deactivate toggles without a manual refresh.
+ */
+export function subscribeItExamPapers(onChange: () => void): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+  let channel: ReturnType<typeof client.channel> | null = null;
+  try {
+    channel = client
+      .channel(`it-exam-papers-live-${Math.random().toString(36).slice(2, 8)}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'it_exam_papers' },
+        () => {
+          onChange();
+        }
+      )
+      .subscribe();
+  } catch {
+    return () => {};
+  }
+
+  return () => {
+    if (channel) {
+      void client.removeChannel(channel);
+    }
+  };
+}
+
+/**
+ * Grades an IT Exam submission strictly on Supabase server side (so Vercel students
+ * get exact marks, correct answer keys, and Result PDF even without Express server.ts).
+ */
+export async function submitItExamViaSupabaseRpc(params: {
+  paperId: string;
+  seatNo: string;
+  studentName: string;
+  division: string;
+  rollNumber: string;
+  stream: string;
+  answers: Record<string, unknown>;
+  timeTakenSeconds: number;
+}): Promise<ExamAttemptResult | null> {
+  if (!supabase) return null;
+  try {
+    const rpcRes = await supabase.rpc('submit_student_it_exam', {
+      p_paper_id: params.paperId,
+      p_seat_no: params.seatNo,
+      p_student_name: params.studentName,
+      p_division: params.division,
+      p_roll_number: params.rollNumber,
+      p_stream: params.stream,
+      p_answers: params.answers,
+      p_time_taken_seconds: params.timeTakenSeconds,
+    });
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      return rpcRes.data as ExamAttemptResult;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
