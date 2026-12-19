@@ -19,6 +19,7 @@ export interface EvsProjectItem {
   file_path: string | null;
   file_name: string | null;
   storage_bucket?: string;
+  display_order?: number;
   created_at: string;
 }
 
@@ -422,25 +423,40 @@ export async function fetchEvsProjectItems(): Promise<{
     return { ok: false, items: [], error: 'Your Account is Blocked. Please contact Admin.' };
   }
 
-  const fullQuery = await supabase
+  let hasDisplayOrderColumn = true;
+  let fullQuery = await supabase
     .from('evs_project_items')
-    .select('id, item_type, title, display_title, content, file_path, file_name, storage_bucket, created_at')
+    .select('id, item_type, title, display_title, content, file_path, file_name, storage_bucket, display_order, created_at')
+    .order('display_order', { ascending: true })
     .order('created_at', { ascending: false });
 
   let rows: Record<string, unknown>[] = [];
   if (fullQuery.error) {
     if (isMissingRelationOrColumn(fullQuery.error.message, (fullQuery.error as { code?: string }).code)) {
-      const legacy = await supabase
+      hasDisplayOrderColumn = false;
+      const midQuery = await supabase
         .from('evs_project_items')
-        .select('id, item_type, title, content, file_path, file_name, created_at')
+        .select('id, item_type, title, display_title, content, file_path, file_name, storage_bucket, created_at')
         .order('created_at', { ascending: false });
-      if (legacy.error) {
-        if (isMissingRelationOrColumn(legacy.error.message, (legacy.error as { code?: string }).code)) {
-          return { ok: true, items: [] };
+      if (midQuery.error) {
+        if (isMissingRelationOrColumn(midQuery.error.message, (midQuery.error as { code?: string }).code)) {
+          const legacy = await supabase
+            .from('evs_project_items')
+            .select('id, item_type, title, content, file_path, file_name, created_at')
+            .order('created_at', { ascending: false });
+          if (legacy.error) {
+            if (isMissingRelationOrColumn(legacy.error.message, (legacy.error as { code?: string }).code)) {
+              return { ok: true, items: [] };
+            }
+            return { ok: false, items: [], error: sanitizeUiError(legacy.error.message) };
+          }
+          rows = (legacy.data || []) as Record<string, unknown>[];
+        } else {
+          return { ok: false, items: [], error: sanitizeUiError(midQuery.error.message) };
         }
-        return { ok: false, items: [], error: sanitizeUiError(legacy.error.message) };
+      } else {
+        rows = (midQuery.data || []) as Record<string, unknown>[];
       }
-      rows = (legacy.data || []) as Record<string, unknown>[];
     } else {
       return { ok: false, items: [], error: sanitizeUiError(fullQuery.error.message) };
     }
@@ -452,6 +468,10 @@ export async function fetchEvsProjectItems(): Promise<{
     const rawTitle = typeof row.title === 'string' ? row.title : '';
     const rawDisplay = typeof row.display_title === 'string' && row.display_title.trim() ? row.display_title : rawTitle;
     const parsedContent = parseContentWithLink(typeof row.content === 'string' ? row.content : '');
+    const orderNum =
+      hasDisplayOrderColumn && typeof row.display_order === 'number' && Number.isFinite(row.display_order)
+        ? row.display_order
+        : undefined;
     return {
       id: String(row.id ?? ''),
       item_type: (row.item_type === 'file' ? 'file' : 'instruction') as EvsItemType,
@@ -462,12 +482,81 @@ export async function fetchEvsProjectItems(): Promise<{
       file_path: typeof row.file_path === 'string' ? row.file_path : null,
       file_name: typeof row.file_name === 'string' ? row.file_name : null,
       storage_bucket: typeof row.storage_bucket === 'string' ? row.storage_bucket : undefined,
+      ...(orderNum !== undefined ? { display_order: orderNum } : {}),
       created_at:
         typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
     };
   });
 
+  if (hasDisplayOrderColumn) {
+    items.sort((a, b) => {
+      const oa = a.display_order ?? Number.MAX_SAFE_INTEGER;
+      const ob = b.display_order ?? Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return (new Date(b.created_at).getTime() || 0) - (new Date(a.created_at).getTime() || 0);
+    });
+  }
+
   return { ok: true, items };
+}
+
+export async function saveEvsItemsDisplayOrder(
+  orderedIds: string[]
+): Promise<{ ok: boolean; persistedInTable: boolean; error?: string }> {
+  const cleanIds = Array.from(
+    new Set(
+      orderedIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (cleanIds.length === 0) return { ok: true, persistedInTable: true };
+  if (!supabase) return { ok: false, persistedInTable: false, error: 'Service is unavailable.' };
+  if (!(await hasActiveAuthSession())) {
+    return { ok: false, persistedInTable: false, error: 'Your session has expired. Please sign in again.' };
+  }
+
+  // Primary: atomic SECURITY DEFINER RPC (updates display_order on evs_project_items)
+  const rpcRes = await supabase.rpc('admin_reorder_evs_items', {
+    p_ordered_ids: cleanIds,
+  });
+
+  if (!rpcRes.error) {
+    return { ok: true, persistedInTable: true };
+  }
+
+  const rpcMsg = rpcRes.error.message || '';
+  const rpcCode = (rpcRes.error as { code?: string }).code;
+
+  // Fallback: direct display_order updates if RPC is missing but column already exists
+  if (isMissingRelationOrColumn(rpcMsg, rpcCode)) {
+    let anyFailed = false;
+    let missingCol = false;
+    const nowIso = new Date().toISOString();
+    for (let idx = 0; idx < cleanIds.length; idx++) {
+      const { error } = await supabase
+        .from('evs_project_items')
+        .update({ display_order: idx, updated_at: nowIso })
+        .eq('id', cleanIds[idx]);
+      if (error) {
+        if (isMissingRelationOrColumn(error.message, (error as { code?: string }).code)) {
+          missingCol = true;
+          break;
+        }
+        anyFailed = true;
+      }
+    }
+    if (missingCol) {
+      // Migration 053 not run yet — caller falls back to savePdfOrder('evs::all', cleanIds)
+      return { ok: true, persistedInTable: false };
+    }
+    if (!anyFailed) {
+      return { ok: true, persistedInTable: true };
+    }
+    return { ok: false, persistedInTable: false, error: 'Unable to save EVS item order.' };
+  }
+
+  return { ok: false, persistedInTable: false, error: sanitizeUiError(rpcMsg) };
 }
 
 export async function createEvsInstruction(params: {

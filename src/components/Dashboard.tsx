@@ -188,6 +188,7 @@ import {
   updateEvsProjectFile,
   createEvsFileFromExisting,
   deleteEvsProjectItem,
+  saveEvsItemsDisplayOrder,
   subscribeEvsProjectItems,
   fetchExaminationTimetables,
   uploadExaminationTimetable,
@@ -1221,6 +1222,12 @@ export default function Dashboard(props: DashboardProps) {
   const [savingEvsOrder, setSavingEvsOrder] = useState(false);
   const [draggingEvsId, setDraggingEvsId] = useState<string | null>(null);
   const [dragOverEvsId, setDragOverEvsId] = useState<string | null>(null);
+  const [savedEvsAllOrder, setSavedEvsAllOrder] = useState<string[]>(() =>
+    getInstantPdfOrder('evs::all')
+  );
+  const [draftEvsAllOrder, setDraftEvsAllOrder] = useState<string[] | null>(null);
+  const [evsReorderMode, setEvsReorderMode] = useState(false);
+  const [savingEvsAllOrder, setSavingEvsAllOrder] = useState(false);
 
   // Examination Time Tables state
   const [examTab, setExamTab] = useState<ExamTimetableType>('unit_test_2');
@@ -1894,15 +1901,18 @@ export default function Dashboard(props: DashboardProps) {
       setEvsItems([]);
       setSavedEvsPdfOrder([]);
       setDraftEvsPdfOrder(null);
+      setSavedEvsAllOrder([]);
+      setDraftEvsAllOrder(null);
       setEvsLoading(false);
       return;
     }
     let active = true;
     async function loadEvs(showSpinner = false) {
       if (showSpinner && active && !evsLoadedOnceRef.current) setEvsLoading(true);
-      const [res, order] = await Promise.all([
+      const [res, order, allOrder] = await Promise.all([
         fetchEvsProjectItems(),
         fetchPdfOrder('evs::files'),
+        fetchPdfOrder('evs::all'),
       ]);
       if (!active) return;
       evsLoadedOnceRef.current = true;
@@ -1915,6 +1925,8 @@ export default function Dashboard(props: DashboardProps) {
       }
       setSavedEvsPdfOrder(order);
       setDraftEvsPdfOrder(null);
+      setSavedEvsAllOrder(allOrder);
+      setDraftEvsAllOrder(null);
       setEvsLoading(false);
     }
     void loadEvs(!evsLoadedOnceRef.current);
@@ -1928,10 +1940,18 @@ export default function Dashboard(props: DashboardProps) {
         setDraftEvsPdfOrder(null);
       });
     });
+    const unsubAllOrder = subscribePdfOrder('evs::all', () => {
+      void fetchPdfOrder('evs::all').then((nextAllOrder) => {
+        if (!active) return;
+        setSavedEvsAllOrder(nextAllOrder);
+        setDraftEvsAllOrder(null);
+      });
+    });
     return () => {
       active = false;
       unsubscribe();
       unsubOrder();
+      unsubAllOrder();
     };
   }, [activeTab, hasLiveAccount]);
 
@@ -4860,19 +4880,133 @@ export default function Dashboard(props: DashboardProps) {
     [isAdmin, draggingEvsId, orderedEvsFileItems]
   );
 
+  const hasDbEvsDisplayOrder = useMemo(() => {
+    const vals = evsItems
+      .map((i) => i.display_order)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    return vals.length === evsItems.length && new Set(vals).size > 1;
+  }, [evsItems]);
+
+  const evsBaselineAllItems = useMemo(() => {
+    if (hasDbEvsDisplayOrder) {
+      return [...evsItems].sort((a, b) => {
+        const orderA = typeof a.display_order === 'number' ? a.display_order : 0;
+        const orderB = typeof b.display_order === 'number' ? b.display_order : 0;
+        if (orderA !== orderB) return orderA - orderB;
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      });
+    }
+    if (savedEvsAllOrder.length > 0) {
+      return applySavedOrder(evsItems, savedEvsAllOrder, (item) => item.id);
+    }
+    return [...evsInstructionItems, ...applySavedOrder(evsFileItems, savedEvsPdfOrder, (item) => item.id)];
+  }, [evsItems, hasDbEvsDisplayOrder, savedEvsAllOrder, evsInstructionItems, evsFileItems, savedEvsPdfOrder]);
+
+  const orderedEvsAllItems = useMemo(() => {
+    if (draftEvsAllOrder) {
+      return applySavedOrder(evsItems, draftEvsAllOrder, (item) => item.id);
+    }
+    return evsBaselineAllItems;
+  }, [draftEvsAllOrder, evsItems, evsBaselineAllItems]);
+
+  const orderedEvsInstructionItems = useMemo(
+    () => orderedEvsAllItems.filter((i) => i.item_type === 'instruction'),
+    [orderedEvsAllItems]
+  );
+
+  const hasEvsAllOrderChanges = useMemo(() => {
+    if (!draftEvsAllOrder) return false;
+    const baseline = evsBaselineAllItems.map((i) => i.id);
+    return JSON.stringify(draftEvsAllOrder) !== JSON.stringify(baseline);
+  }, [draftEvsAllOrder, evsBaselineAllItems]);
+
+  const handleMoveEvsAllItem = useCallback(
+    (id: string, direction: 'up' | 'down') => {
+      if (!isAdmin) return;
+      const currentKeys = orderedEvsAllItems.map((i) => i.id);
+      const fromIndex = currentKeys.indexOf(id);
+      if (fromIndex < 0) return;
+      const targetIndex = direction === 'up' ? fromIndex - 1 : fromIndex + 1;
+      if (targetIndex < 0 || targetIndex >= currentKeys.length) return;
+      const next = reorderKeysByStep(currentKeys, fromIndex, direction === 'up' ? -1 : 1);
+      setDraftEvsAllOrder(next);
+      setEvsFeedback(null);
+    },
+    [isAdmin, orderedEvsAllItems]
+  );
+
+  const handleSaveEvsAllOrder = async () => {
+    if (!isAdmin || !hasEvsAllOrderChanges || savingEvsAllOrder) return;
+    const keys = orderedEvsAllItems.map((i) => i.id);
+    setSavingEvsAllOrder(true);
+    setEvsFeedback(null);
+    const [tableRes, fallbackRes] = await Promise.all([
+      saveEvsItemsDisplayOrder(keys),
+      savePdfOrder('evs::all', keys),
+    ]);
+    setSavingEvsAllOrder(false);
+    if (!tableRes.ok && !fallbackRes.ok) {
+      setEvsFeedback({
+        type: 'error',
+        text: tableRes.error || fallbackRes.error || 'Unable to save EVS order.',
+      });
+      return;
+    }
+    if (!tableRes.persistedInTable && !fallbackRes.ok) {
+      setEvsFeedback({
+        type: 'error',
+        text: fallbackRes.error || 'Unable to save EVS order. Please run Migration 053.',
+      });
+      return;
+    }
+    setEvsItems((prev) => {
+      const byId = new Map(prev.map((item) => [item.id, item]));
+      const next: EvsProjectItem[] = [];
+      keys.forEach((id, idx) => {
+        const found = byId.get(id);
+        if (found) {
+          next.push({ ...found, display_order: idx });
+          byId.delete(id);
+        }
+      });
+      byId.forEach((rest) => next.push(rest));
+      return next;
+    });
+    setSavedEvsAllOrder(keys);
+    setDraftEvsAllOrder(null);
+    setEvsFeedback({
+      type: 'success',
+      text: 'Order saved! Students will see the updated order immediately.',
+    });
+    showDashboardToast('Order saved!');
+  };
+
   const handleSaveEvsOrder = async () => {
     if (!isAdmin || !hasEvsOrderChanges || savingEvsOrder) return;
     const keys = orderedEvsFileItems.map((i) => i.id);
     setSavingEvsOrder(true);
     setEvsFeedback(null);
     const res = await savePdfOrder('evs::files', keys);
-    setSavingEvsOrder(false);
     if (!res.ok) {
+      setSavingEvsOrder(false);
       setEvsFeedback({ type: 'error', text: res.error || 'Unable to save PDF order.' });
       return;
     }
+    // Keep unified display order aligned with the newly saved PDF sequence
+    const fileIdSet = new Set(keys);
+    let fileCursor = 0;
+    const nextAllKeys = orderedEvsAllItems.map((item) =>
+      fileIdSet.has(item.id) ? keys[fileCursor++] : item.id
+    );
+    await Promise.all([
+      saveEvsItemsDisplayOrder(nextAllKeys),
+      savePdfOrder('evs::all', nextAllKeys),
+    ]);
+    setSavingEvsOrder(false);
     setSavedEvsPdfOrder(keys);
     setDraftEvsPdfOrder(null);
+    setSavedEvsAllOrder(nextAllKeys);
+    setDraftEvsAllOrder(null);
     setEvsFeedback({ type: 'success', text: 'Saved Successfully' });
     showDashboardToast('Saved Successfully');
   };
@@ -6992,18 +7126,34 @@ export default function Dashboard(props: DashboardProps) {
               </div>
             ) : activeTab === 'evs_project' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3.5 overflow-y-auto">
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectNav('subjects')}
-                    className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer"
-                    aria-label="Back to My Subjects"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </button>
-                  <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white">
-                    EVS Project
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav('subjects')}
+                      className="p-1.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white cursor-pointer shrink-0"
+                      aria-label="Back to My Subjects"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <h2 className="text-[17px] font-bold text-[#0F172A] dark:text-white leading-tight">
+                      EVS Project and Assignment
+                    </h2>
+                  </div>
+                  {isAdmin && orderedEvsAllItems.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setEvsReorderMode((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-bold border transition-colors cursor-pointer shrink-0 ${
+                        evsReorderMode
+                          ? 'bg-[#7C3AED] text-white border-[#7C3AED] shadow-sm'
+                          : 'bg-[#F5F7FA] dark:bg-[#161F4D] text-[#0F172A] dark:text-white border-[#E2E8F0] dark:border-[#253066] hover:border-[#7C3AED]'
+                      }`}
+                    >
+                      <GripHorizontal className="w-3.5 h-3.5 shrink-0" />
+                      <span>{evsReorderMode ? 'Close Reorder' : 'Manage Order'}</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* EVS Tabs: Students see "EVS Project - Information" (and Audio Message only when published); Admins manage Instructions, Upload File / PDF & Audio Message */}
@@ -7078,7 +7228,7 @@ export default function Dashboard(props: DashboardProps) {
                     <EditableButtonControl
                       buttonId="evs_student_tab_info"
                       section="EVS"
-                      defaultLabel="EVS Project - Information"
+                      defaultLabel="EVS Assignment and Project Information"
                     >
                       {(label) => (
                         <button
@@ -7144,6 +7294,118 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 )}
 
+                {/* Admin-only Unified Reorder Panel (moves Title + PDF + Information together) */}
+                {isAdmin && evsReorderMode && orderedEvsAllItems.length > 0 && (
+                  <div
+                    className="rounded-2xl bg-[#F8FAFC] dark:bg-[#161F4D] border-2 border-[#7C3AED]/40 dark:border-[#7C3AED]/60 p-3.5 space-y-3 shrink-0"
+                    aria-label="Manage EVS item order"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="text-[13px] font-extrabold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                          <GripHorizontal className="w-4 h-4 text-[#7C3AED]" />
+                          <span>Manage Order (Admin Only)</span>
+                        </div>
+                        <p className="text-[11.5px] text-[#64748B] dark:text-slate-300">
+                          Use Up/Down arrows to shuffle items. Each item moves with its Title, PDF, and Information together.
+                        </p>
+                      </div>
+                      {hasEvsAllOrderChanges && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setDraftEvsAllOrder(null)}
+                            disabled={savingEvsAllOrder}
+                            className="px-3 py-1.5 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                          >
+                            Reset
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveEvsAllOrder()}
+                            disabled={savingEvsAllOrder}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{savingEvsAllOrder ? 'Saving...' : 'Save Order'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {hasEvsAllOrderChanges && (
+                      <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-1.5 text-[11.5px] font-semibold text-amber-800 dark:text-amber-300">
+                        Unsaved order changes — click Save Order to persist in the database for all students.
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      {orderedEvsAllItems.map((item, idx) => {
+                        const cleanTitle =
+                          stripPdfExtension(item.display_title || item.title) || 'EVS Item';
+                        const isFirst = idx === 0;
+                        const isLast = idx === orderedEvsAllItems.length - 1;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-xl bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#253066] px-3 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#7C3AED]/10 text-[#7C3AED] dark:bg-[#7C3AED]/25 dark:text-violet-200 text-[12px] font-extrabold shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-bold text-[#0F172A] dark:text-white truncate">
+                                  {cleanTitle}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-[#1B2559] text-slate-600 dark:text-slate-300 uppercase">
+                                    {item.item_type === 'instruction' ? 'Info' : 'File'}
+                                  </span>
+                                  {item.file_path && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800">
+                                      <FileText className="w-2.5 h-2.5" />
+                                      PDF Attached
+                                    </span>
+                                  )}
+                                  {item.content && (
+                                    <span className="text-[11px] text-[#64748B] dark:text-slate-400 truncate max-w-[240px]">
+                                      {item.content.replace(/\s+/g, ' ').trim().slice(0, 55)}
+                                      {item.content.trim().length > 55 ? '…' : ''}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleMoveEvsAllItem(item.id, 'up')}
+                                disabled={isFirst || savingEvsAllOrder}
+                                aria-label={`Move ${cleanTitle} up`}
+                                title={isFirst ? 'Already at top' : 'Move Up'}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] hover:text-[#7C3AED] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleMoveEvsAllItem(item.id, 'down')}
+                                disabled={isLast || savingEvsAllOrder}
+                                aria-label={`Move ${cleanTitle} down`}
+                                title={isLast ? 'Already at bottom' : 'Move Down'}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:border-[#7C3AED] hover:text-[#7C3AED] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {!isAdmin && isEvsAudioTabVisible && evsStudentTab === 'audio_message' ? (
                   <Suspense fallback={<DashboardSubViewFallback />}>
                     <SubjectAudioMessageSection
@@ -7153,10 +7415,8 @@ export default function Dashboard(props: DashboardProps) {
                     />
                   </Suspense>
                 ) : !isAdmin ? (
-                  <div className="space-y-4">
-                    {evsLoading &&
-                    evsInstructionItems.length === 0 &&
-                    orderedEvsFileItems.length === 0 ? (
+                  <div className="space-y-3">
+                    {evsLoading && orderedEvsAllItems.length === 0 ? (
                       <div className="space-y-3 animate-pulse" aria-label="Loading EVS content">
                         <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-4 space-y-2">
                           <div className="h-4 w-1/3 rounded bg-slate-200 dark:bg-[#232D61]" />
@@ -7175,16 +7435,30 @@ export default function Dashboard(props: DashboardProps) {
                           ))}
                         </div>
                       </div>
-                    ) : evsInstructionItems.length === 0 && orderedEvsFileItems.length === 0 ? (
+                    ) : orderedEvsAllItems.length === 0 ? (
                       <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] py-8 px-4 text-center text-[13px] text-[#64748B] dark:text-slate-300">
                         No EVS Project instructions or PDFs added yet.
                       </div>
                     ) : (
                       <>
-                        {/* Info Text + Links ON TOP */}
-                        {evsInstructionItems.length > 0 && (
-                          <div className="space-y-2.5">
-                            {evsInstructionItems.map((item) => {
+                        {/* All EVS items rendered in exact Admin-saved display_order (Title + PDF + Information together) */}
+                        <div className="flex flex-col gap-2.5">
+                          {orderedEvsAllItems
+                            .slice(0, evsFilesVisibleCount)
+                            .map((item) => {
+                              if (item.item_type === 'file') {
+                                return (
+                                  <MemoEvsPdfCard
+                                    key={item.id}
+                                    item={item}
+                                    isAdmin={false}
+                                    deleting={false}
+                                    onOpenHubFile={handleOpenHubFile}
+                                    onEdit={handleOpenEditEvsFile}
+                                    onDelete={handleDeleteEvsItem}
+                                  />
+                                );
+                              }
                               const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, false);
                               const cleanTitle =
                                 stripPdfExtension(item.display_title || item.title) ||
@@ -7274,49 +7548,27 @@ export default function Dashboard(props: DashboardProps) {
                                 </div>
                               );
                             })}
-                          </div>
-                        )}
-
-                        {/* PDF Cards BELOW (in exact Admin-saved order) */}
-                        {orderedEvsFileItems.length > 0 && (
-                          <>
-                            <div className="flex flex-col gap-2">
-                              {orderedEvsFileItems
-                                .slice(0, evsFilesVisibleCount)
-                                .map((item) => (
-                                  <MemoEvsPdfCard
-                                    key={item.id}
-                                    item={item}
-                                    isAdmin={false}
-                                    deleting={false}
-                                    onOpenHubFile={handleOpenHubFile}
-                                    onEdit={handleOpenEditEvsFile}
-                                    onDelete={handleDeleteEvsItem}
-                                  />
-                                ))}
-                            </div>
-                            {orderedEvsFileItems.length > evsFilesVisibleCount && (
-                              <div className="flex justify-center pt-1">
-                                <EditableButtonControl
-                                  buttonId="evs_load_more_pdfs"
-                                  section="EVS"
-                                  defaultLabel="Load More PDFs"
+                        </div>
+                        {orderedEvsAllItems.length > evsFilesVisibleCount && (
+                          <div className="flex justify-center pt-1">
+                            <EditableButtonControl
+                              buttonId="evs_load_more_pdfs"
+                              section="EVS"
+                              defaultLabel="Load More PDFs"
+                            >
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
+                                  }
+                                  className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
                                 >
-                                  {(label) => (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setEvsFilesVisibleCount((c) => c + EVS_PDF_PAGE_SIZE)
-                                      }
-                                      className="px-4 py-2 rounded-full text-[12.5px] font-bold bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-[#7C3AED] transition-colors cursor-pointer"
-                                    >
-                                      {label} ({orderedEvsFileItems.length - evsFilesVisibleCount} remaining)
-                                    </button>
-                                  )}
-                                </EditableButtonControl>
-                              </div>
-                            )}
-                          </>
+                                  {label} ({orderedEvsAllItems.length - evsFilesVisibleCount} remaining)
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                          </div>
                         )}
                       </>
                     )}
@@ -7494,18 +7746,72 @@ export default function Dashboard(props: DashboardProps) {
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {evsInstructionItems.map((item) => {
+                        {hasEvsAllOrderChanges && !evsReorderMode && (
+                          <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#7C3AED]/40 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[12px] font-semibold text-[#0F172A] dark:text-white">
+                              Order updated — click Save Order to apply for Students.
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setDraftEvsAllOrder(null)}
+                                disabled={savingEvsAllOrder}
+                                className="px-3 py-1 rounded-full text-[11.5px] font-bold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#64748B] dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                              >
+                                Reset
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveEvsAllOrder()}
+                                disabled={savingEvsAllOrder}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-[11.5px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{savingEvsAllOrder ? 'Saving...' : 'Save Order'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {orderedEvsInstructionItems.map((item) => {
                           const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, true);
+                          const allIdx = orderedEvsAllItems.findIndex((i) => i.id === item.id);
+                          const isFirstOverall = allIdx <= 0;
+                          const isLastOverall =
+                            allIdx < 0 || allIdx >= orderedEvsAllItems.length - 1;
                           return (
                             <div
                               key={item.id}
                               className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3.5 space-y-2"
                             >
                               <div className="flex items-start justify-between gap-2">
-                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                                <div className="text-[14px] font-bold text-[#0F172A] dark:text-white min-w-0">
                                   {item.title}
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {orderedEvsAllItems.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleMoveEvsAllItem(item.id, 'up')}
+                                        disabled={isFirstOverall || savingEvsAllOrder}
+                                        className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                                        aria-label={`Move ${item.title} up`}
+                                        title={isFirstOverall ? 'Already at top' : 'Move Up'}
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleMoveEvsAllItem(item.id, 'down')}
+                                        disabled={isLastOverall || savingEvsAllOrder}
+                                        className="p-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#0F172A] dark:text-white hover:text-[#7C3AED] hover:border-[#7C3AED] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                                        aria-label={`Move ${item.title} down`}
+                                        title={isLastOverall ? 'Already at bottom' : 'Move Down'}
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -8653,7 +8959,7 @@ export default function Dashboard(props: DashboardProps) {
                       <EditableButtonControl
                         buttonId="subjects_card_evs_project"
                         section="EVS"
-                        defaultLabel="EVS Project"
+                        defaultLabel="EVS Project and Assignment"
                         wrapperClassName="relative block"
                         pencilClassName="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-slate-300/90 bg-white/95 text-slate-700 hover:text-indigo-700 hover:bg-white shadow-sm transition cursor-pointer"
                       >
@@ -8668,7 +8974,7 @@ export default function Dashboard(props: DashboardProps) {
                             }}
                           >
                             <SubjectLogo iconKey="evs" size="sm" />
-                            <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-none whitespace-nowrap tracking-tight text-white">
+                            <span className="text-[11.5px] xl:text-[12.5px] font-bold leading-tight tracking-tight text-white">
                               {label}
                             </span>
                           </button>
