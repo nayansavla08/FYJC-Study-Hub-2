@@ -149,6 +149,10 @@ export async function downloadDetailedResultPdf(
       5: { cellWidth: 24, halign: 'right' },
     },
     didParseCell(data) {
+      if (data.section === 'body' && data.column.index === 3) {
+        data.cell.styles.textColor = [21, 128, 61];
+        data.cell.styles.fontStyle = 'bold';
+      }
       if (data.section === 'body' && data.column.index === 4) {
         const val = String(data.cell.raw || '');
         if (val === 'Correct') {

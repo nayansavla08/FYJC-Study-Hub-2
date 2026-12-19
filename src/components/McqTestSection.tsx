@@ -24,10 +24,11 @@ import {
   FileSpreadsheet,
   X,
 } from 'lucide-react';
-import type { ExamPaper } from '../types/exam';
+import type { ExamAttemptResult, ExamPaper } from '../types/exam';
 import {
   fetchStudentItExamPapers,
   fetchAdminItExamPapers,
+  fetchMyItExamSubmissions,
   getItExamVisibilityStatus,
   isItExamVisibleToStudents,
   matchesItSubjectFilter,
@@ -94,6 +95,7 @@ interface McqTestSectionProps {
   onBackToDashboard?: () => void;
   onActivity?: () => void;
   onStartBoardExam?: (paper: ExamPaper) => void;
+  onViewBoardExamResult?: (paper: ExamPaper, result: ExamAttemptResult) => void;
   onOpenExamAdmin?: () => void;
   onGuidedTestModeChange?: (active: boolean) => void;
 }
@@ -219,6 +221,7 @@ export default function McqTestSection({
   onBackToDashboard,
   onActivity,
   onStartBoardExam,
+  onViewBoardExamResult,
   onOpenExamAdmin,
   onGuidedTestModeChange,
 }: McqTestSectionProps) {
@@ -266,6 +269,9 @@ export default function McqTestSection({
   // Data state
   const [mcqTests, setMcqTests] = useState<McqTest[]>([]);
   const [boardExams, setBoardExams] = useState<ExamPaper[]>([]);
+  const [myBoardExamAttempts, setMyBoardExamAttempts] = useState<
+    Record<string, ExamAttemptResult>
+  >({});
   const [boardExamsLoading, setBoardExamsLoading] = useState(false);
   const [selectedBoardPlacement, setSelectedBoardPlacement] = useState<string>('All');
   const [mcqLoading, setMcqLoading] = useState(true);
@@ -434,11 +440,15 @@ export default function McqTestSection({
     const loadBoardExams = async (showSpinner: boolean) => {
       if (showSpinner && active) setBoardExamsLoading(true);
       try {
-        const list = canManage
-          ? await fetchAdminItExamPapers()
-          : await fetchStudentItExamPapers();
+        const [list, attempts] = await Promise.all([
+          canManage ? fetchAdminItExamPapers() : fetchStudentItExamPapers(),
+          canManage
+            ? Promise.resolve<Record<string, ExamAttemptResult>>({})
+            : fetchMyItExamSubmissions(),
+        ]);
         if (active) {
           setBoardExams(list);
+          setMyBoardExamAttempts(attempts);
         }
       } catch {
         // ignore network errors gracefully
@@ -3497,6 +3507,8 @@ export default function McqTestSection({
                     const visStatus = getItExamVisibilityStatus(paper);
                     const isActiveForStudents = visStatus === 'published';
                     const isTogglingPaper = togglingBoardExamId === paper.paperId;
+                    const attemptedResult =
+                      !canManage ? myBoardExamAttempts[paper.paperId] : undefined;
                     return (
                       <div
                         key={paper.paperId}
@@ -3513,14 +3525,18 @@ export default function McqTestSection({
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
-                                  isActiveForStudents
+                                  attemptedResult
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                    : isActiveForStudents
                                     ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                     : visStatus === 'hidden'
                                     ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
                                     : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                                 }`}
                               >
-                                {isActiveForStudents
+                                {attemptedResult
+                                  ? 'Completed'
+                                  : isActiveForStudents
                                   ? 'Active'
                                   : visStatus === 'hidden'
                                   ? 'Inactive'
@@ -3538,6 +3554,14 @@ export default function McqTestSection({
                               <span>&bull;</span>
                               <span>{paper.totalMarks} Marks</span>
                             </div>
+                            {attemptedResult && (
+                              <div className="text-[11.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                                Your Score: {attemptedResult.autoGradedScore} /{' '}
+                                {attemptedResult.autoGradedMax ||
+                                  attemptedResult.totalPaperMarks}{' '}
+                                ({attemptedResult.percentage}%)
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -3560,26 +3584,39 @@ export default function McqTestSection({
                                 : 'Activate'}
                             </button>
                           )}
-                          <EditableButtonControl
-                            buttonId={`board_exam_${paper.paperId}__start`}
-                            section="Information Technology"
-                            defaultLabel="Start The Test"
-                          >
-                            {(label) => (
-                              <button
-                                type="button"
-                                onClick={() => onStartBoardExam?.(paper)}
-                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
-                                style={{
-                                  background:
-                                    'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
-                                }}
-                              >
-                                <Play className="w-3.5 h-3.5" />
-                                <span>{label}</span>
-                              </button>
-                            )}
-                          </EditableButtonControl>
+                          {attemptedResult ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onViewBoardExamResult?.(paper, attemptedResult)
+                              }
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105 bg-emerald-600 hover:bg-emerald-700 transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View</span>
+                            </button>
+                          ) : (
+                            <EditableButtonControl
+                              buttonId={`board_exam_${paper.paperId}__start`}
+                              section="Information Technology"
+                              defaultLabel="Start The Test"
+                            >
+                              {(label) => (
+                                <button
+                                  type="button"
+                                  onClick={() => onStartBoardExam?.(paper)}
+                                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-bold text-white cursor-pointer hover:brightness-105"
+                                  style={{
+                                    background:
+                                      'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                  }}
+                                >
+                                  <Play className="w-3.5 h-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              )}
+                            </EditableButtonControl>
+                          )}
                         </div>
                       </div>
                     );

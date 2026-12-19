@@ -374,6 +374,139 @@ export function subscribeItExamPapers(onChange: () => void): () => void {
   };
 }
 
+export function hasPaperAnswerKeys(paper: ExamPaper): boolean {
+  for (const sec of paper.sections || []) {
+    if (
+      sec.type === 'short-answer' ||
+      sec.type === 'long-answer' ||
+      sec.type === 'program'
+    ) {
+      continue;
+    }
+    for (const q of sec.questions || []) {
+      if (sec.type === 'fill-blank' && Array.isArray(q.correctText) && q.correctText.length > 0) {
+        return true;
+      }
+      if (sec.type === 'true-false' && typeof q.correctBoolean === 'string' && q.correctBoolean.length > 0) {
+        return true;
+      }
+      if (sec.type === 'mcq-single' && typeof q.correctOptionIndex === 'number') {
+        return true;
+      }
+      if (
+        (sec.type === 'mcq-two' || sec.type === 'mcq-three') &&
+        Array.isArray(q.correctOptionIndices) &&
+        q.correctOptionIndices.length > 0
+      ) {
+        return true;
+      }
+      if (sec.type === 'match' && q.correctMatches && Object.keys(q.correctMatches).length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export async function fetchMyItExamSubmissions(
+  seatNo?: string
+): Promise<Record<string, ExamAttemptResult>> {
+  const byPaperId: Record<string, ExamAttemptResult> = {};
+
+  if (supabase) {
+    try {
+      const session = await getSupabaseSessionWithRetry();
+      if (session) {
+        const rpcRes = await supabase.rpc('get_my_it_exam_submissions');
+        if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+          for (const raw of rpcRes.data as ExamAttemptResult[]) {
+            if (raw && raw.paperId && !byPaperId[raw.paperId]) {
+              byPaperId[raw.paperId] = raw;
+            }
+          }
+        } else {
+          // Fallback direct read scoped to auth.uid() via RLS
+          const { data } = await supabase
+            .from('it_exam_submissions')
+            .select('*')
+            .eq('student_id', session.user.id)
+            .order('submitted_at', { ascending: false });
+          if (Array.isArray(data)) {
+            for (const row of data as Record<string, unknown>[]) {
+              const paperId = String(row.paper_id || '');
+              if (!paperId || byPaperId[paperId]) continue;
+              byPaperId[paperId] = {
+                attemptId: String(row.attempt_id || ''),
+                paperId,
+                paperTitle: String(row.paper_title || paperId),
+                subject: String(row.subject || 'IT'),
+                subjectCode: String(row.subject_code || '99'),
+                collegeIndexNo: String(row.college_index_no || '3304004'),
+                batch: String(row.batch || 'B1'),
+                studentId: row.student_id ? String(row.student_id) : undefined,
+                studentName: String(row.student_name || 'Student'),
+                division: String(row.division || '-'),
+                rollNumber: String(row.roll_no || '-'),
+                seatNo: String(row.seat_no || '-'),
+                stream:
+                  row.stream === 'Science' || row.stream === 'Arts'
+                    ? row.stream
+                    : 'Commerce',
+                completedAt: String(row.submitted_at || new Date().toISOString()),
+                timeTakenSeconds: Number(row.time_taken_seconds) || 0,
+                autoGradedScore: Number(row.auto_graded_score) || 0,
+                autoGradedMax: Number(row.auto_graded_max) || 0,
+                subjectiveMax: Number(row.subjective_max) || 0,
+                totalPaperMarks: Number(row.total_paper_marks) || 0,
+                percentage: Math.round(Number(row.percentage) || 0),
+                passed: Boolean(row.passed),
+                passPercentage: Number(row.pass_percentage) || 35,
+                answers: (row.answers as ExamAttemptResult['answers']) || {},
+                sectionBreakdown:
+                  (row.section_breakdown as ExamAttemptResult['sectionBreakdown']) ||
+                  [],
+                questionEvaluations:
+                  (row.question_evaluations as ExamAttemptResult['questionEvaluations']) ||
+                  [],
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // continue to API fallback
+    }
+  }
+
+  try {
+    const cleanSeat = (seatNo || '').trim().toUpperCase();
+    const session = await getSupabaseSessionWithRetry();
+    const headers: Record<string, string> = {};
+    if (session?.access_token) {
+      headers.Authorization = `Bearer ${session.access_token}`;
+    }
+    const query = cleanSeat ? `?seatNo=${encodeURIComponent(cleanSeat)}` : '';
+    const res = await fetch(`/api/student/submissions${query}`, {
+      headers,
+      cache: 'no-store',
+    });
+    if (res.ok && isJsonResponse(res)) {
+      const data = (await res.json()) as { submissions?: ExamAttemptResult[] };
+      if (Array.isArray(data.submissions)) {
+        for (const sub of data.submissions) {
+          if (sub && sub.paperId && !byPaperId[sub.paperId]) {
+            byPaperId[sub.paperId] = sub;
+          }
+        }
+      }
+    }
+  } catch {
+    // Express API may not exist on Vercel
+  }
+
+  return byPaperId;
+}
+
 /**
  * Grades an IT Exam submission strictly on Supabase server side (so Vercel students
  * get exact marks, correct answer keys, and Result PDF even without Express server.ts).
@@ -387,8 +520,17 @@ export async function submitItExamViaSupabaseRpc(params: {
   stream: string;
   answers: Record<string, unknown>;
   timeTakenSeconds: number;
-}): Promise<ExamAttemptResult | null> {
-  if (!supabase) return null;
+}): Promise<
+  | { ok: true; result: ExamAttemptResult }
+  | { ok: false; alreadyAttempted: boolean; error: string }
+> {
+  if (!supabase) {
+    return {
+      ok: false,
+      alreadyAttempted: false,
+      error: 'Database connection is not ready.',
+    };
+  }
   try {
     const rpcRes = await supabase.rpc('submit_student_it_exam', {
       p_paper_id: params.paperId,
@@ -401,11 +543,22 @@ export async function submitItExamViaSupabaseRpc(params: {
       p_time_taken_seconds: params.timeTakenSeconds,
     });
     if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
-      return rpcRes.data as ExamAttemptResult;
+      return { ok: true, result: rpcRes.data as ExamAttemptResult };
     }
-    return null;
-  } catch {
-    return null;
+    const msg = rpcRes.error?.message || 'Unable to submit exam right now.';
+    const alreadyAttempted = /already attempted/i.test(msg);
+    return {
+      ok: false,
+      alreadyAttempted,
+      error: alreadyAttempted ? 'You have already attempted this test.' : msg,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      alreadyAttempted: false,
+      error:
+        err instanceof Error ? err.message : 'Unable to submit exam right now.',
+    };
   }
 }
 

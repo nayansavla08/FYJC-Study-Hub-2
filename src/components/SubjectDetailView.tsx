@@ -29,7 +29,7 @@ import {
   GripHorizontal,
 } from 'lucide-react';
 import { type SubjectItem } from '../constants/studyData';
-import type { ExamPaper } from '../types/exam';
+import type { ExamAttemptResult, ExamPaper } from '../types/exam';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 const McqTestSection = lazyWithRetry(() => import('./McqTestSection'));
 const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
@@ -340,6 +340,7 @@ interface SubjectDetailViewProps {
   onGoToDashboard?: () => void;
   onActivity?: () => void;
   onStartBoardExam?: (paper: ExamPaper) => void;
+  onViewBoardExamResult?: (paper: ExamPaper, result: ExamAttemptResult) => void;
   onOpenExamAdmin?: () => void;
   onGuidedTestModeChange?: (active: boolean) => void;
 }
@@ -356,6 +357,7 @@ export default function SubjectDetailView({
   onGoToDashboard,
   onActivity,
   onStartBoardExam,
+  onViewBoardExamResult,
   onOpenExamAdmin,
   onGuidedTestModeChange,
 }: SubjectDetailViewProps) {
@@ -3529,6 +3531,7 @@ export default function SubjectDetailView({
             onBackToDashboard={onGoToDashboard || onBack}
             onActivity={onActivity}
             onStartBoardExam={onStartBoardExam}
+            onViewBoardExamResult={onViewBoardExamResult}
             onOpenExamAdmin={onOpenExamAdmin}
             onGuidedTestModeChange={handleGuidedTestModeChange}
           />
@@ -3607,6 +3610,7 @@ export default function SubjectDetailView({
             onBackToDashboard={onGoToDashboard || onBack}
             onActivity={onActivity}
             onStartBoardExam={onStartBoardExam}
+            onViewBoardExamResult={onViewBoardExamResult}
             onOpenExamAdmin={onOpenExamAdmin}
             onGuidedTestModeChange={handleGuidedTestModeChange}
           />

@@ -694,6 +694,8 @@ export default function Dashboard(props: DashboardProps) {
     session: StudentSession | null;
     progress: SavedExamProgress | null;
     result: ExamAttemptResult | null;
+    protectedView?: boolean;
+    noticeMessage?: string | null;
   } | null>(null);
   const [boardExamSubmitError, setBoardExamSubmitError] = useState<string | null>(null);
 
@@ -722,14 +724,53 @@ export default function Dashboard(props: DashboardProps) {
     [examRollDigits]
   );
 
-  const handleStartBoardExam = (paper: ExamPaper) => {
+  const handleStartBoardExam = async (paper: ExamPaper) => {
     setBoardExamSubmitError(null);
+    if (!isAdmin) {
+      try {
+        const { fetchMyItExamSubmissions } = await import('../lib/itExamPortal');
+        const attempts = await fetchMyItExamSubmissions(examAutoSeatNo);
+        const existing = attempts[paper.paperId];
+        if (existing) {
+          setBoardExamFlow({
+            step: 'result',
+            paper,
+            session: null,
+            progress: null,
+            result: existing,
+            protectedView: true,
+            noticeMessage: 'You have already attempted this test.',
+          });
+          return;
+        }
+      } catch {
+        // Backend submit endpoint/RPC still enforces one-attempt rule
+      }
+    }
     setBoardExamFlow({
       step: 'login',
       paper,
       session: null,
       progress: null,
       result: null,
+      protectedView: false,
+      noticeMessage: null,
+    });
+  };
+
+  const handleViewBoardExamResult = (
+    paper: ExamPaper,
+    result: ExamAttemptResult
+  ) => {
+    setBoardExamSubmitError(null);
+    setBoardExamFlow({
+      step: 'result',
+      paper,
+      session: null,
+      progress: null,
+      result,
+      protectedView: true,
+      noticeMessage: null,
     });
   };
 
@@ -8078,6 +8119,7 @@ export default function Dashboard(props: DashboardProps) {
                     onGuidedTestModeChange={setMcqFullTestMode}
                     onGoToDashboard={() => handleSelectNav('dashboard')}
                     onStartBoardExam={handleStartBoardExam}
+                    onViewBoardExamResult={handleViewBoardExamResult}
                     onOpenExamAdmin={isAdmin ? handleOpenExamAdmin : undefined}
                     onActivity={() => {
                       if (student && onStudentChange) {
@@ -12521,9 +12563,24 @@ export default function Dashboard(props: DashboardProps) {
                   setBoardExamSubmitError(null);
                   const studentIdStr = student?.id != null ? String(student.id) : undefined;
                   const studentDivision = (student?.division || activeSession.division || '-').trim() || '-';
+
+                  const headers: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                  };
+                  if (supabase) {
+                    try {
+                      const { data: sesData } = await supabase.auth.getSession();
+                      if (sesData?.session?.access_token) {
+                        headers.Authorization = `Bearer ${sesData.session.access_token}`;
+                      }
+                    } catch {
+                      // continue without header
+                    }
+                  }
+
                   const res = await fetch('/api/student/submissions', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers,
                     body: JSON.stringify({
                       paperId: activePaper.paperId,
                       seatNo: activeSession.seatNo,
@@ -12539,19 +12596,49 @@ export default function Dashboard(props: DashboardProps) {
 
                   let evaluatedResult: ExamAttemptResult | null = null;
                   let savedByRpc = false;
-                  if (res && res.ok) {
+                  if (res) {
                     const ct = (res.headers.get('content-type') || '').toLowerCase();
-                    if (ct.includes('application/json')) {
+                    if (res.status === 409 && ct.includes('application/json')) {
+                      const data = (await res.json()) as {
+                        error?: string;
+                        alreadyAttempted?: boolean;
+                        existingResult?: ExamAttemptResult;
+                      };
+                      const msg = data.error || 'You have already attempted this test.';
+                      setBoardExamSubmitError(msg);
+                      if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+                      }
+                      if (data.existingResult) {
+                        setBoardExamFlow((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                step: 'result',
+                                result: data.existingResult || null,
+                                protectedView: true,
+                                noticeMessage: msg,
+                              }
+                            : null
+                        );
+                      }
+                      throw new Error(msg);
+                    }
+                    if (res.ok && ct.includes('application/json')) {
                       const data = (await res.json()) as { result?: ExamAttemptResult };
                       if (data.result) evaluatedResult = data.result;
                     }
                   }
+
                   const {
+                    hasPaperAnswerKeys,
                     submitItExamViaSupabaseRpc,
                     syncSubmissionToSupabase,
                   } = await import('../lib/itExamPortal');
+
+                  let rpcErrorMsg: string | null = null;
                   if (!evaluatedResult) {
-                    evaluatedResult = await submitItExamViaSupabaseRpc({
+                    const rpcOutcome = await submitItExamViaSupabaseRpc({
                       paperId: activePaper.paperId,
                       seatNo: activeSession.seatNo,
                       studentName: examStudentName,
@@ -12561,9 +12648,29 @@ export default function Dashboard(props: DashboardProps) {
                       answers,
                       timeTakenSeconds,
                     });
-                    if (evaluatedResult) savedByRpc = true;
+                    if (rpcOutcome.ok) {
+                      evaluatedResult = rpcOutcome.result;
+                      savedByRpc = true;
+                    } else if (rpcOutcome.alreadyAttempted) {
+                      const msg = 'You have already attempted this test.';
+                      setBoardExamSubmitError(msg);
+                      if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+                      }
+                      throw new Error(msg);
+                    } else {
+                      rpcErrorMsg = rpcOutcome.error;
+                    }
                   }
+
                   if (!evaluatedResult) {
+                    if (!hasPaperAnswerKeys(activePaper)) {
+                      const msg =
+                        rpcErrorMsg ||
+                        'Unable to evaluate exam right now. Please ensure latest Supabase SQL migration is applied and try again.';
+                      setBoardExamSubmitError(msg);
+                      throw new Error(msg);
+                    }
                     const { evaluateExamSubmission } = await import('../utils/examEvaluator');
                     evaluatedResult = evaluateExamSubmission(
                       activePaper,
@@ -12580,6 +12687,7 @@ export default function Dashboard(props: DashboardProps) {
                       }
                     );
                   }
+
                   if (!savedByRpc) {
                     await syncSubmissionToSupabase(
                       evaluatedResult,
@@ -12587,11 +12695,22 @@ export default function Dashboard(props: DashboardProps) {
                       studentDivision
                     );
                   }
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('fyjc-exam-papers-updated'));
+                  }
                   return evaluatedResult;
                 }}
                 onFinishExam={(result) =>
                   setBoardExamFlow((prev) =>
-                    prev ? { ...prev, step: 'result', result } : null
+                    prev
+                      ? {
+                          ...prev,
+                          step: 'result',
+                          result,
+                          protectedView: false,
+                          noticeMessage: null,
+                        }
+                      : null
                   )
                 }
               />
@@ -12601,6 +12720,8 @@ export default function Dashboard(props: DashboardProps) {
               <ExamResultScreen
                 paper={boardExamFlow.paper}
                 result={boardExamFlow.result}
+                protectedView={Boolean(boardExamFlow.protectedView)}
+                noticeMessage={boardExamFlow.noticeMessage}
                 onBackToDashboard={() => setBoardExamFlow(null)}
               />
             )}

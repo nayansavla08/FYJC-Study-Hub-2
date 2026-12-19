@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Download,
   Award,
+  ShieldCheck,
 } from 'lucide-react';
 import type { ExamAttemptResult, ExamPaper } from '../../types/exam';
 import { formatTimeHMS } from '../../utils/examStorage';
@@ -17,18 +18,65 @@ interface ExamResultScreenProps {
   paper: ExamPaper;
   result: ExamAttemptResult;
   onBackToDashboard: () => void;
+  protectedView?: boolean;
+  noticeMessage?: string | null;
 }
 
 export const ExamResultScreen: React.FC<ExamResultScreenProps> = ({
   paper,
   result,
   onBackToDashboard,
+  protectedView = false,
+  noticeMessage = null,
 }) => {
   const maxEvaluated =
     result.autoGradedMax > 0 ? result.autoGradedMax : result.totalPaperMarks;
 
+  // Protected Result View: block Right Click, Copy, Select, Drag, Print (Ctrl/Cmd + P), Save (Ctrl/Cmd + S)
+  useEffect(() => {
+    if (!protectedView) return;
+    const blockEvent = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const blockKey = (e: KeyboardEvent) => {
+      const k = (e.key || '').toLowerCase();
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (k === 'p' || k === 's' || k === 'c' || k === 'x' || k === 'a' || k === 'u')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (e.key === 'PrintScreen') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('contextmenu', blockEvent, true);
+    document.addEventListener('copy', blockEvent, true);
+    document.addEventListener('cut', blockEvent, true);
+    document.addEventListener('selectstart', blockEvent, true);
+    document.addEventListener('dragstart', blockEvent, true);
+    window.addEventListener('keydown', blockKey, true);
+    window.addEventListener('beforeprint', blockEvent, true);
+    return () => {
+      document.removeEventListener('contextmenu', blockEvent, true);
+      document.removeEventListener('copy', blockEvent, true);
+      document.removeEventListener('cut', blockEvent, true);
+      document.removeEventListener('selectstart', blockEvent, true);
+      document.removeEventListener('dragstart', blockEvent, true);
+      window.removeEventListener('keydown', blockKey, true);
+      window.removeEventListener('beforeprint', blockEvent, true);
+    };
+  }, [protectedView]);
+
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900">
+    <div
+      className={`min-h-screen bg-[#f8fafc] text-slate-900 ${
+        protectedView ? 'select-none' : ''
+      }`}
+    >
       <header className="bg-white border-b border-slate-200 px-6 py-4 no-print">
         <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <EditableButtonControl
@@ -48,44 +96,57 @@ export const ExamResultScreen: React.FC<ExamResultScreenProps> = ({
             )}
           </EditableButtonControl>
 
-          <div className="flex items-center gap-3">
-            <EditableButtonControl
-              buttonId="exam_result__download_pdf"
-              section="IT Exam Result"
-              defaultLabel="Download Detailed Result PDF"
-            >
-              {(label) => (
-                <button
-                  type="button"
-                  onClick={() => downloadDetailedResultPdf(result)}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#16a34a] text-white hover:bg-[#15803d] rounded-md cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{label}</span>
-                </button>
-              )}
-            </EditableButtonControl>
-            <EditableButtonControl
-              buttonId="exam_result__print"
-              section="IT Exam Result"
-              defaultLabel="Print"
-            >
-              {(label) => (
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0a368a] text-white hover:bg-[#082c70] rounded-md cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>{label}</span>
-                </button>
-              )}
-            </EditableButtonControl>
-          </div>
+          {protectedView ? (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md bg-slate-100 border border-slate-300 text-xs font-bold text-slate-700">
+              <ShieldCheck className="w-4 h-4 text-[#0a368a]" />
+              <span>Protected View Only (Download &amp; Print Disabled)</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3">
+              <EditableButtonControl
+                buttonId="exam_result__download_pdf"
+                section="IT Exam Result"
+                defaultLabel="Download Detailed Result PDF"
+              >
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => downloadDetailedResultPdf(result)}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#16a34a] text-white hover:bg-[#15803d] rounded-md cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+              <EditableButtonControl
+                buttonId="exam_result__print"
+                section="IT Exam Result"
+                defaultLabel="Print"
+              >
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0a368a] text-white hover:bg-[#082c70] rounded-md cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
+            </div>
+          )}
         </div>
       </header>
 
       <main className="max-w-5xl mx-auto px-6 py-8 space-y-8">
+        {noticeMessage && (
+          <div className="rounded-md bg-amber-50 border border-amber-300 px-4 py-3 text-sm font-semibold text-amber-900">
+            {noticeMessage}
+          </div>
+        )}
+
         {/* Immediate Result Summary Card */}
         <section className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-slate-200 pb-6">
@@ -163,31 +224,33 @@ export const ExamResultScreen: React.FC<ExamResultScreenProps> = ({
             </div>
           </div>
 
-          {/* Primary Download Detailed Result PDF Call-to-Action */}
-          <div className="flex flex-wrap items-center justify-between gap-4 bg-blue-50/70 border border-blue-200 rounded-md p-4 no-print">
-            <div className="text-xs text-slate-700">
-              <strong className="text-[#0a368a]">
-                Official Result Statement Ready:
-              </strong>{' '}
-              Download your structured PDF containing Maharashtra State Board header, every question response, correct answer key, and awarded marks.
+          {/* Primary Download Detailed Result PDF Call-to-Action (hidden in Protected View-Only mode) */}
+          {!protectedView && (
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-blue-50/70 border border-blue-200 rounded-md p-4 no-print">
+              <div className="text-xs text-slate-700">
+                <strong className="text-[#0a368a]">
+                  Official Result Statement Ready:
+                </strong>{' '}
+                Download your structured PDF containing Maharashtra State Board header, every question response, correct answer key, and awarded marks.
+              </div>
+              <EditableButtonControl
+                buttonId="exam_result__download_pdf"
+                section="IT Exam Result"
+                defaultLabel="Download Detailed Result PDF"
+              >
+                {(label) => (
+                  <button
+                    type="button"
+                    onClick={() => downloadDetailedResultPdf(result)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer shrink-0"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{label}</span>
+                  </button>
+                )}
+              </EditableButtonControl>
             </div>
-            <EditableButtonControl
-              buttonId="exam_result__download_pdf"
-              section="IT Exam Result"
-              defaultLabel="Download Detailed Result PDF"
-            >
-              {(label) => (
-                <button
-                  type="button"
-                  onClick={() => downloadDetailedResultPdf(result)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0a368a] hover:bg-[#082c70] text-white text-xs font-bold rounded-md cursor-pointer shrink-0"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{label}</span>
-                </button>
-              )}
-            </EditableButtonControl>
-          </div>
+          )}
 
           {/* Section-wise Breakdown Table */}
           <div>

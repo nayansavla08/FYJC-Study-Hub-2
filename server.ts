@@ -2854,7 +2854,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  app.post('/api/student/submissions', (req: Request, res: Response) => {
+  app.post('/api/student/submissions', async (req: Request, res: Response) => {
     if (!checkAuthRateLimit(req, 'exam_submission', 30)) {
       res.status(429).json({ error: 'Too many submissions. Please try again shortly.' });
       return;
@@ -2954,8 +2954,62 @@ async function startServer(): Promise<void> {
       : 1;
 
     const db = readExamDatabase();
+    const authHeader = req.headers.authorization || '';
+    const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const bearerToken = tokenMatch ? tokenMatch[1].trim() : '';
+    let isVerifiedAdmin = Boolean(bearerToken && verifyAdminToken(bearerToken));
+    if (!isVerifiedAdmin && bearerToken) {
+      const supabaseServerConfigured =
+        SUPABASE_URL.length > 0 &&
+        SUPABASE_ANON_KEY.length > 0 &&
+        SUPABASE_URL !== 'YOUR_SUPABASE_URL' &&
+        SUPABASE_ANON_KEY !== 'YOUR_SUPABASE_ANON_KEY';
+      if (supabaseServerConfigured) {
+        try {
+          const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+          const authRes = await fetch(`${baseUrl}/auth/v1/user`, {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${bearerToken}`,
+            },
+          });
+          if (authRes.ok) {
+            const userData = (await authRes.json()) as { id?: string; email?: string };
+            const effectiveEmail = getEffectiveAdminEmail();
+            if (
+              effectiveEmail &&
+              typeof userData?.email === 'string' &&
+              userData.email.trim().toLowerCase() === effectiveEmail
+            ) {
+              isVerifiedAdmin = true;
+            } else if (userData?.id) {
+              const profRes = await fetch(
+                `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role&limit=1`,
+                {
+                  headers: {
+                    apikey: SUPABASE_ANON_KEY,
+                    Authorization: `Bearer ${bearerToken}`,
+                  },
+                }
+              );
+              if (profRes.ok) {
+                const profRows = (await profRes.json()) as Array<{ role?: string }>;
+                const role = (profRows[0]?.role || '').trim().toLowerCase();
+                if (role === 'super_admin' || role === 'admin') {
+                  isVerifiedAdmin = true;
+                }
+              }
+            }
+          }
+        } catch {
+          // treat as non-admin on lookup error
+        }
+      }
+    }
+
     const exam = db.exams.find((e) => {
       if (e.paperId !== paperId) return false;
+      if (isVerifiedAdmin) return true;
       const isPub =
         typeof e.isPublished === 'boolean' ? e.isPublished : e.status === 'published';
       return isPub && e.isActive !== false;
@@ -2963,6 +3017,23 @@ async function startServer(): Promise<void> {
     if (!exam) {
       res.status(404).json({ error: 'Exam paper not found or not published.' });
       return;
+    }
+
+    if (!isVerifiedAdmin) {
+      const existingAttempt = db.submissions.find((s) => {
+        if (s.paperId !== paperId) return false;
+        if (studentId && s.studentId && s.studentId === studentId) return true;
+        return s.seatNo.toUpperCase() === seatNo;
+      });
+      if (existingAttempt) {
+        res.status(409).json({
+          ok: false,
+          alreadyAttempted: true,
+          error: 'You have already attempted this test.',
+          existingResult: existingAttempt,
+        });
+        return;
+      }
     }
 
     const result = evaluateExamSubmission(

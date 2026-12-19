@@ -13,6 +13,7 @@ export function isSubQuestionAnswered(
 ): boolean {
   if (value === undefined || value === null) return false;
   if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value);
   if (Array.isArray(value)) return value.length > 0;
   if (typeof value === 'object') {
     const vals = Object.values(value as Record<string, string>);
@@ -218,7 +219,9 @@ export function evaluateExamSubmission(
         });
       } else if (section.type === 'true-false') {
         const rawText = typeof val === 'string' ? val.trim() : '';
-        const isCorrect = attempted && rawText === q.correctBoolean;
+        const isCorrect =
+          attempted &&
+          rawText.toLowerCase() === (q.correctBoolean || '').trim().toLowerCase();
         const awarded = computeMarksAwarded(attempted, isCorrect, scheme);
         secEarned += awarded;
 
@@ -239,7 +242,11 @@ export function evaluateExamSubmission(
         });
       } else if (section.type === 'mcq-single') {
         const idx =
-          typeof val === 'string' && val.trim() !== '' ? Number(val) : -1;
+          typeof val === 'number' && Number.isInteger(val) && val >= 0
+            ? val
+            : typeof val === 'string' && /^\d+$/.test(val.trim())
+            ? Number(val.trim())
+            : -1;
         const isCorrect = attempted && idx === q.correctOptionIndex;
         const awarded = computeMarksAwarded(attempted, isCorrect, scheme);
         secEarned += awarded;
