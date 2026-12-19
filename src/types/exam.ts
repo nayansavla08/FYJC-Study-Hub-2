@@ -63,6 +63,8 @@ export interface ExamPaper {
   subtitle: string;
   boardTitle: string;
   examHeading: string;
+  board?: string;
+  className?: string;
   subject?: string;
   subjectCode: string;
   collegeIndexNo: string;
@@ -75,6 +77,9 @@ export interface ExamPaper {
   invigilatorCode?: string;
   invigilatorPassword: string;
   status?: 'draft' | 'published';
+  isPublished?: boolean;
+  isActive?: boolean;
+  visibleToStudents?: boolean;
   createdAt?: string;
   updatedAt?: string;
   sections: ExamSection[];
@@ -91,6 +96,7 @@ export interface StudentSession {
   seatNo: string;
   studentName?: string;
   rollNumber?: string;
+  division?: string;
   stream: StreamOption;
   invigilatorSignature: string;
   collegeIndexNo: string;
@@ -127,7 +133,9 @@ export interface ExamAttemptResult {
   subjectCode?: string;
   collegeIndexNo?: string;
   batch?: string;
+  studentId?: string;
   studentName?: string;
+  division?: string;
   rollNumber?: string;
   seatNo: string;
   stream: StreamOption;

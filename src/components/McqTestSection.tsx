@@ -20,9 +20,19 @@ import {
   Award,
   RotateCcw,
   ShieldCheck,
+  Download,
+  FileSpreadsheet,
   X,
 } from 'lucide-react';
 import type { ExamPaper } from '../types/exam';
+import {
+  fetchStudentItExamPapers,
+  matchesItSubjectFilter,
+} from '../lib/itExamPortal';
+import {
+  downloadItMcqResultsExcel,
+  formatItTestDateTime,
+} from '../utils/itTestResultExcelExport';
 import type {
   UniversalPublishPreview,
   UniversalPublishActionResult,
@@ -263,6 +273,7 @@ export default function McqTestSection({
   const [previewStudentView, setPreviewStudentView] = useState(false);
   const [allResults, setAllResults] = useState<McqResultRecord[]>([]);
   const [resultsLoading, setResultsLoading] = useState(false);
+  const [selectedExcelTestKey, setSelectedExcelTestKey] = useState<string>('ALL');
   const [resultsSearch, setResultsSearch] = useState('');
 
   // Admin Test & Question Builder state
@@ -415,11 +426,9 @@ export default function McqTestSection({
     const loadBoardExams = async (showSpinner: boolean) => {
       if (showSpinner && active) setBoardExamsLoading(true);
       try {
-        const res = await fetch('/api/student/exams');
-        if (!res.ok) return;
-        const data = (await res.json()) as { exams?: ExamPaper[] };
-        if (active && Array.isArray(data.exams)) {
-          setBoardExams(data.exams);
+        const list = await fetchStudentItExamPapers();
+        if (active) {
+          setBoardExams(list);
         }
       } catch {
         // ignore network errors gracefully
@@ -1330,10 +1339,7 @@ export default function McqTestSection({
       (mode === 'all' &&
         (selectedSubjectFilter === 'all' || selectedSubjectFilter === 'it'));
     if (!isItContext) return [];
-    return boardExams.filter((paper) => {
-      const subj = (paper.subject || 'IT').trim().toLowerCase();
-      return subj === 'it' || subj === 'information technology' || subj === '99';
-    });
+    return boardExams.filter((paper) => matchesItSubjectFilter(paper));
   }, [boardExams, mode, subjectId, selectedSubjectFilter, onStartBoardExam]);
 
   const boardPlacementTabs = useMemo(() => {
@@ -1587,6 +1593,20 @@ export default function McqTestSection({
                   </button>
                 )}
               </EditableButtonControl>
+              <button
+                type="button"
+                onClick={() => {
+                  const testResults = allResults.filter(
+                    (r) => r.testKey === test.id || r.testTitle.trim().toLowerCase() === test.title.trim().toLowerCase()
+                  );
+                  downloadItMcqResultsExcel(testResults, test.title);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-[11.5px] font-bold text-white cursor-pointer"
+                title={`Download Result Excel Sheet for ${test.title}`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Excel</span>
+              </button>
               <EditableButtonControl
                 buttonId={`mcq_test_${test.id}__manage_questions`}
                 section={subjectLabel}
@@ -2792,13 +2812,55 @@ export default function McqTestSection({
             <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white">
               All Student MCQ Results
             </div>
-            <input
-              type="search"
-              value={resultsSearch}
-              onChange={(e) => setResultsSearch(e.target.value)}
-              placeholder="Search by Student Name, Roll No, Division, Test..."
-              className="w-full sm:w-80 h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedExcelTestKey}
+                onChange={(e) => setSelectedExcelTestKey(e.target.value)}
+                className="h-9 px-2.5 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12px] font-semibold text-[#0F172A] dark:text-white"
+              >
+                <option value="ALL">All Tests ({filteredAdminResults.length})</option>
+                {Array.from(
+                  new Map(
+                    allResults.map((r) => [r.testKey || r.testTitle, r.testTitle])
+                  ).entries()
+                ).map(([k, title]) => (
+                  <option key={k} value={k}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={allResults.length === 0}
+                onClick={() => {
+                  const chosen =
+                    selectedExcelTestKey === 'ALL'
+                      ? filteredAdminResults
+                      : filteredAdminResults.filter(
+                          (r) =>
+                            (r.testKey || r.testTitle) === selectedExcelTestKey
+                        );
+                  const chosenTitle =
+                    selectedExcelTestKey === 'ALL'
+                      ? subjectName
+                        ? `${subjectName}_Online_Test`
+                        : 'IT_Online_Test'
+                      : chosen[0]?.testTitle || 'IT_Online_Test';
+                  downloadItMcqResultsExcel(chosen, chosenTitle);
+                }}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[12px] font-bold cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Download Result Excel Sheet</span>
+              </button>
+              <input
+                type="search"
+                value={resultsSearch}
+                onChange={(e) => setResultsSearch(e.target.value)}
+                placeholder="Search by Student Name, Roll No, Division, Test..."
+                className="w-full sm:w-72 h-9 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] text-[12.5px] text-[#0F172A] dark:text-white"
+              />
+            </div>
           </div>
 
           {resultsLoading ? (
@@ -2878,7 +2940,7 @@ export default function McqTestSection({
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-[#64748B] dark:text-slate-300 whitespace-nowrap tabular-nums">
-                          {new Date(row.submittedAt).toLocaleDateString()}
+                          {formatItTestDateTime(row.submittedAt)}
                         </td>
                         {isSuperAdmin && (
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">

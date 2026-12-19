@@ -762,7 +762,23 @@ export function normalizeMcqSubjectKey(subjectId: string): string {
   }
   if (lower === 'mathematics' || lower === 'maths' || lower === 'math') return 'mathematics';
   if (lower === 'english' || lower === 'eng') return 'english';
-  if (lower === 'it' || lower === 'i.t.' || lower === 'i.t' || lower === 'information technology') {
+  if (
+    lower === 'it' ||
+    lower === 'i.t.' ||
+    lower === 'i.t' ||
+    lower === '99' ||
+    lower === 'it-99' ||
+    lower === 'fyjc-it' ||
+    lower === 'hsc-it' ||
+    lower === 'information technology' ||
+    lower === 'information-technology' ||
+    lower === 'info-tech' ||
+    lower.includes('information tech') ||
+    compact === 'it' ||
+    compact === 'it99' ||
+    compact === 'fyjcit' ||
+    compact === 'hscit'
+  ) {
     return 'it';
   }
   if (

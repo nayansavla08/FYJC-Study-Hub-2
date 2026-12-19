@@ -1,0 +1,436 @@
+import { supabase } from './supabase';
+import type { ExamAttemptResult, ExamPaper, ExamSection } from '../types/exam';
+
+export type ItExamVisibilityStatus = 'published' | 'draft' | 'hidden';
+
+export function normalizeExamVisibility(paper: ExamPaper): ExamPaper {
+  const isPublished =
+    typeof paper.isPublished === 'boolean'
+      ? paper.isPublished
+      : paper.status === 'published';
+  const isActive = paper.isActive !== false;
+  const board = (paper.board || 'HSC').trim().toUpperCase() || 'HSC';
+  const className = (paper.className || 'FYJC').trim().toUpperCase() || 'FYJC';
+  const subject = (paper.subject || 'IT').trim() || 'IT';
+  return {
+    ...paper,
+    board,
+    className,
+    subject,
+    status: isPublished ? 'published' : 'draft',
+    isPublished,
+    isActive,
+    visibleToStudents: isPublished && isActive,
+  };
+}
+
+export function getItExamVisibilityStatus(paper: ExamPaper): ItExamVisibilityStatus {
+  const norm = normalizeExamVisibility(paper);
+  if (!norm.isPublished) return 'draft';
+  if (!norm.isActive) return 'hidden';
+  return 'published';
+}
+
+export function isItExamVisibleToStudents(paper: ExamPaper): boolean {
+  return getItExamVisibilityStatus(paper) === 'published';
+}
+
+export function matchesItSubjectFilter(paper: ExamPaper): boolean {
+  const subj = (paper.subject || 'IT').trim().toLowerCase();
+  const compactSubj = subj.replace(/[^a-z0-9]/g, '');
+  const board = (paper.board || 'HSC').trim().toLowerCase();
+  const cls = (paper.className || 'FYJC').trim().toLowerCase();
+
+  const subjectOk =
+    !subj ||
+    subj === 'it' ||
+    subj === '99' ||
+    compactSubj === 'it' ||
+    compactSubj === 'it99' ||
+    compactSubj === 'fyjcit' ||
+    compactSubj === 'hscit' ||
+    subj.includes('information tech') ||
+    subj.includes('info tech') ||
+    /\bit\b/.test(subj) ||
+    (paper.subjectCode || '').trim() === '99';
+
+  const boardOk =
+    !board ||
+    board === 'hsc' ||
+    board === 'maharashtra' ||
+    board.includes('hsc') ||
+    board.includes('maharashtra') ||
+    board.includes('msbshse');
+
+  const classOk =
+    !cls ||
+    cls === 'fyjc' ||
+    cls === 'xi' ||
+    cls === '11' ||
+    cls.includes('fyjc') ||
+    cls.includes('11') ||
+    cls.includes('std-xi');
+
+  return subjectOk && boardOk && classOk;
+}
+
+function mapDbRowToExamPaper(row: Record<string, unknown>): ExamPaper {
+  const isPublished =
+    typeof row.is_published === 'boolean'
+      ? row.is_published
+      : row.status === 'published';
+  const isActive = row.is_active !== false;
+  return normalizeExamVisibility({
+    paperId: String(row.paper_id || ''),
+    title: String(row.title || 'FYJC PRACTICE PAPER'),
+    subtitle: String(row.subtitle || 'Online Examination Paper'),
+    boardTitle: String(
+      row.board_title ||
+        'Maharashtra State Board of Secondary & Higher Secondary Education'
+    ),
+    examHeading: String(row.exam_heading || 'Online Examination Std-XI (FYJC)'),
+    board: String(row.board || 'HSC'),
+    className: String(row.class_name || 'FYJC'),
+    subject: String(row.subject || 'IT'),
+    subjectCode: String(row.subject_code || '99'),
+    collegeIndexNo: String(row.college_index_no || '3304004'),
+    batch: String(row.batch || 'B1'),
+    batchPrefix: String(row.batch_prefix || row.batch || 'B1'),
+    placementSection: String(row.placement_section || 'Unit Tests'),
+    durationMinutes: Number(row.duration_minutes) || 120,
+    totalMarks: Number(row.total_marks) || 0,
+    passPercentage: Number(row.pass_percentage) || 35,
+    invigilatorCode:
+      typeof row.invigilator_code === 'string' ? row.invigilator_code : undefined,
+    invigilatorPassword:
+      typeof row.invigilator_password === 'string' ? row.invigilator_password : '',
+    status: isPublished ? 'published' : 'draft',
+    isPublished,
+    isActive,
+    visibleToStudents: isPublished && isActive,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
+    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
+    sections: Array.isArray(row.sections) ? (row.sections as ExamSection[]) : [],
+  });
+}
+
+function mapExamPaperToDbRow(paper: ExamPaper): Record<string, unknown> {
+  const norm = normalizeExamVisibility(paper);
+  return {
+    paper_id: norm.paperId,
+    title: norm.title,
+    subtitle: norm.subtitle,
+    board_title: norm.boardTitle,
+    exam_heading: norm.examHeading,
+    board: norm.board || 'HSC',
+    class_name: norm.className || 'FYJC',
+    subject: norm.subject || 'IT',
+    subject_code: norm.subjectCode || '99',
+    college_index_no: norm.collegeIndexNo || '3304004',
+    batch: norm.batch || norm.batchPrefix || 'B1',
+    batch_prefix: norm.batchPrefix || norm.batch || 'B1',
+    placement_section: norm.placementSection || 'Unit Tests',
+    duration_minutes: Math.max(5, Number(norm.durationMinutes) || 120),
+    total_marks: Number(norm.totalMarks) || 0,
+    pass_percentage: Math.min(100, Math.max(1, Number(norm.passPercentage) || 35)),
+    invigilator_code: (norm.invigilatorCode || 'INV2026').trim(),
+    invigilator_password: (norm.invigilatorPassword || '1234').trim(),
+    status: norm.isPublished ? 'published' : 'draft',
+    is_published: Boolean(norm.isPublished),
+    is_active: norm.isActive !== false,
+    sections: norm.sections,
+  };
+}
+
+function isMissingRelationOrRpcError(msg: string, code?: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    code === '42883' ||
+    lower.includes('does not exist') ||
+    lower.includes('could not find the function') ||
+    lower.includes('could not find the table') ||
+    lower.includes('schema cache')
+  );
+}
+
+/**
+ * Fetches student-visible (Published + Active) IT Exam Papers.
+ * Tries Supabase RPC first (persistent across Vercel), falling back cleanly to /api/student/exams.
+ */
+export async function fetchStudentItExamPapers(): Promise<ExamPaper[]> {
+  const merged = new Map<string, ExamPaper>();
+
+  if (supabase) {
+    try {
+      const { data: sesData } = await supabase.auth.getSession();
+      if (sesData?.session) {
+        const rpcRes = await supabase.rpc('get_student_it_exam_papers');
+        if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+          for (const raw of rpcRes.data as Record<string, unknown>[]) {
+            const p = mapDbRowToExamPaper(raw);
+            if (isItExamVisibleToStudents(p)) {
+              merged.set(p.paperId, p);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore and fall back to Express API
+    }
+  }
+
+  try {
+    const res = await fetch('/api/student/exams', { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as { exams?: ExamPaper[] };
+      if (Array.isArray(data.exams)) {
+        for (const raw of data.exams) {
+          const p = normalizeExamVisibility(raw);
+          if (isItExamVisibleToStudents(p) && !merged.has(p.paperId)) {
+            merged.set(p.paperId, p);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore network failure gracefully
+  }
+
+  return Array.from(merged.values());
+}
+
+/**
+ * Syncs an exam paper save to Supabase if table exists (non-blocking if not migrated yet).
+ */
+export async function syncAdminExamSaveToSupabase(
+  paper: ExamPaper
+): Promise<{ synced: boolean; error?: string }> {
+  if (!supabase) return { synced: false };
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    if (!sesData?.session) return { synced: false };
+    const row = mapExamPaperToDbRow(paper);
+    const { error } = await supabase
+      .from('it_exam_papers')
+      .upsert(row, { onConflict: 'paper_id' });
+    if (error) {
+      if (isMissingRelationOrRpcError(error.message, (error as { code?: string }).code)) {
+        return { synced: false };
+      }
+      return { synced: false, error: error.message };
+    }
+    return { synced: true };
+  } catch (err) {
+    return { synced: false, error: err instanceof Error ? err.message : undefined };
+  }
+}
+
+export async function syncAdminExamFlagsToSupabase(
+  paperId: string,
+  flags: { isPublished?: boolean; isActive?: boolean }
+): Promise<{ synced: boolean; error?: string }> {
+  if (!supabase) return { synced: false };
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    if (!sesData?.session) return { synced: false };
+    const rpcRes = await supabase.rpc('set_it_exam_paper_flags', {
+      p_paper_id: paperId,
+      p_is_published: typeof flags.isPublished === 'boolean' ? flags.isPublished : null,
+      p_is_active: typeof flags.isActive === 'boolean' ? flags.isActive : null,
+    });
+    if (rpcRes.error) {
+      if (
+        isMissingRelationOrRpcError(
+          rpcRes.error.message,
+          (rpcRes.error as { code?: string }).code
+        )
+      ) {
+        return { synced: false };
+      }
+      return { synced: false, error: rpcRes.error.message };
+    }
+    return { synced: true };
+  } catch (err) {
+    return { synced: false, error: err instanceof Error ? err.message : undefined };
+  }
+}
+
+export async function syncAdminExamDeleteToSupabase(
+  paperId: string
+): Promise<{ synced: boolean }> {
+  if (!supabase) return { synced: false };
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    if (!sesData?.session) return { synced: false };
+    const { error } = await supabase
+      .from('it_exam_papers')
+      .delete()
+      .eq('paper_id', paperId);
+    return { synced: !error };
+  } catch {
+    return { synced: false };
+  }
+}
+
+export async function fetchAdminSupabaseExamPapers(): Promise<ExamPaper[]> {
+  if (!supabase) return [];
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    if (!sesData?.session) return [];
+    const { data, error } = await supabase
+      .from('it_exam_papers')
+      .select('*')
+      .order('updated_at', { ascending: false });
+    if (error || !Array.isArray(data)) return [];
+    return (data as Record<string, unknown>[]).map(mapDbRowToExamPaper);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminSupabaseExamSubmissions(
+  paperId?: string
+): Promise<ExamAttemptResult[]> {
+  if (!supabase) return [];
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    if (!sesData?.session) return [];
+    const rpcRes = await supabase.rpc('get_admin_it_exam_results', {
+      p_paper_id: paperId?.trim() || null,
+    });
+    if (rpcRes.error || !Array.isArray(rpcRes.data)) return [];
+    return (rpcRes.data as Record<string, unknown>[]).map((row) => ({
+      attemptId: String(row.attempt_id || ''),
+      paperId: String(row.paper_id || ''),
+      paperTitle: String(row.paper_title || row.paper_id || 'IT Online Test'),
+      studentId: row.student_id ? String(row.student_id) : undefined,
+      studentName: String(row.student_name || 'Student'),
+      division: String(row.division || '-'),
+      rollNumber: String(row.roll_no || '-'),
+      seatNo: String(row.seat_no || '-'),
+      stream:
+        row.stream === 'Science' || row.stream === 'Arts' ? row.stream : 'Commerce',
+      completedAt: String(row.submitted_at || new Date().toISOString()),
+      timeTakenSeconds: Number(row.time_taken_seconds) || 0,
+      autoGradedScore: Number(row.marks_obtained) || 0,
+      autoGradedMax: Number(row.total_marks) || 0,
+      subjectiveMax: 0,
+      totalPaperMarks: Number(row.total_marks) || 0,
+      percentage: Math.round(Number(row.percentage) || 0),
+      passed: Boolean(row.passed),
+      passPercentage: 35,
+      answers: {},
+      sectionBreakdown: [],
+      questionEvaluations: [],
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function syncSubmissionToSupabase(
+  result: ExamAttemptResult,
+  studentId?: string,
+  division?: string
+): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data: sesData } = await supabase.auth.getSession();
+    const uid = studentId || sesData?.session?.user?.id;
+    if (!uid) return false;
+    const { error } = await supabase.from('it_exam_submissions').upsert(
+      {
+        attempt_id: result.attemptId,
+        paper_id: result.paperId,
+        paper_title: result.paperTitle || result.paperId,
+        subject: result.subject || 'IT',
+        subject_code: result.subjectCode || '99',
+        college_index_no: result.collegeIndexNo || '3304004',
+        batch: result.batch || 'B1',
+        student_id: uid,
+        student_name: result.studentName || 'Student',
+        division: division || result.division || '-',
+        roll_no: result.rollNumber || result.seatNo.replace(/^FYJC_/i, '') || '-',
+        seat_no: result.seatNo,
+        stream: result.stream || 'Commerce',
+        time_taken_seconds: result.timeTakenSeconds || 0,
+        auto_graded_score: result.autoGradedScore || 0,
+        auto_graded_max: result.autoGradedMax || result.totalPaperMarks || 0,
+        subjective_max: result.subjectiveMax || 0,
+        total_paper_marks: result.totalPaperMarks || 0,
+        percentage: result.percentage || 0,
+        passed: Boolean(result.passed),
+        pass_percentage: result.passPercentage || 35,
+        answers: result.answers || {},
+        section_breakdown: result.sectionBreakdown || [],
+        question_evaluations: result.questionEvaluations || [],
+        submitted_at: result.completedAt || new Date().toISOString(),
+      },
+      { onConflict: 'attempt_id' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyItExamInvigilatorRemote(
+  paperId: string,
+  invigilatorCode: string
+): Promise<boolean> {
+  if (supabase) {
+    try {
+      const rpcRes = await supabase.rpc('verify_it_exam_invigilator', {
+        p_paper_id: paperId,
+        p_code: invigilatorCode,
+      });
+      if (!rpcRes.error && typeof rpcRes.data === 'boolean') {
+        if (rpcRes.data) return true;
+      }
+    } catch {
+      // fall through to API check
+    }
+  }
+  try {
+    const res = await fetch('/api/student/verify-invigilator', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paperId, invigilatorCode }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyItExamFinishRemote(
+  paperId: string,
+  finishPassword: string
+): Promise<boolean> {
+  if (supabase) {
+    try {
+      const rpcRes = await supabase.rpc('verify_it_exam_finish', {
+        p_paper_id: paperId,
+        p_password: finishPassword,
+      });
+      if (!rpcRes.error && typeof rpcRes.data === 'boolean') {
+        if (rpcRes.data) return true;
+      }
+    } catch {
+      // fall through to API check
+    }
+  }
+  try {
+    const res = await fetch('/api/student/verify-finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paperId, finishPassword }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

@@ -932,6 +932,13 @@ function normalizeExamPayload(input: Partial<ExamPaper>): ExamPaper {
   });
 
   const batchPrefix = (input.batchPrefix || input.batch || 'B1').trim() || 'B1';
+  const isPublished =
+    typeof input.isPublished === 'boolean'
+      ? input.isPublished
+      : input.status === 'published';
+  const isActive = input.isActive !== false;
+  const board = (input.board || 'HSC').trim().toUpperCase() || 'HSC';
+  const className = (input.className || 'FYJC').trim().toUpperCase() || 'FYJC';
 
   return {
     paperId: (input.paperId || `FYJC_TEST_${Date.now()}`).trim(),
@@ -942,6 +949,8 @@ function normalizeExamPayload(input: Partial<ExamPaper>): ExamPaper {
       'Maharashtra State Board of Secondary & Higher Secondary Education'
     ).trim(),
     examHeading: (input.examHeading || 'Online Examination Std-XI (FYJC)').trim(),
+    board,
+    className,
     subject: (input.subject || 'IT').trim(),
     subjectCode: (input.subjectCode || '99').trim(),
     collegeIndexNo: (input.collegeIndexNo || '3304004').trim(),
@@ -953,7 +962,10 @@ function normalizeExamPayload(input: Partial<ExamPaper>): ExamPaper {
     passPercentage: Math.min(100, Math.max(1, Number(input.passPercentage) || 35)),
     invigilatorCode: (input.invigilatorCode || 'INV2026').trim(),
     invigilatorPassword: (input.invigilatorPassword || '1234').trim(),
-    status: input.status === 'published' ? 'published' : 'draft',
+    status: isPublished ? 'published' : 'draft',
+    isPublished,
+    isActive,
+    visibleToStudents: isPublished && isActive,
     createdAt: input.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     sections,
@@ -2766,8 +2778,15 @@ async function startServer(): Promise<void> {
   app.get('/api/student/exams', (_req: Request, res: Response) => {
     const db = readExamDatabase();
     const published = db.exams
-      .filter((e) => e.status === 'published')
-      .map(sanitizeExamForStudent);
+      .filter((e) => {
+        const isPub =
+          typeof e.isPublished === 'boolean'
+            ? e.isPublished
+            : e.status === 'published';
+        const isAct = e.isActive !== false;
+        return isPub && isAct;
+      })
+      .map((e) => sanitizeExamForStudent(normalizeExamPayload(e)));
     res.json({ exams: published });
   });
 
@@ -2784,9 +2803,12 @@ async function startServer(): Promise<void> {
         : '';
 
     const db = readExamDatabase();
-    const exam = db.exams.find(
-      (e) => e.paperId === paperId && e.status === 'published'
-    );
+    const exam = db.exams.find((e) => {
+      if (e.paperId !== paperId) return false;
+      const isPub =
+        typeof e.isPublished === 'boolean' ? e.isPublished : e.status === 'published';
+      return isPub && e.isActive !== false;
+    });
     if (!exam) {
       res.status(404).json({ error: 'Exam not found or not published.' });
       return;
@@ -2812,9 +2834,12 @@ async function startServer(): Promise<void> {
         : '';
 
     const db = readExamDatabase();
-    const exam = db.exams.find(
-      (e) => e.paperId === paperId && e.status === 'published'
-    );
+    const exam = db.exams.find((e) => {
+      if (e.paperId !== paperId) return false;
+      const isPub =
+        typeof e.isPublished === 'boolean' ? e.isPublished : e.status === 'published';
+      return isPub && e.isActive !== false;
+    });
     if (!exam) {
       res.status(404).json({ error: 'Exam not found.' });
       return;
@@ -2850,10 +2875,18 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const studentId =
+      typeof req.body?.studentId === 'string'
+        ? req.body.studentId.trim().slice(0, 64)
+        : undefined;
     const studentName =
       typeof req.body?.studentName === 'string'
         ? req.body.studentName.trim().slice(0, 120)
         : 'Student';
+    const division =
+      typeof req.body?.division === 'string'
+        ? req.body.division.trim().slice(0, 24)
+        : '-';
     const rollNumber =
       typeof req.body?.rollNumber === 'string'
         ? req.body.rollNumber.trim().slice(0, 32)
@@ -2921,9 +2954,12 @@ async function startServer(): Promise<void> {
       : 1;
 
     const db = readExamDatabase();
-    const exam = db.exams.find(
-      (e) => e.paperId === paperId && e.status === 'published'
-    );
+    const exam = db.exams.find((e) => {
+      if (e.paperId !== paperId) return false;
+      const isPub =
+        typeof e.isPublished === 'boolean' ? e.isPublished : e.status === 'published';
+      return isPub && e.isActive !== false;
+    });
     if (!exam) {
       res.status(404).json({ error: 'Exam paper not found or not published.' });
       return;
@@ -2936,7 +2972,9 @@ async function startServer(): Promise<void> {
       stream,
       timeTakenSeconds,
       {
+        studentId,
         studentName: studentName || 'Student',
+        division: division || '-',
         rollNumber: rollNumber || seatNo.replace('FYJC_', ''),
         batch: `${exam.batchPrefix || 'B1'} (${studentName || 'Student'})`,
       }
@@ -3039,7 +3077,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/admin/exams', requireExamAdmin, (_req: Request, res: Response) => {
     const db = readExamDatabase();
-    res.json({ exams: db.exams });
+    res.json({ exams: db.exams.map(normalizeExamPayload) });
   });
 
   app.post('/api/admin/exams', requireExamAdmin, (req: Request, res: Response) => {
@@ -3087,20 +3125,36 @@ async function startServer(): Promise<void> {
     requireExamAdmin,
     (req: Request, res: Response) => {
       const targetId = String(req.params.paperId || '');
-      const desiredStatus = req.body?.publish === false ? 'draft' : 'published';
       const db = readExamDatabase();
       const idx = db.exams.findIndex((e) => e.paperId === targetId);
       if (idx === -1) {
         res.status(404).json({ error: 'Exam not found.' });
         return;
       }
-      db.exams[idx] = {
-        ...db.exams[idx],
-        status: desiredStatus,
+      const existing = normalizeExamPayload(db.exams[idx]);
+      const nextPublished =
+        typeof req.body?.publish === 'boolean'
+          ? req.body.publish
+          : typeof req.body?.isPublished === 'boolean'
+            ? req.body.isPublished
+            : existing.isPublished;
+      const nextActive =
+        typeof req.body?.isActive === 'boolean'
+          ? req.body.isActive
+          : typeof req.body?.active === 'boolean'
+            ? req.body.active
+            : existing.isActive !== false;
+      const updated = normalizeExamPayload({
+        ...existing,
+        status: nextPublished ? 'published' : 'draft',
+        isPublished: nextPublished,
+        isActive: nextActive,
+        visibleToStudents: Boolean(nextPublished && nextActive),
         updatedAt: new Date().toISOString(),
-      };
+      });
+      db.exams[idx] = updated;
       writeExamDatabase(db);
-      res.json({ exam: db.exams[idx] });
+      res.json({ exam: updated });
     }
   );
 

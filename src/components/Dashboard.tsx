@@ -12462,19 +12462,8 @@ export default function Dashboard(props: DashboardProps) {
                 autoSeatNo={examAutoSeatNo}
                 studentName={examStudentName}
                 onVerifyInvigilatorCode={async (code) => {
-                  try {
-                    const res = await fetch('/api/student/verify-invigilator', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        paperId: boardExamFlow.paper.paperId,
-                        invigilatorCode: code,
-                      }),
-                    });
-                    return res.ok;
-                  } catch {
-                    return false;
-                  }
+                  const { verifyItExamInvigilatorRemote } = await import('../lib/itExamPortal');
+                  return verifyItExamInvigilatorRemote(boardExamFlow.paper.paperId, code);
                 }}
                 onLoginSuccess={(session) => {
                   const saved = getSavedProgress(
@@ -12486,7 +12475,10 @@ export default function Dashboard(props: DashboardProps) {
                       ? {
                           ...prev,
                           step: 'instructions',
-                          session,
+                          session: {
+                            ...session,
+                            division: student?.division || session.division || '-',
+                          },
                           progress: saved,
                         }
                       : null
@@ -12517,19 +12509,8 @@ export default function Dashboard(props: DashboardProps) {
                 studentName={examStudentName}
                 initialProgress={boardExamFlow.progress}
                 onVerifyFinishPassword={async (pwd) => {
-                  try {
-                    const res = await fetch('/api/student/verify-finish', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        paperId: boardExamFlow.paper.paperId,
-                        finishPassword: pwd,
-                      }),
-                    });
-                    return res.ok;
-                  } catch {
-                    return false;
-                  }
+                  const { verifyItExamFinishRemote } = await import('../lib/itExamPortal');
+                  return verifyItExamFinishRemote(boardExamFlow.paper.paperId, pwd);
                 }}
                 onSubmitExamToServer={async (answers, timeTakenSeconds) => {
                   const activePaper = boardExamFlow.paper;
@@ -12538,30 +12519,53 @@ export default function Dashboard(props: DashboardProps) {
                     throw new Error('Exam session not active.');
                   }
                   setBoardExamSubmitError(null);
+                  const studentIdStr = student?.id != null ? String(student.id) : undefined;
+                  const studentDivision = (student?.division || activeSession.division || '-').trim() || '-';
                   const res = await fetch('/api/student/submissions', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       paperId: activePaper.paperId,
                       seatNo: activeSession.seatNo,
+                      studentId: studentIdStr,
                       studentName: examStudentName,
+                      division: studentDivision,
                       rollNumber: examRollDigits,
                       stream: activeSession.stream,
                       answers,
                       timeTakenSeconds,
                     }),
-                  });
-                  const data = (await res.json()) as {
-                    result?: ExamAttemptResult;
-                    error?: string;
-                  };
-                  if (!res.ok || !data.result) {
-                    const errMsg =
-                      data.error || 'Unable to submit exam right now. Please try again.';
-                    setBoardExamSubmitError(errMsg);
-                    throw new Error(errMsg);
+                  }).catch(() => null);
+
+                  let evaluatedResult: ExamAttemptResult | null = null;
+                  if (res && res.ok) {
+                    const data = (await res.json()) as { result?: ExamAttemptResult };
+                    if (data.result) evaluatedResult = data.result;
                   }
-                  return data.result;
+                  if (!evaluatedResult) {
+                    const { evaluateExamSubmission } = await import('../utils/examEvaluator');
+                    evaluatedResult = evaluateExamSubmission(
+                      activePaper,
+                      answers,
+                      activeSession.seatNo,
+                      activeSession.stream,
+                      timeTakenSeconds,
+                      {
+                        studentId: studentIdStr,
+                        studentName: examStudentName,
+                        division: studentDivision,
+                        rollNumber: examRollDigits,
+                        batch: `${activePaper.batchPrefix || 'B1'} (${examStudentName})`,
+                      }
+                    );
+                  }
+                  const { syncSubmissionToSupabase } = await import('../lib/itExamPortal');
+                  await syncSubmissionToSupabase(
+                    evaluatedResult,
+                    studentIdStr,
+                    studentDivision
+                  );
+                  return evaluatedResult;
                 }}
                 onFinishExam={(result) =>
                   setBoardExamFlow((prev) =>

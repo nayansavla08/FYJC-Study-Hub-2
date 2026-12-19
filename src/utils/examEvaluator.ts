@@ -79,7 +79,9 @@ export function evaluateExamSubmission(
   stream: StreamOption,
   timeTakenSeconds: number,
   studentMeta?: {
+    studentId?: string;
     studentName?: string;
+    division?: string;
     rollNumber?: string;
     batch?: string;
   }
@@ -334,7 +336,9 @@ export function evaluateExamSubmission(
     subjectCode: paper.subjectCode || '99',
     collegeIndexNo: paper.collegeIndexNo || '3304004',
     batch: resolvedBatch,
+    studentId: studentMeta?.studentId,
     studentName: displayName,
+    division: studentMeta?.division || '-',
     rollNumber: studentMeta?.rollNumber,
     seatNo,
     stream,

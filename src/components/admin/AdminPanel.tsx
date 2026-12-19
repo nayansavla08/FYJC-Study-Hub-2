@@ -14,6 +14,8 @@ import {
   RefreshCw,
   EyeOff,
   CheckCircle2,
+  Download,
+  Power,
 } from 'lucide-react';
 import type {
   AdminNotification,
@@ -22,10 +24,22 @@ import type {
   StudentSession,
 } from '../../types/exam';
 import {
-  downloadAllResultsExcel,
   downloadAllResultsPdf,
   downloadDetailedResultPdf,
 } from '../../utils/pdfExport';
+import {
+  downloadItExamSubmissionsExcel,
+  formatItTestDateTime,
+} from '../../utils/itTestResultExcelExport';
+import {
+  fetchAdminSupabaseExamPapers,
+  fetchAdminSupabaseExamSubmissions,
+  getItExamVisibilityStatus,
+  normalizeExamVisibility,
+  syncAdminExamDeleteToSupabase,
+  syncAdminExamFlagsToSupabase,
+  syncAdminExamSaveToSupabase,
+} from '../../lib/itExamPortal';
 import { BoardCrest } from '../BoardCrest';
 import { ExamInterface } from '../exam/ExamInterface';
 import { AdminExamBuilder } from './AdminExamBuilder';
@@ -58,6 +72,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [previewPaper, setPreviewPaper] = useState<ExamPaper | null>(null);
   const [liveAlert, setLiveAlert] = useState<AdminNotification | null>(null);
+  const [selectedResultPaperId, setSelectedResultPaperId] = useState<string>('ALL');
+  const [toggleBusyId, setToggleBusyId] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const seenNotifIds = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
 
@@ -71,25 +88,62 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const fetchAdminData = useCallback(async () => {
     try {
-      const [exRes, subRes, notifRes] = await Promise.all([
-        fetch('/api/admin/exams', { headers: authHeaders }),
-        fetch('/api/admin/submissions', { headers: authHeaders }),
-        fetch('/api/admin/notifications', { headers: authHeaders }),
+      const [exRes, subRes, notifRes, sbPapers, sbSubs] = await Promise.all([
+        fetch('/api/admin/exams', { headers: authHeaders }).catch(() => null),
+        fetch('/api/admin/submissions', { headers: authHeaders }).catch(() => null),
+        fetch('/api/admin/notifications', { headers: authHeaders }).catch(() => null),
+        fetchAdminSupabaseExamPapers(),
+        fetchAdminSupabaseExamSubmissions(),
       ]);
 
-      if (exRes.status === 401 || subRes.status === 401 || notifRes.status === 401) {
+      if (
+        (exRes && exRes.status === 401) ||
+        (subRes && subRes.status === 401) ||
+        (notifRes && notifRes.status === 401)
+      ) {
         onLogout();
         return;
       }
 
       const [exData, subData, notifData] = await Promise.all([
-        exRes.json() as Promise<{ exams?: ExamPaper[] }>,
-        subRes.json() as Promise<{ submissions?: ExamAttemptResult[] }>,
-        notifRes.json() as Promise<{ notifications?: AdminNotification[] }>,
+        exRes && exRes.ok
+          ? (exRes.json() as Promise<{ exams?: ExamPaper[] }>)
+          : Promise.resolve({ exams: [] }),
+        subRes && subRes.ok
+          ? (subRes.json() as Promise<{ submissions?: ExamAttemptResult[] }>)
+          : Promise.resolve({ submissions: [] }),
+        notifRes && notifRes.ok
+          ? (notifRes.json() as Promise<{ notifications?: AdminNotification[] }>)
+          : Promise.resolve({ notifications: [] }),
       ]);
 
-      if (exData.exams) setExams(exData.exams);
-      if (subData.submissions) setSubmissions(subData.submissions);
+      const mergedExams = new Map<string, ExamPaper>();
+      for (const p of sbPapers) {
+        mergedExams.set(p.paperId, normalizeExamVisibility(p));
+      }
+      for (const p of exData.exams || []) {
+        if (!mergedExams.has(p.paperId)) {
+          mergedExams.set(p.paperId, normalizeExamVisibility(p));
+        }
+      }
+      setExams(Array.from(mergedExams.values()));
+
+      const mergedSubs = new Map<string, ExamAttemptResult>();
+      for (const s of sbSubs) {
+        mergedSubs.set(s.attemptId, s);
+      }
+      for (const s of subData.submissions || []) {
+        if (!mergedSubs.has(s.attemptId)) {
+          mergedSubs.set(s.attemptId, s);
+        }
+      }
+      const sortedSubs = Array.from(mergedSubs.values()).sort(
+        (a, b) =>
+          (new Date(b.completedAt).getTime() || 0) -
+          (new Date(a.completedAt).getTime() || 0)
+      );
+      setSubmissions(sortedSubs);
+
       if (notifData.notifications) {
         const list = notifData.notifications;
         if (!initializedRef.current) {
@@ -124,27 +178,64 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     [notifications]
   );
 
+  const filteredSubmissions = useMemo(() => {
+    if (selectedResultPaperId === 'ALL') return submissions;
+    return submissions.filter((s) => s.paperId === selectedResultPaperId);
+  }, [submissions, selectedResultPaperId]);
+
+  const selectedResultPaperTitle = useMemo(() => {
+    if (selectedResultPaperId === 'ALL') return 'IT_Online_Test';
+    const found = exams.find((e) => e.paperId === selectedResultPaperId);
+    if (found?.title) return found.title;
+    const subFound = submissions.find((s) => s.paperId === selectedResultPaperId);
+    return subFound?.paperTitle || selectedResultPaperId;
+  }, [selectedResultPaperId, exams, submissions]);
+
   const handleSavePaper = async (paper: ExamPaper, publishNow?: boolean) => {
-    const payload: ExamPaper = {
+    const nextPublished =
+      publishNow === true
+        ? true
+        : publishNow === false
+          ? false
+          : paper.status === 'published' || paper.isPublished === true;
+    const payload = normalizeExamVisibility({
       ...paper,
-      status: publishNow ? 'published' : paper.status === 'published' && !isCreatingNew ? 'draft' : paper.status || 'draft',
-    };
+      board: (paper.board || 'HSC').toUpperCase(),
+      className: (paper.className || 'FYJC').toUpperCase(),
+      status: nextPublished ? 'published' : 'draft',
+      isPublished: nextPublished,
+      isActive: paper.isActive !== false,
+    });
 
     const url = isCreatingNew
       ? '/api/admin/exams'
       : `/api/admin/exams/${encodeURIComponent(editingPaper?.paperId || paper.paperId)}`;
     const method = isCreatingNew ? 'POST' : 'PUT';
 
-    const res = await fetch(url, {
-      method,
-      headers: authHeaders,
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as { exam?: ExamPaper; error?: string };
-    if (!res.ok) {
+    const [apiRes, sbSync] = await Promise.all([
+      fetch(url, {
+        method,
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      }).catch(() => null),
+      syncAdminExamSaveToSupabase(payload),
+    ]);
+
+    if (apiRes && !apiRes.ok && !sbSync.synced) {
+      const data = (await apiRes.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error || 'Failed to save paper.');
     }
+    if (!apiRes && !sbSync.synced) {
+      throw new Error(sbSync.error || 'Failed to save paper.');
+    }
 
+    setStatusNotice(
+      payload.visibleToStudents
+        ? `"${payload.title}" saved and is now PUBLISHED & ACTIVE (visible to Students).`
+        : !payload.isPublished
+          ? `"${payload.title}" saved as DRAFT (hidden from Students).`
+          : `"${payload.title}" saved as HIDDEN / INACTIVE (hidden from Students).`
+    );
     setEditingPaper(null);
     setIsCreatingNew(false);
     await fetchAdminData();
@@ -152,33 +243,97 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleTogglePublish = async (paper: ExamPaper) => {
-    const nextPublish = paper.status !== 'published';
-    const res = await fetch(
-      `/api/admin/exams/${encodeURIComponent(paper.paperId)}/publish`,
-      {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ publish: nextPublish }),
+    const norm = normalizeExamVisibility(paper);
+    const nextPublish = !norm.isPublished;
+    setToggleBusyId(paper.paperId);
+    setStatusNotice(null);
+    try {
+      const [res, sbSync] = await Promise.all([
+        fetch(`/api/admin/exams/${encodeURIComponent(paper.paperId)}/publish`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            publish: nextPublish,
+            isPublished: nextPublish,
+            isActive: norm.isActive !== false,
+          }),
+        }).catch(() => null),
+        syncAdminExamFlagsToSupabase(paper.paperId, {
+          isPublished: nextPublish,
+          isActive: norm.isActive !== false,
+        }),
+      ]);
+      if ((res && res.ok) || sbSync.synced) {
+        if (previewPaper?.paperId === paper.paperId) {
+          setPreviewPaper(
+            normalizeExamVisibility({
+              ...previewPaper,
+              status: nextPublish ? 'published' : 'draft',
+              isPublished: nextPublish,
+            })
+          );
+        }
+        setStatusNotice(
+          nextPublish && norm.isActive !== false
+            ? `"${paper.title}" is now Published & visible to Students.`
+            : nextPublish
+              ? `"${paper.title}" is Published, but currently Inactive (hidden). Click Activate to show it to Students.`
+              : `"${paper.title}" is now Unpublished (Draft) and hidden from Students.`
+        );
+        await fetchAdminData();
+        onExamsChanged();
       }
-    );
-    if (res.ok) {
-      if (previewPaper?.paperId === paper.paperId) {
-        setPreviewPaper({
-          ...previewPaper,
-          status: nextPublish ? 'published' : 'draft',
-        });
+    } finally {
+      setToggleBusyId(null);
+    }
+  };
+
+  const handleToggleActive = async (paper: ExamPaper) => {
+    const norm = normalizeExamVisibility(paper);
+    const nextActive = !(norm.isActive !== false);
+    setToggleBusyId(paper.paperId);
+    setStatusNotice(null);
+    try {
+      const [res, sbSync] = await Promise.all([
+        fetch(`/api/admin/exams/${encodeURIComponent(paper.paperId)}/publish`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            publish: Boolean(norm.isPublished),
+            isPublished: Boolean(norm.isPublished),
+            isActive: nextActive,
+          }),
+        }).catch(() => null),
+        syncAdminExamFlagsToSupabase(paper.paperId, {
+          isPublished: Boolean(norm.isPublished),
+          isActive: nextActive,
+        }),
+      ]);
+      if ((res && res.ok) || sbSync.synced) {
+        setStatusNotice(
+          nextActive && norm.isPublished
+            ? `"${paper.title}" is now Active & visible to Students.`
+            : nextActive
+              ? `"${paper.title}" is Active (Draft). Click Publish to show it to Students.`
+              : `"${paper.title}" is now Inactive (Hidden from Students).`
+        );
+        await fetchAdminData();
+        onExamsChanged();
       }
-      await fetchAdminData();
-      onExamsChanged();
+    } finally {
+      setToggleBusyId(null);
     }
   };
 
   const handleDeletePaper = async (paperId: string) => {
-    const res = await fetch(`/api/admin/exams/${encodeURIComponent(paperId)}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    });
-    if (res.ok) {
+    const [res] = await Promise.all([
+      fetch(`/api/admin/exams/${encodeURIComponent(paperId)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      }).catch(() => null),
+      syncAdminExamDeleteToSupabase(paperId),
+    ]);
+    if (!res || res.ok) {
       await fetchAdminData();
       onExamsChanged();
     }
@@ -479,10 +634,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">
-                    Examination Papers (Drafts &amp; Published)
+                    Examination Papers (Published / Draft / Hidden)
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Only <strong>Published</strong> papers appear in the Student Dashboard &gt; IT Subject Section. Draft papers stay completely hidden from students.
+                    A test appears on the Student Dashboard <strong>only</strong> when both <strong>Published</strong> and <strong>Active</strong> are ON.
                   </p>
                 </div>
 
@@ -507,9 +662,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </EditableButtonControl>
               </div>
 
+              {statusNotice && (
+                <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-semibold px-4 py-2.5 rounded-md flex items-center justify-between gap-3">
+                  <span>{statusNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusNotice(null)}
+                    className="underline font-bold cursor-pointer shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4">
-                {exams.map((paper) => {
-                  const isPublished = paper.status === 'published';
+                {exams.map((rawPaper) => {
+                  const paper = normalizeExamVisibility(rawPaper);
+                  const isPublished = Boolean(paper.isPublished);
+                  const isActive = paper.isActive !== false;
+                  const visStatus = getItExamVisibilityStatus(paper);
+                  const paperSubs = submissions.filter((s) => s.paperId === paper.paperId);
+                  const busy = toggleBusyId === paper.paperId;
                   return (
                     <div
                       key={paper.paperId}
@@ -522,18 +695,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </span>
                           <span
                             className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
-                              isPublished
+                              visStatus === 'published'
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                                : visStatus === 'hidden'
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                  : 'bg-amber-50 text-amber-800 border-amber-300'
                             }`}
                           >
-                            {isPublished
-                              ? 'PUBLISHED (Visible to Students)'
-                              : 'DRAFT (Hidden from Students)'}
+                            {visStatus === 'published'
+                              ? 'Status: Published (Visible to Students)'
+                              : visStatus === 'hidden'
+                                ? 'Status: Hidden (Inactive)'
+                                : 'Status: Draft (Hidden from Students)'}
                           </span>
                           <span className="text-xs font-semibold text-slate-600">
-                            Subject: {paper.subject || 'IT'} · Placement:{' '}
-                            {paper.placementSection || 'IT Subject Section'}
+                            Board: {paper.board || 'HSC'} · Class: {paper.className || 'FYJC'} · Subject: {paper.subject || 'IT'} · Placement:{' '}
+                            {paper.placementSection || 'Unit Tests'}
                           </span>
                         </div>
 
@@ -548,7 +725,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <span>·</span>
                           <span>Duration: {paper.durationMinutes} mins</span>
                           <span>·</span>
-                          <span>Batch: {paper.batchPrefix || paper.batch || 'B1'}</span>
+                          <span>Attempts: {paperSubs.length}</span>
                           <span>·</span>
                           <span>
                             Invigilator Code:{' '}
@@ -597,34 +774,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           )}
                         </EditableButtonControl>
 
-                        <EditableButtonControl
-                          buttonId={
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTogglePublish(paper)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md cursor-pointer disabled:opacity-60 ${
                             isPublished
-                              ? 'exam_admin__unpublish_paper'
-                              : 'exam_admin__publish_paper'
-                          }
-                          section="IT Exam Admin"
-                          defaultLabel={isPublished ? 'Unpublish' : 'Publish'}
+                              ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                              : 'bg-[#16a34a] hover:bg-[#15803d] text-white'
+                          }`}
                         >
-                          {(label) => (
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePublish(paper)}
-                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-md cursor-pointer ${
-                                isPublished
-                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                                  : 'bg-[#16a34a] hover:bg-[#15803d] text-white'
-                              }`}
-                            >
-                              {isPublished ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Send className="w-3.5 h-3.5" />
-                              )}
-                              <span>{label}</span>
-                            </button>
+                          {isPublished ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
                           )}
-                        </EditableButtonControl>
+                          <span>{isPublished ? 'Unpublish' : 'Publish'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleActive(paper)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-md cursor-pointer disabled:opacity-60 ${
+                            isActive
+                              ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : 'bg-slate-200 hover:bg-slate-300 text-slate-800 border border-slate-400'
+                          }`}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>{isActive ? 'Active' : 'Inactive'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => downloadItExamSubmissionsExcel(paperSubs, paper.title)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-md cursor-pointer"
+                          title={`Download Result Excel Sheet for ${paper.title}`}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download Result Excel Sheet</span>
+                        </button>
 
                         <button
                           type="button"
@@ -654,16 +844,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={selectedResultPaperId}
+                  onChange={(e) => setSelectedResultPaperId(e.target.value)}
+                  className="h-9 px-3 border border-slate-300 rounded-md bg-white text-xs font-semibold text-slate-800"
+                >
+                  <option value="ALL">All Tests ({submissions.length})</option>
+                  {exams.map((ex) => {
+                    const cnt = submissions.filter((s) => s.paperId === ex.paperId).length;
+                    return (
+                      <option key={ex.paperId} value={ex.paperId}>
+                        {ex.title} ({cnt})
+                      </option>
+                    );
+                  })}
+                </select>
                 <EditableButtonControl
                   buttonId="exam_admin__download_all_excel"
                   section="IT Exam Admin"
-                  defaultLabel="Download All Results (Excel)"
+                  defaultLabel="Download Result Excel Sheet"
                 >
                   {(label) => (
                     <button
                       type="button"
-                      disabled={submissions.length === 0}
-                      onClick={() => downloadAllResultsExcel(submissions)}
+                      disabled={filteredSubmissions.length === 0}
+                      onClick={() =>
+                        downloadItExamSubmissionsExcel(
+                          filteredSubmissions,
+                          selectedResultPaperTitle
+                        )
+                      }
                       className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
@@ -679,8 +889,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {(label) => (
                     <button
                       type="button"
-                      disabled={submissions.length === 0}
-                      onClick={() => downloadAllResultsPdf(submissions)}
+                      disabled={filteredSubmissions.length === 0}
+                      onClick={() => downloadAllResultsPdf(filteredSubmissions)}
                       className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0a368a] hover:bg-[#082c70] disabled:opacity-50 text-white text-xs font-bold rounded-md cursor-pointer"
                     >
                       <FileText className="w-4 h-4" />
@@ -691,9 +901,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            {submissions.length === 0 ? (
+            {filteredSubmissions.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-500">
-                No student has submitted an exam yet. Once a student finishes a test, their score, notification, and Detailed Result PDF will appear here immediately.
+                No student has submitted this exam yet. Once a student finishes a test, their score, notification, and Result Excel / PDF will appear here immediately.
               </div>
             ) : (
               <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
@@ -701,17 +911,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                       <th className="py-3 px-4">Student Name</th>
+                      <th className="py-3 px-4">Division</th>
                       <th className="py-3 px-4">Roll / Seat No</th>
-                      <th className="py-3 px-4">Paper ID</th>
+                      <th className="py-3 px-4">Test Name</th>
                       <th className="py-3 px-4">Marks</th>
                       <th className="py-3 px-4">Percentage</th>
-                      <th className="py-3 px-4">Submit Time</th>
+                      <th className="py-3 px-4">Test Diya Kab</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4 text-right">Detailed PDF</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {submissions.map((sub) => {
+                    {filteredSubmissions.map((sub) => {
                       const maxEval =
                         sub.autoGradedMax > 0
                           ? sub.autoGradedMax
@@ -721,11 +932,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <td className="py-3 px-4 font-semibold text-slate-900">
                             {sub.studentName || 'Student'}
                           </td>
-                          <td className="py-3 px-4 font-mono-code font-bold text-[#0a368a]">
-                            {sub.seatNo}
+                          <td className="py-3 px-4 text-xs font-semibold text-slate-700">
+                            {sub.division || '-'}
                           </td>
-                          <td className="py-3 px-4 font-mono-code text-xs">
-                            {sub.paperId}
+                          <td className="py-3 px-4 font-mono-code font-bold text-[#0a368a]">
+                            {sub.rollNumber || sub.seatNo}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold text-slate-800">
+                            {sub.paperTitle || sub.paperId}
                           </td>
                           <td className="py-3 px-4 font-mono-code tabular-nums font-bold">
                             {sub.autoGradedScore} / {maxEval}
@@ -733,8 +947,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <td className="py-3 px-4 font-mono-code tabular-nums font-bold">
                             {sub.percentage}%
                           </td>
-                          <td className="py-3 px-4 text-xs text-slate-500">
-                            {new Date(sub.completedAt).toLocaleString()}
+                          <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap">
+                            {formatItTestDateTime(sub.completedAt)}
                           </td>
                           <td className="py-3 px-4">
                             <span

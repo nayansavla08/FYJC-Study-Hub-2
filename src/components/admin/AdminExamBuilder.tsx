@@ -160,18 +160,23 @@ function createBlankPaper(): ExamPaper {
     subtitle: 'FYJC Information Technology Examination Paper',
     boardTitle: 'Maharashtra State Board of Secondary & Higher Secondary Education',
     examHeading: 'Online Examination Std-XI (FYJC)',
+    board: 'HSC',
+    className: 'FYJC',
     subject: 'IT',
     subjectCode: '99',
     collegeIndexNo: '3304004',
     batch: 'B1',
     batchPrefix: 'B1',
-    placementSection: 'Mock Tests',
+    placementSection: 'Unit Tests',
     durationMinutes: 120,
     totalMarks: firstSection.totalMarks,
     passPercentage: 35,
     invigilatorCode: 'INV2026',
     invigilatorPassword: '1234',
     status: 'draft',
+    isPublished: false,
+    isActive: true,
+    visibleToStudents: false,
     sections: [firstSection],
   };
 }
@@ -613,6 +618,54 @@ export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({
               }
               className="w-full h-9 px-3 border border-slate-300 rounded font-mono-code font-bold focus:outline-none focus:border-[#0a368a]"
             />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Board Mapping
+            </label>
+            <select
+              value={(paper.board || 'HSC').toUpperCase()}
+              onChange={(e) => updatePaper((p) => ({ ...p, board: e.target.value }))}
+              className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-bold focus:outline-none focus:border-[#0a368a]"
+            >
+              <option value="HSC">HSC (Maharashtra State Board)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Class Mapping
+            </label>
+            <select
+              value={(paper.className || 'FYJC').toUpperCase()}
+              onChange={(e) => updatePaper((p) => ({ ...p, className: e.target.value }))}
+              className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-bold focus:outline-none focus:border-[#0a368a]"
+            >
+              <option value="FYJC">FYJC (Std-XI)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Student Active Status
+            </label>
+            <select
+              value={paper.isActive === false ? 'inactive' : 'active'}
+              onChange={(e) =>
+                updatePaper((p) => ({
+                  ...p,
+                  isActive: e.target.value === 'active',
+                  visibleToStudents:
+                    (p.status === 'published' || p.isPublished === true) &&
+                    e.target.value === 'active',
+                }))
+              }
+              className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-bold focus:outline-none focus:border-[#0a368a]"
+            >
+              <option value="active">Active (Show when Published)</option>
+              <option value="inactive">Inactive (Hidden from Students)</option>
+            </select>
           </div>
         </div>
       </section>
