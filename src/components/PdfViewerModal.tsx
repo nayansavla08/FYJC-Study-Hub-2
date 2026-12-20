@@ -18,7 +18,7 @@ import {
   type PDFDocumentProxy,
 } from '../lib/pdfjsClient';
 import { stripPdfExtension } from '../lib/subjectResources';
-import { getPdfMemoryEntry, sanitizePdfViewUrl } from '../lib/pdfUtils';
+import { detectImageMimeFromBytes, getPdfMemoryEntry, sanitizePdfViewUrl } from '../lib/pdfUtils';
 import { EditableButtonControl } from './EditableButtonLabel';
 import ProtectedCanvasImage from './ProtectedCanvasImage';
 import SecurityWatermark from './SecurityWatermark';
@@ -31,6 +31,7 @@ interface PdfViewerModalProps {
   isAdmin?: boolean;
   hideDownload?: boolean;
   onRetryUrl?: () => Promise<string | null>;
+  onDownload?: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -289,6 +290,7 @@ export default function PdfViewerModal({
   isAdmin = false,
   hideDownload = false,
   onRetryUrl,
+  onDownload,
   onClose,
 }: PdfViewerModalProps) {
   const modalBoxRef = useRef<HTMLDivElement | null>(null);
@@ -297,9 +299,14 @@ export default function PdfViewerModal({
   const onRetryUrlRef = useRef(onRetryUrl);
   onRetryUrlRef.current = onRetryUrl;
   const prevUrlPropRef = useRef(url);
+  const detectedBlobUrlRef = useRef<string | null>(null);
+  const adminImgRef = useRef<HTMLImageElement | null>(null);
+  const loadedImageSrcRef = useRef<string | null>(null);
 
   const [activeUrl, setActiveUrl] = useState(url);
+  const [resolvedDownloadUrl, setResolvedDownloadUrl] = useState(url);
   const [detectedImageUrl, setDetectedImageUrl] = useState<string | null>(null);
+  const [adminMemImageUrl, setAdminMemImageUrl] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [retrying, setRetrying] = useState(false);
 
@@ -343,12 +350,36 @@ export default function PdfViewerModal({
   }, []);
 
   useEffect(() => {
+    return () => {
+      if (detectedBlobUrlRef.current) {
+        try {
+          URL.revokeObjectURL(detectedBlobUrlRef.current);
+        } catch {
+          // Ignore
+        }
+        detectedBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (prevUrlPropRef.current === url) {
       return;
     }
     prevUrlPropRef.current = url;
+    if (detectedBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(detectedBlobUrlRef.current);
+      } catch {
+        // Ignore
+      }
+      detectedBlobUrlRef.current = null;
+    }
+    loadedImageSrcRef.current = null;
     setActiveUrl(url);
+    setResolvedDownloadUrl(url);
     setDetectedImageUrl(null);
+    setAdminMemImageUrl(null);
     setCurrentPage(1);
     setZoomFactor(1);
     setLoadError(null);
@@ -361,12 +392,66 @@ export default function PdfViewerModal({
   const safeDirectUrl = sanitizePdfViewUrl(activeUrl) || '';
   const memEntry = safeDirectUrl ? getPdfMemoryEntry(safeDirectUrl) : null;
   const imageSrcUrl = detectedImageUrl || safeDirectUrl;
+  const IMAGE_EXT_REGEX = /\.(png|jpe?g|jfif|gif|webp|bmp|svg|avif|ico)(\?|$)/i;
   const isImageFile =
     Boolean(detectedImageUrl) ||
     Boolean(memEntry?.isImage) ||
-    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(safeDirectUrl) ||
-    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(fileName || '') ||
-    /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(title || '');
+    IMAGE_EXT_REGEX.test(safeDirectUrl) ||
+    IMAGE_EXT_REGEX.test(resolvedDownloadUrl || '') ||
+    IMAGE_EXT_REGEX.test(fileName || '') ||
+    IMAGE_EXT_REGEX.test(title || '');
+
+  // Convert pdfmem:// bytes to a properly typed transient blob URL when Admin views an image
+  useEffect(() => {
+    if (!isAdmin || !isImageFile || !imageSrcUrl || !imageSrcUrl.startsWith('pdfmem://')) {
+      setAdminMemImageUrl(null);
+      return;
+    }
+    const mem = getPdfMemoryEntry(imageSrcUrl);
+    if (!mem?.bytes?.byteLength) {
+      setAdminMemImageUrl(null);
+      return;
+    }
+    const detectedMime = detectImageMimeFromBytes(mem.bytes, fileName || title);
+    const targetMime =
+      detectedMime || (mem.mimeType?.startsWith('image/') ? mem.mimeType : 'image/png');
+    const copy = new Uint8Array(mem.bytes.byteLength);
+    copy.set(mem.bytes);
+    const objUrl = URL.createObjectURL(new Blob([copy], { type: targetMime }));
+    setAdminMemImageUrl(objUrl);
+    return () => {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {
+        // Ignore
+      }
+    };
+  }, [isAdmin, isImageFile, imageSrcUrl, fileName, title]);
+
+  const resolvedAdminImgSrc =
+    isAdmin && imageSrcUrl.startsWith('pdfmem://') ? adminMemImageUrl || '' : imageSrcUrl;
+
+  // Prevent stuck loading spinner when an image is already decoded/cached by the browser
+  useEffect(() => {
+    if (!isAdmin || !isImageFile || !resolvedAdminImgSrc) return;
+    const img = adminImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      loadedImageSrcRef.current = resolvedAdminImgSrc;
+      setIsLoading(false);
+    }
+  }, [isAdmin, isImageFile, resolvedAdminImgSrc]);
+
+  const isNonPreviewableFile =
+    !isImageFile &&
+    (/\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+      resolvedDownloadUrl || safeDirectUrl
+    ) ||
+      /\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+        fileName || ''
+      ) ||
+      /\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+        title || ''
+      ));
 
   // Sync fullscreen state when user presses Escape in browser native fullscreen
   useEffect(() => {
@@ -607,15 +692,19 @@ export default function PdfViewerModal({
     let cancelled = false;
     let activeTask: { destroy: () => Promise<void> } | null = null;
     let loadedDoc: PDFDocumentProxy | null = null;
-    let createdDetectedImageUrl: string | null = null;
 
     setPdfDoc(null);
     setNumPages(0);
     setCurrentPage(1);
     setLoadError(null);
 
-    if (isImageFile && safeDirectUrl) {
-      setIsLoading(true);
+    if (isImageFile && (detectedImageUrl || safeDirectUrl)) {
+      const currentImgSrc = detectedImageUrl || safeDirectUrl;
+      if (loadedImageSrcRef.current === currentImgSrc) {
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+      }
       return;
     }
 
@@ -650,7 +739,14 @@ export default function PdfViewerModal({
 
         if (result.detectedKind === 'image') {
           if (result.imageUrl) {
-            createdDetectedImageUrl = result.imageUrl;
+            if (detectedBlobUrlRef.current && detectedBlobUrlRef.current !== result.imageUrl) {
+              try {
+                URL.revokeObjectURL(detectedBlobUrlRef.current);
+              } catch {
+                // Ignore
+              }
+            }
+            detectedBlobUrlRef.current = result.imageUrl;
             setDetectedImageUrl(result.imageUrl);
           } else {
             setDetectedImageUrl(targetUrl);
@@ -699,6 +795,7 @@ export default function PdfViewerModal({
             if (cancelled) return;
             if (resolved) {
               candidateUrl = resolved;
+              setResolvedDownloadUrl(resolved);
             }
           } catch {
             if (cancelled) return;
@@ -713,10 +810,32 @@ export default function PdfViewerModal({
         const candidateMem = getPdfMemoryEntry(candidateUrl);
         if (
           candidateMem?.isImage ||
-          /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(candidateUrl)
+          IMAGE_EXT_REGEX.test(candidateUrl) ||
+          IMAGE_EXT_REGEX.test(fileName || '') ||
+          IMAGE_EXT_REGEX.test(title || '')
         ) {
           if (!cancelled) {
+            setResolvedDownloadUrl(candidateUrl);
             setActiveUrl(candidateUrl);
+          }
+          return;
+        }
+
+        // Skip PDF.js canvas loader for non-PDF, non-image files (e.g., Word, Excel, PPT, ZIP)
+        if (
+          /\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+            candidateUrl
+          ) ||
+          /\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+            fileName || ''
+          ) ||
+          /\.(docx?|xlsx?|pptx?|csv|txt|rtf|odt|ods|odp|zip|rar|7z|mp3|wav|mp4|mov|webm)(\?|$)/i.test(
+            title || ''
+          )
+        ) {
+          if (!cancelled) {
+            setResolvedDownloadUrl(candidateUrl);
+            setIsLoading(false);
           }
           return;
         }
@@ -737,7 +856,11 @@ export default function PdfViewerModal({
 
       if (!cancelled) {
         setIsLoading(false);
-        setLoadError('Unable to open PDF. Please try again or contact Admin.');
+        setLoadError(
+          isImageFile
+            ? 'Unable to load image. Please try again or contact Admin.'
+            : 'Unable to open PDF. Please try again or contact Admin.'
+        );
       }
     };
 
@@ -745,9 +868,6 @@ export default function PdfViewerModal({
 
     return () => {
       cancelled = true;
-      if (createdDetectedImageUrl) {
-        URL.revokeObjectURL(createdDetectedImageUrl);
-      }
       try {
         if (loadedDoc) void loadedDoc.cleanup();
       } catch {
@@ -759,7 +879,7 @@ export default function PdfViewerModal({
         // Ignore destroy errors
       }
     };
-  }, [safeDirectUrl, isImageFile, retryNonce]);
+  }, [safeDirectUrl, isImageFile, detectedImageUrl, fileName, title, retryNonce]);
 
   const handleRetry = useCallback(async () => {
     if (retrying) return;
@@ -843,10 +963,37 @@ export default function PdfViewerModal({
   );
 
   const handleAdminDownload = useCallback(async () => {
-    if (!isAdmin || !safeDirectUrl || downloading) return;
+    if (!isAdmin || downloading) return;
+    if (onDownload) {
+      setDownloading(true);
+      try {
+        await onDownload();
+      } finally {
+        setDownloading(false);
+      }
+      return;
+    }
+    const targetUrl = sanitizePdfViewUrl(resolvedDownloadUrl) || safeDirectUrl;
+    if (!targetUrl) return;
     setDownloading(true);
     try {
-      const response = await fetch(safeDirectUrl);
+      const mem = getPdfMemoryEntry(targetUrl);
+      if (mem?.bytes) {
+        const copy = new Uint8Array(mem.bytes.byteLength);
+        copy.set(mem.bytes);
+        const blob = new Blob([copy], { type: mem.mimeType || 'application/pdf' });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        const baseName = stripPdfExtension(safeTitle) || 'document';
+        link.download = isImageFile || mem.isImage ? baseName : `${baseName}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        return;
+      }
+      const response = await fetch(targetUrl);
       if (response.ok) {
         const blob = await response.blob();
         const objectUrl = URL.createObjectURL(blob);
@@ -862,7 +1009,7 @@ export default function PdfViewerModal({
     } finally {
       setDownloading(false);
     }
-  }, [isAdmin, safeDirectUrl, downloading, safeTitle, isImageFile]);
+  }, [isAdmin, onDownload, resolvedDownloadUrl, safeDirectUrl, downloading, safeTitle, isImageFile]);
 
   const targetPageWidth = Math.round(containerWidth * zoomFactor);
 
@@ -996,7 +1143,7 @@ export default function PdfViewerModal({
               )}
             </EditableButtonControl>
 
-            {isAdmin && !hideDownload && safeDirectUrl && (
+            {isAdmin && !hideDownload && (onDownload || resolvedDownloadUrl || safeDirectUrl) && (
               <EditableButtonControl
                 buttonId="pdf_viewer__download"
                 section="PDF Viewer"
@@ -1100,6 +1247,66 @@ export default function PdfViewerModal({
                     )}
                   </EditableButtonControl>
                 </div>
+              ) : isNonPreviewableFile ? (
+                <div className="w-full h-full min-h-[380px] flex flex-col items-center justify-center gap-3 p-6 text-center text-[13.5px] font-medium text-[#0F172A] dark:text-white">
+                  <div className="text-[15px] font-bold">{safeTitle}</div>
+                  <p className="text-[12.5px] text-[#64748B] dark:text-slate-300 max-w-sm">
+                    This file format cannot be previewed directly inside the browser viewer. Download it to open on your device.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const targetUrl = sanitizePdfViewUrl(resolvedDownloadUrl) || safeDirectUrl;
+                      if (!targetUrl && !onDownload) return;
+                      if (isAdmin && onDownload) {
+                        await onDownload();
+                        return;
+                      }
+                      if (!targetUrl) return;
+                      const mem = getPdfMemoryEntry(targetUrl);
+                      if (mem?.bytes) {
+                        const copy = new Uint8Array(mem.bytes.byteLength);
+                        copy.set(mem.bytes);
+                        const blob = new Blob([copy], {
+                          type: mem.mimeType || 'application/octet-stream',
+                        });
+                        const objUrl = URL.createObjectURL(blob);
+                        const link = document.createElement('a');
+                        link.href = objUrl;
+                        link.download = fileName || safeTitle || 'file';
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                        window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+                        return;
+                      }
+                      try {
+                        const response = await fetch(targetUrl);
+                        if (response.ok) {
+                          const blob = await response.blob();
+                          const objUrl = URL.createObjectURL(blob);
+                          const link = document.createElement('a');
+                          link.href = objUrl;
+                          link.download = fileName || safeTitle || 'file';
+                          document.body.appendChild(link);
+                          link.click();
+                          document.body.removeChild(link);
+                          window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+                          return;
+                        }
+                      } catch {
+                        // Fall through
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer hover:brightness-105"
+                    style={{
+                      background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                    }}
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download File</span>
+                  </button>
+                </div>
               ) : isImageFile && imageSrcUrl ? (
                 <div
                   onContextMenu={(e) => {
@@ -1111,33 +1318,46 @@ export default function PdfViewerModal({
                   onDragStart={(e) => {
                     if (!isAdmin) e.preventDefault();
                   }}
-                  className={`relative w-full min-h-full flex items-center justify-center p-4 ${
+                  className={`relative w-full min-h-full flex items-center justify-center p-2 sm:p-4 ${
                     !isAdmin ? 'student-pdf-protected' : ''
                   }`}
                 >
                   {isAdmin ? (
-                    <img
-                      src={imageSrcUrl}
-                      alt={safeTitle}
-                      draggable={false}
-                      onLoad={() => setIsLoading(false)}
-                      onError={() => {
-                        setIsLoading(false);
-                        setLoadError(
-                          'Unable to open PDF. Please try again or contact Admin.'
-                        );
-                      }}
-                      className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-md select-none"
-                    />
+                    resolvedAdminImgSrc ? (
+                      <img
+                        ref={adminImgRef}
+                        src={resolvedAdminImgSrc}
+                        alt={safeTitle}
+                        decoding="async"
+                        draggable={false}
+                        onLoad={() => {
+                          loadedImageSrcRef.current = resolvedAdminImgSrc;
+                          setIsLoading(false);
+                        }}
+                        onError={() => {
+                          setIsLoading(false);
+                          setLoadError(
+                            'Unable to load image. Please try again or contact Admin.'
+                          );
+                        }}
+                        className={`w-auto h-auto max-w-full object-contain rounded-lg shadow-md select-none ${
+                          isFullscreen ? 'max-h-[92vh]' : 'max-h-[82vh]'
+                        }`}
+                      />
+                    ) : null
                   ) : (
                     <ProtectedCanvasImage
                       sourceUrl={imageSrcUrl}
                       alt={safeTitle}
-                      onLoaded={() => setIsLoading(false)}
+                      className={isFullscreen ? 'max-h-[92vh]' : 'max-h-[82vh]'}
+                      onLoaded={() => {
+                        loadedImageSrcRef.current = imageSrcUrl;
+                        setIsLoading(false);
+                      }}
                       onError={() => {
                         setIsLoading(false);
                         setLoadError(
-                          'Unable to open PDF. Please try again or contact Admin.'
+                          'Unable to load image. Please try again or contact Admin.'
                         );
                       }}
                       onProtectedAttempt={triggerProtectedNotice}

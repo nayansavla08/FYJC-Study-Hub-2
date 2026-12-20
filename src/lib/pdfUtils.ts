@@ -257,7 +257,76 @@ async function ensureFreshSessionForStorage(client: SupabaseClient): Promise<boo
 }
 
 function isImagePath(pathOrName: string): boolean {
-  return /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test((pathOrName || '').trim());
+  return /\.(png|jpe?g|jfif|gif|webp|bmp|svg|avif|ico)(\?|$)/i.test((pathOrName || '').trim());
+}
+
+export function detectImageMimeFromBytes(
+  bytes: Uint8Array,
+  pathHint?: string
+): string | null {
+  if (bytes.byteLength >= 4) {
+    if (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    ) {
+      return 'image/png';
+    }
+  }
+  if (
+    bytes.byteLength >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  const headLen = Math.min(bytes.byteLength, 1024);
+  const headText = new TextDecoder('latin1').decode(bytes.subarray(0, headLen));
+  if (headText.startsWith('GIF87a') || headText.startsWith('GIF89a')) {
+    return 'image/gif';
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    headText.slice(0, 4) === 'RIFF' &&
+    headText.slice(8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (headText.startsWith('BM')) {
+    return 'image/bmp';
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    headText.slice(4, 8) === 'ftyp' &&
+    /avif|avis/i.test(headText.slice(8, 16))
+  ) {
+    return 'image/avif';
+  }
+  const trimmedLower = headText.trimStart().toLowerCase();
+  if (
+    trimmedLower.startsWith('<svg') ||
+    (trimmedLower.startsWith('<?xml') && trimmedLower.includes('<svg'))
+  ) {
+    return 'image/svg+xml';
+  }
+
+  if (pathHint) {
+    const extMatch = pathHint.trim().toLowerCase().match(/\.(png|jpe?g|jfif|gif|webp|bmp|svg|avif|ico)(\?|$)/);
+    if (extMatch) {
+      const ext = extMatch[1];
+      if (ext === 'png') return 'image/png';
+      if (ext === 'jpg' || ext === 'jpeg' || ext === 'jfif') return 'image/jpeg';
+      if (ext === 'gif') return 'image/gif';
+      if (ext === 'webp') return 'image/webp';
+      if (ext === 'bmp') return 'image/bmp';
+      if (ext === 'svg') return 'image/svg+xml';
+      if (ext === 'avif') return 'image/avif';
+      if (ext === 'ico') return 'image/x-icon';
+    }
+  }
+  return null;
 }
 
 function isPdfPath(pathOrName: string): boolean {
@@ -297,26 +366,13 @@ async function classifyBlob(
       return { valid: true, normalizedBlob, isImage: false };
     }
 
-    const isPng =
-      bytes.length >= 4 &&
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47;
-    const isJpeg =
-      bytes.length >= 3 &&
-      bytes[0] === 0xff &&
-      bytes[1] === 0xd8 &&
-      bytes[2] === 0xff;
-    const isGif = headText.startsWith('GIF87a') || headText.startsWith('GIF89a');
-    const isWebp =
-      bytes.length >= 12 &&
-      headText.slice(0, 4) === 'RIFF' &&
-      headText.slice(8, 12) === 'WEBP';
-    const isBmp = headText.startsWith('BM');
-
-    if (isPng || isJpeg || isGif || isWebp || isBmp || blob.type.startsWith('image/')) {
-      return { valid: true, normalizedBlob: blob, isImage: true };
+    const detectedImgMime = detectImageMimeFromBytes(bytes, pathHint);
+    if (detectedImgMime || blob.type.startsWith('image/')) {
+      const targetMime =
+        detectedImgMime || (blob.type.startsWith('image/') ? blob.type : 'image/png');
+      const normalizedBlob =
+        blob.type === targetMime ? blob : new Blob([blob], { type: targetMime });
+      return { valid: true, normalizedBlob, isImage: true };
     }
 
     // If explicitly a .pdf without %PDF- in first 1024 bytes, reject as corrupted/invalid

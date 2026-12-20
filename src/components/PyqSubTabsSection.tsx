@@ -357,6 +357,7 @@ export default function PyqSubTabsSection({
   isAdmin,
 }: PyqSubTabsSectionProps) {
   const mountedRef = useRef(true);
+  const isPhysicalEducation = subjectId.toLowerCase() === 'physical-education';
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -439,6 +440,7 @@ export default function PyqSubTabsSection({
   const [viewingPdf, setViewingPdf] = useState<{
     title: string;
     url: string;
+    fileName?: string | null;
     onRetryUrl?: () => Promise<string | null>;
   } | null>(null);
   const [viewingNoteItem, setViewingNoteItem] = useState<PyqSubTabItem | null>(null);
@@ -876,6 +878,7 @@ export default function PyqSubTabsSection({
     setViewingPdf({
       title: file.name.replace(/\.pdf$/i, '') || file.name,
       url: objUrl,
+      fileName: file.name,
     });
   };
 
@@ -889,6 +892,7 @@ export default function PyqSubTabsSection({
     setViewingPdf({
       title: formatPyqDisplayTitle(item),
       url: '',
+      fileName: item.fileName || item.filePath,
       onRetryUrl: async () => {
         attempt += 1;
         const res = await getPyqItemViewUrl(
@@ -1517,17 +1521,21 @@ export default function PyqSubTabsSection({
               </span>
               <input
                 type="file"
-                accept="application/pdf,.pdf"
+                accept={isPhysicalEducation ? undefined : 'application/pdf,.pdf'}
                 multiple
                 onChange={async (e: ChangeEvent<HTMLInputElement>) => {
                   const picked = e.target.files ? Array.from(e.target.files) : [];
                   setErrorMsg(null);
                   for (const f of picked) {
-                    const v = await validatePdfFile(f);
-                    if (!v.valid) {
-                      setErrorMsg(v.error || 'Invalid PDF file.');
-                      e.target.value = '';
-                      return;
+                    const isPdf =
+                      f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+                    if (!isPhysicalEducation || isPdf) {
+                      const v = await validatePdfFile(f);
+                      if (!v.valid) {
+                        setErrorMsg(v.error || 'Invalid PDF file.');
+                        e.target.value = '';
+                        return;
+                      }
                     }
                   }
                   setFormFiles(picked);
@@ -1949,16 +1957,21 @@ export default function PyqSubTabsSection({
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,.pdf"
+                  accept={isPhysicalEducation ? undefined : 'application/pdf,.pdf'}
                   onChange={async (e: ChangeEvent<HTMLInputElement>) => {
                     const picked = e.target.files?.[0] || null;
                     setErrorMsg(null);
                     if (picked) {
-                      const v = await validatePdfFile(picked);
-                      if (!v.valid) {
-                        setErrorMsg(v.error || 'Invalid PDF file.');
-                        e.target.value = '';
-                        return;
+                      const isPdf =
+                        picked.type === 'application/pdf' ||
+                        picked.name.toLowerCase().endsWith('.pdf');
+                      if (!isPhysicalEducation || isPdf) {
+                        const v = await validatePdfFile(picked);
+                        if (!v.valid) {
+                          setErrorMsg(v.error || 'Invalid PDF file.');
+                          e.target.value = '';
+                          return;
+                        }
                       }
                     }
                     setEditFile(picked);
@@ -2100,6 +2113,7 @@ export default function PyqSubTabsSection({
           <PdfViewerModal
             title={viewingPdf.title}
             url={viewingPdf.url}
+            fileName={viewingPdf.fileName}
             isAdmin={isAdmin}
             onRetryUrl={viewingPdf.onRetryUrl}
             onClose={() => setViewingPdf(null)}

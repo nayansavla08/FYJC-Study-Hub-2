@@ -362,6 +362,7 @@ export default function SubjectDetailView({
   onGuidedTestModeChange,
 }: SubjectDetailViewProps) {
   const canManage = isAdmin;
+  const isPhysicalEducation = subject.id.toLowerCase() === 'physical-education';
   const [tabsStore, setTabsStore] = useState<SubjectTabsConfigStore>(() =>
     getInstantSubjectTabsStore()
   );
@@ -502,6 +503,7 @@ export default function SubjectDetailView({
   const [viewingPaper, setViewingPaper] = useState<{
     title: string;
     url: string;
+    fileName?: string | null;
     onRetryUrl?: () => Promise<string | null>;
   } | null>(null);
 
@@ -1047,6 +1049,7 @@ export default function SubjectDetailView({
     setViewingPaper({
       title: stripPdfExtension(file.name) || file.name,
       url: objectUrl,
+      fileName: file.name,
     });
   }, []);
 
@@ -1056,6 +1059,7 @@ export default function SubjectDetailView({
     setViewingPaper({
       title: paper.year ? `${paper.title} (${paper.year})` : paper.title,
       url: '',
+      fileName: paper.fileName || paper.path,
       onRetryUrl: async () => {
         attempt += 1;
         const res = await getPaperViewUrl(
@@ -1283,6 +1287,7 @@ export default function SubjectDetailView({
           ? item.file_name || item.display_title || stripPdfExtension(item.title)
           : item.display_title || stripPdfExtension(item.title),
         url: '',
+        fileName: item.file_name || targetPath,
         onRetryUrl: async () => {
           attempt += 1;
           const res = await getHubFileViewUrl(
@@ -1319,6 +1324,7 @@ export default function SubjectDetailView({
       setViewingPaper({
         title: canManage ? title : stripPdfExtension(title) || 'Document',
         url: '',
+        fileName: filePath,
         onRetryUrl: async () => {
           attempt += 1;
           const res = await getHubFileViewUrl(
@@ -2772,7 +2778,7 @@ export default function SubjectDetailView({
                     </span>
                     <input
                       type="file"
-                      accept="application/pdf,.pdf"
+                      accept={isPhysicalEducation ? undefined : 'application/pdf,.pdf'}
                       multiple
                       onChange={async (e: ChangeEvent<HTMLInputElement>) => {
                         const picked = e.target.files
@@ -2780,11 +2786,16 @@ export default function SubjectDetailView({
                           : [];
                         setPaperError(null);
                         for (const f of picked) {
-                          const v = await validatePdfFile(f);
-                          if (!v.valid) {
-                            setPaperError(v.error || 'Invalid PDF file.');
-                            e.target.value = '';
-                            return;
+                          const isPdf =
+                            f.type === 'application/pdf' ||
+                            f.name.toLowerCase().endsWith('.pdf');
+                          if (!isPhysicalEducation || isPdf) {
+                            const v = await validatePdfFile(f);
+                            if (!v.valid) {
+                              setPaperError(v.error || 'Invalid PDF file.');
+                              e.target.value = '';
+                              return;
+                            }
                           }
                         }
                         setSampleFiles(picked);
@@ -3177,7 +3188,11 @@ export default function SubjectDetailView({
                   </span>
                   <input
                     type="file"
-                    accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                    accept={
+                      isPhysicalEducation
+                        ? undefined
+                        : 'application/pdf,.pdf,image/*,.doc,.docx,.txt'
+                    }
                     onChange={async (e: ChangeEvent<HTMLInputElement>) => {
                       const picked = e.target.files?.[0] || null;
                       setPortionError(null);
@@ -3632,6 +3647,7 @@ export default function SubjectDetailView({
           <PdfViewerModal
             title={viewingPaper.title}
             url={viewingPaper.url}
+            fileName={viewingPaper.fileName}
             isAdmin={canManage}
             onRetryUrl={viewingPaper.onRetryUrl}
             onClose={() => setViewingPaper(null)}
@@ -3778,7 +3794,7 @@ export default function SubjectDetailView({
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,.pdf"
+                  accept={isPhysicalEducation ? undefined : 'application/pdf,.pdf'}
                   onChange={(e) => setEditPaperFile(e.target.files?.[0] || null)}
                   className="sr-only"
                 />
@@ -3894,7 +3910,11 @@ export default function SubjectDetailView({
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
+                  accept={
+                    isPhysicalEducation
+                      ? undefined
+                      : 'application/pdf,.pdf,image/*,.doc,.docx,.txt'
+                  }
                   onChange={(e) => setEditEvalFile(e.target.files?.[0] || null)}
                   className="sr-only"
                 />

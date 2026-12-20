@@ -1,7 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfLegacyWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { getPdfMemoryEntry } from './pdfUtils';
+import { detectImageMimeFromBytes, getPdfMemoryEntry } from './pdfUtils';
 
 if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfLegacyWorkerUrl;
@@ -55,27 +55,8 @@ export function detectBinaryFileKind(
     return 'pdf';
   }
 
-  // Detect PNG, JPEG, GIF, WEBP, BMP magic signatures
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return 'image';
-  }
-  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image';
-  }
-  if (headText.startsWith('GIF87a') || headText.startsWith('GIF89a') || headText.startsWith('BM')) {
-    return 'image';
-  }
-  if (
-    bytes.byteLength >= 12 &&
-    headText.slice(0, 4) === 'RIFF' &&
-    headText.slice(8, 12) === 'WEBP'
-  ) {
+  // Detect PNG, JPEG, GIF, WEBP, BMP, SVG, AVIF magic signatures
+  if (detectImageMimeFromBytes(bytes)) {
     return 'image';
   }
 
@@ -234,7 +215,8 @@ export async function loadPdfDocumentCrossBrowser(params: {
   const bytes = new Uint8Array(buffer);
   const kind = detectBinaryFileKind(bytes);
   if (kind === 'image') {
-    const imageBlob = new Blob([buffer]);
+    const imgMime = detectImageMimeFromBytes(bytes, url) || 'image/png';
+    const imageBlob = new Blob([buffer], { type: imgMime });
     const imageUrl = URL.createObjectURL(imageBlob);
     return {
       doc: null as unknown as PDFDocumentProxy,

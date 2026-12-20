@@ -785,12 +785,22 @@ export async function fetchPyqSubTabItems(
   }
 }
 
-function sanitizeFileName(name: string): string {
-  const base = (name || 'question_paper.pdf')
+function sanitizeFileName(name: string, allowAllFormats = false): string {
+  const fallback = allowAllFormats ? 'uploaded_file' : 'question_paper.pdf';
+  const base = (name || fallback)
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  const clean = base || 'question_paper.pdf';
+  const clean = base || fallback;
+  if (allowAllFormats) return clean;
   return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
+function isPdfCandidateFile(file: File): boolean {
+  return (
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    (file.name || '').toLowerCase().endsWith('.pdf')
+  );
 }
 
 export async function savePyqSubTabItem(params: {
@@ -814,11 +824,16 @@ export async function savePyqSubTabItem(params: {
   const cleanLink = sanitizeExternalUrl(params.linkUrl);
   const files = Array.isArray(params.files) ? params.files : [];
 
-  // Validate any selected PDF files, but NEVER block if 0 files were selected
+  const allowAllFormats = params.subjectId.toLowerCase() === 'physical-education';
+  // Validate any selected files (all formats allowed for Physical Education), never block 0 files
   for (const f of files) {
-    const v = await validatePdfFile(f);
-    if (!v.valid) {
-      return { ok: false, count: 0, error: v.error || 'Please select a valid PDF file.' };
+    if (!allowAllFormats || isPdfCandidateFile(f)) {
+      const v = await validatePdfFile(f);
+      if (!v.valid) {
+        return { ok: false, count: 0, error: v.error || 'Please select a valid PDF file.' };
+      }
+    } else if (f.size <= 0) {
+      return { ok: false, count: 0, error: 'Selected file is empty or corrupted.' };
     }
   }
 
@@ -893,9 +908,13 @@ export async function savePyqSubTabItem(params: {
   const compressionResults: PdfCompressionResult[] = [];
   for (let i = 0; i < files.length; i++) {
     const rawFile = files[i];
-    const compression = await compressPdfSmart(rawFile, rawFile.name);
-    compressionResults.push(compression);
-    const file = compression.ok ? compression.file : rawFile;
+    const isPdf = isPdfCandidateFile(rawFile);
+    let file = rawFile;
+    if (isPdf) {
+      const compression = await compressPdfSmart(rawFile, rawFile.name);
+      compressionResults.push(compression);
+      if (compression.ok) file = compression.file;
+    }
 
     const perFileTitle =
       cleanTitle && files.length > 1
@@ -944,13 +963,16 @@ export async function savePyqSubTabItem(params: {
       };
     }
 
-    const safeName = sanitizeFileName(rawFile.name);
+    const safeName = sanitizeFileName(rawFile.name, allowAllFormats);
     const storagePath = `${params.subjectId}/pyq_${params.subTabId}/${Date.now()}_${i}_${safeName}`;
+    const contentType = isPdf
+      ? 'application/pdf'
+      : rawFile.type || 'application/octet-stream';
 
     const { error: upErr } = await supabase.storage
       .from(resolved.bucket)
       .upload(storagePath, file, {
-        contentType: 'application/pdf',
+        contentType,
         upsert: false,
       });
 
@@ -1038,15 +1060,23 @@ export async function updatePyqSubTabItem(params: {
   let compression: PdfCompressionResult | undefined;
 
   if (params.replacementFile) {
-    const v = await validatePdfFile(params.replacementFile);
-    if (!v.valid) {
-      return { ok: false, error: v.error || 'Please select a valid PDF file.' };
+    const allowAllFormats = params.item.subjectId.toLowerCase() === 'physical-education';
+    const isPdf = isPdfCandidateFile(params.replacementFile);
+    let compressedFile = params.replacementFile;
+    if (!allowAllFormats || isPdf) {
+      const v = await validatePdfFile(params.replacementFile);
+      if (!v.valid) {
+        return { ok: false, error: v.error || 'Please select a valid PDF file.' };
+      }
+      compression = await compressPdfSmart(params.replacementFile, params.replacementFile.name);
+      compressedFile = compression.ok ? compression.file : params.replacementFile;
+    } else if (params.replacementFile.size <= 0) {
+      return { ok: false, error: 'Selected file is empty or corrupted.' };
     }
-    compression = await compressPdfSmart(params.replacementFile, params.replacementFile.name);
-    const compressedFile = compression.ok ? compression.file : params.replacementFile;
 
     if (!supabase) {
-      const fakePath = nextFilePath || `local/pyq/local_${Date.now()}.pdf`;
+      const safeLocalName = sanitizeFileName(params.replacementFile.name, allowAllFormats);
+      const fakePath = nextFilePath || `local/pyq/local_${Date.now()}_${safeLocalName}`;
       localPyqBlobs.set(fakePath, compressedFile);
       nextFilePath = fakePath;
       nextFileName = params.replacementFile.name;
@@ -1058,18 +1088,21 @@ export async function updatePyqSubTabItem(params: {
       if (!resolved.bucket) {
         return { ok: false, error: resolved.error || 'Storage unavailable.' };
       }
-      const safeName = sanitizeFileName(params.replacementFile.name);
+      const safeName = sanitizeFileName(params.replacementFile.name, allowAllFormats);
       const newPath = `${params.item.subjectId}/pyq_${params.item.subTabId}/${Date.now()}_${safeName}`;
+      const contentType = isPdf
+        ? 'application/pdf'
+        : params.replacementFile.type || 'application/octet-stream';
       const { error: upErr } = await supabase.storage
         .from(resolved.bucket)
         .upload(newPath, compressedFile, {
-          contentType: 'application/pdf',
+          contentType,
           upsert: false,
         });
       if (upErr) {
         return {
           ok: false,
-          error: sanitizeErrorMessage(upErr.message, 'Unable to replace PDF.'),
+          error: sanitizeErrorMessage(upErr.message, 'Unable to replace file.'),
         };
       }
       if (params.item.filePath && params.item.storageBucket) {

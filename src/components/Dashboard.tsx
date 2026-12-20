@@ -1256,7 +1256,9 @@ export default function Dashboard(props: DashboardProps) {
   const [viewingHubFile, setViewingHubFile] = useState<{
     title: string;
     url: string;
+    fileName?: string | null;
     onRetryUrl?: () => Promise<string | null>;
+    onDownload?: () => Promise<void>;
   } | null>(null);
 
   // Private 1-to-1 Queries state ("My Queries" / Super Admin Nayan)
@@ -3809,6 +3811,7 @@ export default function Dashboard(props: DashboardProps) {
     setViewingHubFile({
       title: stripPdfExtension(file.name) || file.name,
       url: objectUrl,
+      fileName: file.name,
     });
   }, []);
 
@@ -3818,6 +3821,7 @@ export default function Dashboard(props: DashboardProps) {
       setViewingHubFile({
         title: isAdmin ? title : stripPdfExtension(title) || 'Document',
         url: '',
+        fileName: filePath,
         onRetryUrl: async () => {
           attempt += 1;
           const res = await getHubFileViewUrl(
@@ -3827,6 +3831,17 @@ export default function Dashboard(props: DashboardProps) {
           );
           return sanitizePdfViewUrl(res.url);
         },
+        onDownload: isAdmin
+          ? async () => {
+              const baseTitle = stripPdfExtension(title) || 'document';
+              const extMatch = (filePath || '').match(/(\.[a-zA-Z0-9]{1,10})(\?|$)/);
+              const ext = extMatch ? extMatch[1] : '.pdf';
+              const dlName = baseTitle.toLowerCase().endsWith(ext.toLowerCase())
+                ? baseTitle
+                : `${baseTitle}${ext}`;
+              await downloadHubFile(filePath, dlName, storageBucket);
+            }
+          : undefined,
       });
     },
     [isAdmin]
@@ -7670,7 +7685,6 @@ export default function Dashboard(props: DashboardProps) {
                           </span>
                           <input
                             type="file"
-                            accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
                             onChange={async (e) => {
                               const picked = e.target.files?.[0] || null;
                               setEvsFeedback(null);
@@ -7965,6 +7979,30 @@ export default function Dashboard(props: DashboardProps) {
                                       </button>
                                     )}
                                   </EditableButtonControl>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const dlName =
+                                          item.file_name ||
+                                          `${stripPdfExtension(item.display_title || item.title) || 'EVS_Guidelines'}.pdf`;
+                                        void downloadHubFile(
+                                          item.file_path as string,
+                                          dlName,
+                                          item.storage_bucket
+                                        );
+                                      }}
+                                      aria-label={`Download ${stripPdfExtension(item.display_title || item.title) || 'EVS Guidelines'}`}
+                                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-extrabold text-white cursor-pointer hover:brightness-105 active:scale-[0.98] transition-all shadow-sm"
+                                      style={{
+                                        background:
+                                          'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Download</span>
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -8002,7 +8040,6 @@ export default function Dashboard(props: DashboardProps) {
                           <span className="truncate">{evsFile?.name || 'PDF / File (Optional)'}</span>
                           <input
                             type="file"
-                            accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
                             onChange={async (e) => {
                               const picked = e.target.files?.[0] || null;
                               setEvsFeedback(null);
@@ -12367,8 +12404,10 @@ export default function Dashboard(props: DashboardProps) {
           <PdfViewerModal
             title={viewingHubFile.title}
             url={viewingHubFile.url}
+            fileName={viewingHubFile.fileName}
             isAdmin={isAdmin}
             onRetryUrl={viewingHubFile.onRetryUrl}
+            onDownload={isAdmin ? viewingHubFile.onDownload : undefined}
             onClose={() => setViewingHubFile(null)}
           />
         </Suspense>
@@ -12492,7 +12531,6 @@ export default function Dashboard(props: DashboardProps) {
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,.pdf,image/*,.doc,.docx,.txt"
                   onChange={(e) => setEditEvsNewFile(e.target.files?.[0] || null)}
                   className="sr-only"
                 />

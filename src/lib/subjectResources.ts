@@ -351,13 +351,18 @@ export async function fetchSubjectPapers(
       continue;
     }
 
+    const allowAllFormats = subjectId.toLowerCase() === 'physical-education';
     for (const item of data || []) {
-      if (!item.name.toLowerCase().endsWith('.pdf')) continue;
+      const lowerName = item.name.toLowerCase();
+      if (!allowAllFormats && !lowerName.endsWith('.pdf')) continue;
+      if (allowAllFormats && (lowerName.endsWith('.keep') || item.name.startsWith('.'))) continue;
       const itemPath = `${folder}/${item.name}`;
       if (seenIds.has(itemPath)) continue;
       seenIds.add(itemPath);
 
-      const base = item.name.replace(/\.pdf$/i, '');
+      const extMatch = item.name.match(/(\.[a-zA-Z0-9]{1,10})$/);
+      const fileExt = extMatch ? extMatch[1] : '.pdf';
+      const base = extMatch ? item.name.slice(0, -fileExt.length) : item.name;
       const parts = base.split('__');
       let title = base.replace(/[_-]+/g, ' ');
       let year: string | undefined;
@@ -374,14 +379,15 @@ export async function fetchSubjectPapers(
         ? (item.metadata as Record<string, unknown>)
         : null);
       const rawSize = metaObj && typeof metaObj.size === 'number' ? metaObj.size : undefined;
+      const cleanTitle = stripPdfExtension(title);
 
       papers.push({
         id: itemPath,
         subjectId,
         category,
-        title: stripPdfExtension(title),
+        title: cleanTitle,
         year,
-        fileName: `${stripPdfExtension(title).replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
+        fileName: `${cleanTitle.replace(/[^a-zA-Z0-9_-]+/g, '_')}${fileExt}`,
         path: itemPath,
         bucket: bucketName,
         fileSize: rawSize,
@@ -419,9 +425,24 @@ export async function uploadSubjectPaper(params: {
   }
 
   const { file, subjectId, category, title, year } = params;
-  const pdfCheck = await validatePdfFile(file);
-  if (!pdfCheck.valid) {
-    return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+  const allowAllFormats = subjectId.toLowerCase() === 'physical-education';
+  const isPdfCandidate =
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    (file.name || '').toLowerCase().endsWith('.pdf');
+
+  let uploadFile: File = file;
+  let compression: PdfCompressionResult | undefined;
+
+  if (!allowAllFormats || isPdfCandidate) {
+    const pdfCheck = await validatePdfFile(file);
+    if (!pdfCheck.valid) {
+      return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+    }
+    compression = await compressPdfSmart(file, file.name);
+    if (compression.ok) uploadFile = compression.file;
+  } else if (file.size <= 0) {
+    return { ok: false, error: 'Selected file is empty or corrupted.' };
   }
 
   const resolved = await resolveStorageBucket();
@@ -429,27 +450,28 @@ export async function uploadSubjectPaper(params: {
     return { ok: false, error: resolved.error };
   }
 
-  const compression = await compressPdfSmart(file, file.name);
-  const uploadFile = compression.ok ? compression.file : file;
-
-  const cleanTitle =
-    stripPdfExtension(title.trim()) ||
-    stripPdfExtension(file.name) ||
+  const rawExtMatch = (file.name || '').match(/(\.[a-zA-Z0-9]{1,10})$/);
+  const fileExt = allowAllFormats && !isPdfCandidate && rawExtMatch ? rawExtMatch[1].toLowerCase() : '.pdf';
+  const baseName = stripPdfExtension(title.trim()) ||
+    stripPdfExtension(file.name.replace(/\.[a-zA-Z0-9]{1,10}$/, '')) ||
     'Question Paper';
 
   const encoded = encodeMeta({
-    title: cleanTitle,
+    title: baseName,
     year: year?.trim() || undefined,
   });
-  const path = `${subjectId}/${category}/${Date.now()}__${encoded}.pdf`;
+  const path = `${subjectId}/${category}/${Date.now()}__${encoded}${fileExt}`;
+  const contentType = isPdfCandidate
+    ? 'application/pdf'
+    : file.type || 'application/octet-stream';
 
   const { error } = await supabase.storage.from(resolved.bucket).upload(path, uploadFile, {
-    contentType: 'application/pdf',
+    contentType,
     upsert: false,
   });
 
   if (error) {
-    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to upload PDF.') };
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to upload file.') };
   }
 
   notifySubjectPapersChange();
@@ -515,35 +537,56 @@ export async function updateSubjectPaper(
     stripPdfExtension(paper.title) ||
     'Question Paper';
 
+  const allowAllFormats = paper.subjectId.toLowerCase() === 'physical-education';
+  const existingExtMatch = (paper.path || '').match(/(\.[a-zA-Z0-9]{1,10})$/);
+  const existingExt = existingExtMatch ? existingExtMatch[1].toLowerCase() : '.pdf';
+
   let compression: PdfCompressionResult | undefined;
   let uploadFile: File | null | undefined = params.file;
+  let targetExt = existingExt;
+  let targetContentType = 'application/pdf';
+
   if (params.file) {
-    const pdfCheck = await validatePdfFile(params.file);
-    if (!pdfCheck.valid) {
-      return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+    const isPdfCandidate =
+      params.file.type === 'application/pdf' ||
+      params.file.type === 'application/x-pdf' ||
+      (params.file.name || '').toLowerCase().endsWith('.pdf');
+    if (!allowAllFormats || isPdfCandidate) {
+      const pdfCheck = await validatePdfFile(params.file);
+      if (!pdfCheck.valid) {
+        return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+      }
+      compression = await compressPdfSmart(params.file, params.file.name);
+      uploadFile = compression.ok ? compression.file : params.file;
+      targetExt = '.pdf';
+      targetContentType = 'application/pdf';
+    } else if (params.file.size <= 0) {
+      return { ok: false, error: 'Selected file is empty or corrupted.' };
+    } else {
+      const rawExtMatch = (params.file.name || '').match(/(\.[a-zA-Z0-9]{1,10})$/);
+      targetExt = rawExtMatch ? rawExtMatch[1].toLowerCase() : '';
+      targetContentType = params.file.type || 'application/octet-stream';
     }
-    compression = await compressPdfSmart(params.file, params.file.name);
-    uploadFile = compression.ok ? compression.file : params.file;
   }
 
   const encoded = encodeMeta({
     title: cleanTitle,
     year: params.year?.trim() || undefined,
   });
-  const newPath = `${paper.subjectId}/${paper.category}/${Date.now()}__${encoded}.pdf`;
+  const newPath = `${paper.subjectId}/${paper.category}/${Date.now()}__${encoded}${targetExt}`;
 
   if (uploadFile) {
     const { error: upError } = await supabase.storage
       .from(paper.bucket)
       .upload(newPath, uploadFile, {
-        contentType: 'application/pdf',
+        contentType: targetContentType,
         upsert: false,
       });
 
     if (upError) {
       return {
         ok: false,
-        error: sanitizeErrorMessage(upError.message, 'Unable to update PDF.'),
+        error: sanitizeErrorMessage(upError.message, 'Unable to update file.'),
       };
     }
 

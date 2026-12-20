@@ -3,7 +3,11 @@ import { CANDIDATE_BUCKETS, resolveStorageBucket, stripPdfExtension } from './su
 import { createApprovedAnnouncement } from './announcements';
 import { sanitizeErrorMessage } from './errorUtils';
 import { isCurrentSessionAdmin, isCurrentSessionBlockedStudent } from './blockedStudents';
-import { validatePdfFile, resolveReliableStorageViewUrl } from './pdfUtils';
+import {
+  getPdfMemoryEntry,
+  validatePdfFile,
+  resolveReliableStorageViewUrl,
+} from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
 import { buildContentWithLink, parseContentWithLink } from './urlUtils';
 
@@ -389,6 +393,21 @@ export async function downloadHubFile(
   const viewRes = await getHubFileViewUrl(filePath, bucket);
   if (viewRes.url) {
     try {
+      const mem = getPdfMemoryEntry(viewRes.url);
+      if (mem?.bytes) {
+        const copy = new Uint8Array(mem.bytes.byteLength);
+        copy.set(mem.bytes);
+        const blob = new Blob([copy], { type: mem.mimeType || 'application/pdf' });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = fileName || 'document.pdf';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        return { ok: true };
+      }
       const response = await fetch(viewRes.url);
       if (response.ok) {
         const blob = await response.blob();
