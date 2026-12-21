@@ -10,6 +10,7 @@ export type BuiltInSubjectTabId =
   | 'portion'
   | 'internal_eval'
   | 'google_classroom'
+  | 'youtube_channel'
   | 'appreciation'
   | 'audio_message';
 
@@ -46,6 +47,7 @@ export const DEFAULT_SUBJECT_TAB_LABELS: Record<BuiltInSubjectTabId, string> = {
   portion: 'Exam Portion',
   internal_eval: 'Internal Evaluation',
   google_classroom: 'Google Classroom',
+  youtube_channel: 'YouTube Channel',
   appreciation: 'Appreciation',
   audio_message: 'Audio Message',
 };
@@ -57,6 +59,10 @@ export const GOOGLE_CLASSROOM_SUBJECT_IDS = new Set<string>([
   'it',
 ]);
 
+export const YOUTUBE_CHANNEL_SUBJECT_IDS = new Set<string>([
+  'mathematics',
+]);
+
 const BUILT_IN_SUBJECT_TAB_IDS = new Set<BuiltInSubjectTabId>([
   'pyq',
   'sample',
@@ -64,6 +70,7 @@ const BUILT_IN_SUBJECT_TAB_IDS = new Set<BuiltInSubjectTabId>([
   'portion',
   'internal_eval',
   'google_classroom',
+  'youtube_channel',
   'appreciation',
   'audio_message',
 ]);
@@ -109,6 +116,7 @@ export function getDefaultSubjectTabsConfig(subjectId: string): SubjectTabsConfi
     'mcq',
     'portion',
     'internal_eval',
+    ...(YOUTUBE_CHANNEL_SUBJECT_IDS.has(subjectId) ? (['youtube_channel'] as const) : []),
     ...(GOOGLE_CLASSROOM_SUBJECT_IDS.has(subjectId) ? (['google_classroom'] as const) : []),
     ...(subjectId === 'english' ? (['appreciation'] as const) : []),
     'audio_message',
@@ -116,7 +124,10 @@ export function getDefaultSubjectTabsConfig(subjectId: string): SubjectTabsConfi
   return {
     order,
     deletedBuiltInIds: [],
-    hiddenTabIds: ['audio_message'],
+    hiddenTabIds: [
+      'audio_message',
+      ...(YOUTUBE_CHANNEL_SUBJECT_IDS.has(subjectId) ? (['youtube_channel'] as const) : []),
+    ],
     labelOverrides: {},
     customTabs: [],
   };
@@ -206,6 +217,13 @@ export function normalizeSubjectTabsConfig(
         ) {
           continue;
         }
+        if (
+          isBuiltInSubjectTabId(item) &&
+          item === 'youtube_channel' &&
+          !YOUTUBE_CHANNEL_SUBJECT_IDS.has(subjectId)
+        ) {
+          continue;
+        }
         seen.add(item);
         order.push(item);
       }
@@ -214,10 +232,37 @@ export function normalizeSubjectTabsConfig(
 
   const rawHadAudioMessage =
     Array.isArray(rec.order) && rec.order.includes('audio_message');
+  const rawHadYoutubeChannel =
+    Array.isArray(rec.order) && rec.order.includes('youtube_channel');
 
   for (const defId of fallback.order) {
     if (!seen.has(defId)) {
       seen.add(defId);
+      if (defId === 'youtube_channel') {
+        const afterEvalIdx = order.indexOf('internal_eval');
+        const afterPortionIdx = order.indexOf('portion');
+        const afterSampleIdx = order.indexOf('sample');
+        const afterPyqIdx = order.indexOf('pyq');
+        const anchorIdx =
+          afterEvalIdx >= 0
+            ? afterEvalIdx
+            : afterPortionIdx >= 0
+            ? afterPortionIdx
+            : afterSampleIdx >= 0
+            ? afterSampleIdx
+            : afterPyqIdx;
+        if (anchorIdx >= 0) {
+          order.splice(anchorIdx + 1, 0, defId);
+        } else {
+          order.push(defId);
+        }
+        // Keep newly introduced "YouTube Channel" tab HIDDEN from students by default
+        // until Admin explicitly unhides it.
+        if (!rawHadYoutubeChannel && !deletedSet.has('youtube_channel')) {
+          hiddenSet.add('youtube_channel');
+        }
+        continue;
+      }
       order.push(defId);
       // Keep newly introduced "Audio Message" tab HIDDEN from students by default
       // on existing saved subject configurations until Admin explicitly unhides it.
@@ -316,6 +361,7 @@ export function getVisibleSubjectTabs(
     if (isBuiltInSubjectTabId(id)) {
       if (id === 'appreciation' && subjectId !== 'english') continue;
       if (id === 'google_classroom' && !GOOGLE_CLASSROOM_SUBJECT_IDS.has(subjectId)) continue;
+      if (id === 'youtube_channel' && !YOUTUBE_CHANNEL_SUBJECT_IDS.has(subjectId)) continue;
       if (deletedSet.has(id)) continue;
       const visible = isSubjectTabVisible(config, id);
       if (!includeHidden && !visible) continue;
