@@ -35,6 +35,11 @@ import {
   subscribeStudentForceLogout,
   triggerSynchronousLogoutTracking,
 } from './lib/accountTracking';
+import {
+  claimActiveDeviceSession,
+  CONCURRENT_LOGIN_ERROR,
+  heartbeatActiveDeviceSession,
+} from './lib/activeSession';
 import { setSecurityAlertStudent } from './lib/securityAlerts';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
@@ -699,8 +704,19 @@ function MainPortalApp() {
           !isRejectedOnly &&
           !isDeactivated
         ) {
-          setStudent({ ...studentProfile, is_blocked: false });
-          setAdmin(null);
+          const lockRes = await claimActiveDeviceSession();
+          if (!mounted) return;
+          if (lockRes.blocked) {
+            clearSession();
+            await supabase.auth.signOut();
+            setStudent(null);
+            setAdmin(null);
+            setAuthErrorNotice(lockRes.message || CONCURRENT_LOGIN_ERROR);
+            setMode('login');
+          } else {
+            setStudent({ ...studentProfile, is_blocked: false });
+            setAdmin(null);
+          }
         } else {
           clearSession();
           await supabase.auth.signOut();
@@ -888,6 +904,7 @@ function MainPortalApp() {
 
     const runTrackingCheck = () => {
       if (!active || !student) return;
+      void heartbeatActiveDeviceSession();
       void ensureOrHeartbeatStudentTracking(student).then((res) => {
         if (!active) return;
         if (res.forceLogout) {

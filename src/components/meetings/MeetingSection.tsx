@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -11,14 +11,17 @@ import {
   FileText,
   History,
   Loader2,
+  Lock,
   Pencil,
   Play,
   Plus,
   Radio,
+  RotateCcw,
   Save,
   ShieldAlert,
   Square,
   Trash2,
+  UserMinus,
   Users,
   Video,
   X,
@@ -28,6 +31,7 @@ import LiveMeetingRoom from './LiveMeetingRoom';
 import SecureRecordingPlayer from './SecureRecordingPlayer';
 import {
   acceptAllJoinRequests,
+  clampMeetingEndTime,
   computeEffectiveMeetingStatus,
   createMeeting,
   decideJoinRequest,
@@ -36,18 +40,23 @@ import {
   deleteRecording,
   downloadAttendanceCsv,
   endMeetingApi,
+  fetchActiveParticipantCount,
   fetchAttendanceRecords,
   fetchAuditLogs,
+  fetchLockedStudentProfile,
   fetchMeetingInstructions,
   fetchMeetings,
   fetchMeetingSettings,
-  fetchOwnJoinRequestStatus,
+  fetchOwnLatestJoinRequest,
   fetchParticipants,
   fetchPendingJoinRequests,
   fetchRecordings,
   formatElapsedTimer,
   formatMeetingDate,
   formatMeetingTime,
+  kickMeetingStudent,
+  MAX_MEETING_DURATION_MINUTES,
+  MAX_MEETING_PARTICIPANTS,
   playAdminChime,
   saveMeetingInstruction,
   saveMeetingSettings,
@@ -67,6 +76,7 @@ import {
   type ParticipantStatus,
   type RecordingRecord,
 } from '../../lib/meetings';
+import { PROFILE_INCOMPLETE_ERROR } from '../../lib/activeSession';
 import { supabase } from '../../lib/supabase';
 
 interface MeetingSectionProps {
@@ -121,6 +131,7 @@ export default function MeetingSection({
   const [showMeetingForm, setShowMeetingForm] = useState(false);
   const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
   const [meetingForm, setMeetingForm] = useState(EMPTY_MEETING_FORM);
+  const [meetingTimeError, setMeetingTimeError] = useState<string | null>(null);
   const [meetingSaving, setMeetingSaving] = useState(false);
 
   // Admin Instruction Form
@@ -134,7 +145,9 @@ export default function MeetingSection({
   // Admin Stats & Lobby selection
   const [selectedStatsMeetingId, setSelectedStatsMeetingId] = useState<string>('');
   const [statsParticipants, setStatsParticipants] = useState<MeetingParticipantRecord[]>([]);
+  const [statsParticipantCount, setStatsParticipantCount] = useState<number>(1);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequestRecord[]>([]);
+  const prevStatsReqIdsRef = useRef<Set<string>>(new Set());
 
   // Active Room & Student Waiting Lobby
   const [activeRoomMeeting, setActiveRoomMeeting] = useState<MeetingRecord | null>(null);
@@ -142,9 +155,21 @@ export default function MeetingSection({
   const [lobbyStatus, setLobbyStatus] = useState<ParticipantStatus | null>(null);
   const [lobbyMessage, setLobbyMessage] = useState<string | null>(null);
   const [joiningMeetingId, setJoiningMeetingId] = useState<string | null>(null);
+  const activeAttemptRef = useRef<{
+    meetingId: string;
+    requestId: string | null;
+    startedAtMs: number;
+  } | null>(null);
 
   // Own student attendance map (meetingId -> true) — NO counts!
   const [myAttendedIds, setMyAttendedIds] = useState<Set<string>>(new Set());
+
+  // Locked verified student profile (FirstName Surname strictly from Supabase profiles)
+  const [lockedProfile, setLockedProfile] = useState<{
+    fullName: string;
+    complete: boolean;
+    loaded: boolean;
+  }>({ fullName: '', complete: true, loaded: isAdmin });
 
   // Recording player & delete modals
   const [playingRecording, setPlayingRecording] = useState<RecordingRecord | null>(null);
@@ -193,6 +218,10 @@ export default function MeetingSection({
       const logs = await fetchAuditLogs();
       setAuditLogs(logs);
     }
+    if (!isAdmin) {
+      const lp = await fetchLockedStudentProfile(userId);
+      setLockedProfile({ fullName: lp.fullName, complete: lp.complete, loaded: true });
+    }
     setLoading(false);
   }, [isAdmin, onSettingsChanged, userId]);
 
@@ -200,7 +229,7 @@ export default function MeetingSection({
     void loadAll();
   }, [loadAll]);
 
-  // Realtime sync for meetings, instructions, recordings
+  // Realtime sync for meetings, instructions, recordings, security audit alerts
   useEffect(() => {
     if (!supabase) return;
     const client = supabase;
@@ -210,30 +239,34 @@ export default function MeetingSection({
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instructions' }, () => void loadAll())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'recordings' }, () => void loadAll())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance' }, () => void loadAll())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_audit_logs' }, () => {
+        if (isAdmin) void fetchAuditLogs().then(setAuditLogs);
+      })
       .subscribe();
     return () => {
       void client.removeChannel(ch);
     };
-  }, [loadAll]);
+  }, [isAdmin, loadAll]);
 
   // Admin: load live join requests & participants for selected stats meeting
   useEffect(() => {
     if (!isAdmin || !selectedStatsMeetingId) {
       setStatsParticipants([]);
+      setStatsParticipantCount(1);
       setPendingJoinRequests([]);
+      prevStatsReqIdsRef.current = new Set();
       return;
     }
     const refresh = () => {
       void fetchParticipants(selectedStatsMeetingId).then(setStatsParticipants);
+      void fetchActiveParticipantCount(selectedStatsMeetingId).then(setStatsParticipantCount);
       void fetchPendingJoinRequests(selectedStatsMeetingId).then((reqs) => {
-        setPendingJoinRequests((prev) => {
-          const prevIds = new Set(prev.map((r) => r.studentId));
-          const hasNew = reqs.some((r) => !prevIds.has(r.studentId));
-          if (hasNew && prevIds.size >= 0 && reqs.length > prev.length) {
-            playAdminChime('join');
-          }
-          return reqs;
-        });
+        const hasNew = reqs.some((r) => !prevStatsReqIdsRef.current.has(r.id));
+        if (hasNew && prevStatsReqIdsRef.current.size >= 0 && reqs.length > 0) {
+          playAdminChime('join');
+        }
+        prevStatsReqIdsRef.current = new Set(reqs.map((r) => r.id));
+        setPendingJoinRequests(reqs);
       });
     };
     refresh();
@@ -250,36 +283,51 @@ export default function MeetingSection({
     };
   }, [isAdmin, selectedStatsMeetingId]);
 
-  // Student Waiting Room Realtime Listener (auto enters immediately when Admin accepts!)
+  // Student Waiting Room Realtime Listener (auto enters immediately when Admin accepts; ignores stale declines!)
   useEffect(() => {
     if (isAdmin || !lobbyMeeting) return;
     let active = true;
     const checkStatus = async () => {
       if (!active) return;
-      const st = await fetchOwnJoinRequestStatus(lobbyMeeting.id, userId);
+      const attempt = activeAttemptRef.current;
+      const latest = await fetchOwnLatestJoinRequest(lobbyMeeting.id, userId);
       if (!active) return;
-      if (st === 'accepted') {
+
+      if (latest?.status === 'accepted') {
+        activeAttemptRef.current = null;
         setLobbyStatus('approved');
         setActiveRoomMeeting(lobbyMeeting);
         setLobbyMeeting(null);
         setLobbyMessage(null);
-      } else if (st === 'rejected') {
-        setLobbyStatus('rejected');
-        setLobbyMessage('Admin declined your request');
-      } else if (st === 'kicked') {
+        return;
+      }
+
+      if (latest?.status === 'kicked') {
         setLobbyStatus('kicked');
         setLobbyMessage('You were removed from the meeting by Admin');
-      } else {
-        // Keep waiting and softly ensure request row exists if network previously dropped
-        setLobbyStatus((prev) => (prev === 'rejected' || prev === 'kicked' ? prev : 'lobby'));
-        if (!st) {
-          void sendStudentJoinRequest(lobbyMeeting.id, {
-            id: userId,
-            name: userName,
-            email: userEmail,
-          });
-        }
+        return;
       }
+
+      if (latest?.status === 'rejected') {
+        // Ignore stale declines from previous attempts so retries are NEVER stuck!
+        const matchesCurrentId =
+          Boolean(attempt?.requestId) && Boolean(latest.id) && latest.id === attempt?.requestId;
+        const latestMs = latest.createdAt ? Date.parse(latest.createdAt) : 0;
+        const isAfterAttemptStart =
+          attempt?.meetingId === lobbyMeeting.id &&
+          Number.isFinite(latestMs) &&
+          latestMs >= attempt.startedAtMs - 1500;
+        const isCurrentDecline = matchesCurrentId || (!attempt?.requestId && isAfterAttemptStart);
+
+        if (isCurrentDecline) {
+          setLobbyStatus('rejected');
+          setLobbyMessage('Admin declined your request');
+        }
+        return;
+      }
+
+      // Still pending or syncing — stay in waiting room
+      setLobbyStatus((prev) => (prev === 'rejected' || prev === 'kicked' ? prev : 'lobby'));
     };
 
     void checkStatus();
@@ -291,6 +339,7 @@ export default function MeetingSection({
         void fetchMeetings().then((res) => {
           const updated = res.meetings.find((m) => m.id === lobbyMeeting.id);
           if (updated && updated.status === 'ended') {
+            activeAttemptRef.current = null;
             setLobbyMeeting(null);
             setLobbyStatus(null);
             setLobbyMessage(null);
@@ -305,7 +354,7 @@ export default function MeetingSection({
       unsubJr();
       unsubRoom();
     };
-  }, [isAdmin, lobbyMeeting, userId, userName, userEmail, notify]);
+  }, [isAdmin, lobbyMeeting, userId, notify]);
 
   // Admin handlers
   const handleTogglePublishTab = async () => {
@@ -340,14 +389,50 @@ export default function MeetingSection({
     notify('ok', `Tab name updated to "${res.settings.tabName}" for all users.`);
   };
 
+  const handleMeetingTimeChange = (field: 'startTime' | 'endTime', value: string) => {
+    setMeetingForm((prev) => {
+      const next = { ...prev, [field]: value };
+      const check = clampMeetingEndTime(next.startTime, next.endTime);
+      if (check.exceeded) {
+        setMeetingTimeError('Max meeting time is 60 minutes');
+        return { ...next, endTime: check.clampedEndTime };
+      }
+      if (check.invalid && next.startTime && next.endTime) {
+        setMeetingTimeError('End time must be after start time.');
+      } else {
+        setMeetingTimeError(null);
+      }
+      return next;
+    });
+  };
+
   const handleSubmitMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
+    const check = clampMeetingEndTime(meetingForm.startTime, meetingForm.endTime);
+    if (check.exceeded) {
+      setMeetingForm((f) => ({ ...f, endTime: check.clampedEndTime }));
+      setMeetingTimeError('Max meeting time is 60 minutes');
+      notify('err', 'Max meeting time is 60 minutes');
+      return;
+    }
+    if (check.invalid) {
+      setMeetingTimeError('End time must be after start time.');
+      notify('err', 'End time must be after start time.');
+      return;
+    }
+
+    setMeetingTimeError(null);
     setMeetingSaving(true);
     const res = editingMeetingId
       ? await updateMeeting(editingMeetingId, meetingForm)
       : await createMeeting(meetingForm);
     setMeetingSaving(false);
     if (!res.ok) {
+      if ((res.error || '').toLowerCase().includes('60 minutes')) {
+        const clamped = clampMeetingEndTime(meetingForm.startTime, meetingForm.endTime);
+        setMeetingForm((f) => ({ ...f, endTime: clamped.clampedEndTime }));
+        setMeetingTimeError('Max meeting time is 60 minutes');
+      }
       notify('err', res.error || 'Could not save meeting.');
       return;
     }
@@ -381,7 +466,19 @@ export default function MeetingSection({
   };
 
   const handleStudentRequestJoin = async (m: MeetingRecord) => {
-    // Always show the Waiting Room immediately — NEVER show "Request failed."
+    if (!isAdmin && lockedProfile.loaded && !lockedProfile.complete) {
+      notify('err', PROFILE_INCOMPLETE_ERROR);
+      return;
+    }
+
+    // Always create a fresh join request attempt — NEVER reuse old declined status!
+    const startedAtMs = Date.now();
+    activeAttemptRef.current = {
+      meetingId: m.id,
+      requestId: null,
+      startedAtMs,
+    };
+
     setJoiningMeetingId(m.id);
     setLobbyMeeting(m);
     setLobbyStatus('lobby');
@@ -389,23 +486,54 @@ export default function MeetingSection({
 
     const res = await sendStudentJoinRequest(m.id, {
       id: userId,
-      name: userName,
+      name: lockedProfile.fullName || userName,
       email: userEmail,
     });
     setJoiningMeetingId(null);
 
+    if (res.displayName) {
+      setLockedProfile({ fullName: res.displayName, complete: true, loaded: true });
+    }
+
+    if (res.status === 'profile_incomplete') {
+      activeAttemptRef.current = null;
+      setLobbyMeeting(null);
+      setLobbyStatus(null);
+      setLobbyMessage(null);
+      setLockedProfile((prev) => ({ ...prev, complete: false, loaded: true }));
+      notify('err', res.message || PROFILE_INCOMPLETE_ERROR);
+      return;
+    }
+    if (res.status === 'second_device' || res.status === 'duplicate') {
+      activeAttemptRef.current = null;
+      setLobbyMeeting(null);
+      setLobbyStatus(null);
+      setLobbyMessage(null);
+      notify('err', res.message || 'Entry blocked for security reasons.');
+      return;
+    }
+    if (res.status === 'full') {
+      activeAttemptRef.current = null;
+      setLobbyMeeting(null);
+      setLobbyStatus(null);
+      setLobbyMessage(null);
+      notify('err', res.message || `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`);
+      return;
+    }
     if (res.status === 'accepted') {
+      activeAttemptRef.current = null;
       setLobbyMeeting(null);
       setLobbyStatus('approved');
       setLobbyMessage(null);
       setActiveRoomMeeting(m);
       return;
     }
-    if (res.status === 'rejected') {
-      setLobbyStatus('rejected');
-      setLobbyMessage('Admin declined your request');
-      return;
-    }
+
+    activeAttemptRef.current = {
+      meetingId: m.id,
+      requestId: res.requestId || null,
+      startedAtMs: res.createdAt ? Date.parse(res.createdAt) || startedAtMs : startedAtMs,
+    };
     setLobbyStatus('lobby');
     setLobbyMessage('Request sent to Admin... Waiting for approval');
   };
@@ -452,6 +580,16 @@ export default function MeetingSection({
     };
   }, [meetings.length, attendance, selectedStatsMeetingId]);
 
+  const securityAlerts = useMemo(
+    () =>
+      auditLogs.filter(
+        (log) =>
+          (log.action === 'account_sharing_detected' || log.action === 'duplicate_entry_blocked') &&
+          (!selectedStatsMeetingId || !log.meetingId || log.meetingId === selectedStatsMeetingId)
+      ),
+    [auditLogs, selectedStatsMeetingId]
+  );
+
   // If currently inside Live Meeting Room (Full-screen TV/LED layout)
   if (activeRoomMeeting) {
     return (
@@ -459,7 +597,7 @@ export default function MeetingSection({
         meeting={activeRoomMeeting}
         role={isAdmin ? 'admin' : 'student'}
         userId={userId}
-        userName={userName}
+        userName={!isAdmin && lockedProfile.fullName ? lockedProfile.fullName : userName}
         userEmail={userEmail}
         onExit={(reason) => {
           setActiveRoomMeeting(null);
@@ -487,11 +625,11 @@ export default function MeetingSection({
               ? 'Admin declined your request'
               : lobbyStatus === 'kicked'
               ? 'You were removed from the meeting by Admin'
-              : 'Request sent to Admin... Waiting for approval'}
+              : lobbyMessage || 'Request sent to Admin... Waiting for approval'}
           </h2>
           <p className="text-sm text-slate-400">
             {lobbyStatus === 'rejected'
-              ? 'Please contact your teacher if you need access to this session.'
+              ? 'You can request to join again or go back to meetings.'
               : `${lobbyMeeting.title} · ${lobbyMeeting.subject}`}
           </p>
           {lobbyStatus !== 'rejected' && lobbyStatus !== 'kicked' && (
@@ -500,17 +638,31 @@ export default function MeetingSection({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setLobbyMeeting(null);
-            setLobbyStatus(null);
-            setLobbyMessage(null);
-          }}
-          className="h-10 px-5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white cursor-pointer"
-        >
-          Back to Meetings
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {lobbyStatus === 'rejected' && (
+            <button
+              type="button"
+              disabled={joiningMeetingId === lobbyMeeting.id}
+              onClick={() => void handleStudentRequestJoin(lobbyMeeting)}
+              className="h-10 px-5 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold text-white cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Request Again</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              activeAttemptRef.current = null;
+              setLobbyMeeting(null);
+              setLobbyStatus(null);
+              setLobbyMessage(null);
+            }}
+            className="h-10 px-5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white cursor-pointer"
+          >
+            Back to Meetings
+          </button>
+        </div>
       </section>
     );
   }
@@ -619,6 +771,7 @@ export default function MeetingSection({
                 setAdminSubTab('meetings');
                 setEditingMeetingId(null);
                 setMeetingForm(EMPTY_MEETING_FORM);
+                setMeetingTimeError(null);
                 setShowMeetingForm(true);
               }}
               className="h-9 px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -696,6 +849,26 @@ export default function MeetingSection({
           {/* MEETINGS TAB */}
           {activeSubTab === 'meetings' && (
             <div className="space-y-4">
+              {!isAdmin && lockedProfile.loaded && (
+                lockedProfile.complete && lockedProfile.fullName ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-[#232D61] bg-[#F8FAFC] dark:bg-[#161F4D] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm">
+                    <div className="flex items-center gap-2 text-[#0F172A] dark:text-slate-100 min-w-0">
+                      <Lock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span className="text-slate-500 dark:text-slate-400">Joining as:</span>
+                      <span className="font-semibold truncate">{lockedProfile.fullName}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      Locked from Profile
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 flex items-center gap-2 text-xs sm:text-sm font-medium text-rose-800 dark:text-rose-200">
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span>{PROFILE_INCOMPLETE_ERROR}</span>
+                  </div>
+                )
+              )}
+
               {isAdmin && showMeetingForm && (
                 <form
                   onSubmit={handleSubmitMeeting}
@@ -745,16 +918,26 @@ export default function MeetingSection({
                       type="time"
                       required
                       value={meetingForm.startTime}
-                      onChange={(e) => setMeetingForm((f) => ({ ...f, startTime: e.target.value }))}
+                      onChange={(e) => handleMeetingTimeChange('startTime', e.target.value)}
                       className="h-10 px-3 rounded-lg bg-white dark:bg-[#0E1535] border border-[#CBD5E1] dark:border-[#2A3670] text-sm text-[#0F172A] dark:text-white"
                     />
                     <input
                       type="time"
                       required
                       value={meetingForm.endTime}
-                      onChange={(e) => setMeetingForm((f) => ({ ...f, endTime: e.target.value }))}
+                      onChange={(e) => handleMeetingTimeChange('endTime', e.target.value)}
                       className="h-10 px-3 rounded-lg bg-white dark:bg-[#0E1535] border border-[#CBD5E1] dark:border-[#2A3670] text-sm text-[#0F172A] dark:text-white"
                     />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Max duration: {MAX_MEETING_DURATION_MINUTES} minutes · Max participants: {MAX_MEETING_PARTICIPANTS}
+                    </span>
+                    {meetingTimeError && (
+                      <span className="font-semibold text-rose-600 dark:text-rose-400">
+                        {meetingTimeError}
+                      </span>
+                    )}
                   </div>
                   <textarea
                     rows={2}
@@ -766,7 +949,10 @@ export default function MeetingSection({
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setShowMeetingForm(false)}
+                      onClick={() => {
+                        setShowMeetingForm(false);
+                        setMeetingTimeError(null);
+                      }}
                       className="h-9 px-4 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       Cancel
@@ -901,6 +1087,7 @@ export default function MeetingSection({
                                     endTime: m.endTime.slice(0, 5),
                                     description: m.description,
                                   });
+                                  setMeetingTimeError(null);
                                   setShowMeetingForm(true);
                                 }}
                                 className="h-9 w-9 rounded-lg bg-slate-100 dark:bg-[#1A2458] text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
@@ -921,9 +1108,12 @@ export default function MeetingSection({
                             effectiveStatus === 'live' && (
                               <button
                                 type="button"
-                                disabled={joiningMeetingId === m.id}
+                                disabled={
+                                  joiningMeetingId === m.id ||
+                                  (lockedProfile.loaded && !lockedProfile.complete)
+                                }
                                 onClick={() => void handleStudentRequestJoin(m)}
-                                className="h-10 px-5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                                className="h-10 px-5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                               >
                                 {joiningMeetingId === m.id ? 'Requesting...' : 'Join Meeting'}
                               </button>
@@ -1173,13 +1363,25 @@ export default function MeetingSection({
                         onClick={() =>
                           void acceptAllJoinRequests(
                             selectedStatsMeetingId,
-                            pendingJoinRequests
-                          ).then(() => {
+                            pendingJoinRequests,
+                            statsParticipantCount
+                          ).then((res) => {
+                            if (res.skippedFull > 0) {
+                              notify(
+                                'err',
+                                `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`
+                              );
+                            } else {
+                              notify('ok', `Accepted ${res.accepted} student(s).`);
+                            }
                             void fetchPendingJoinRequests(selectedStatsMeetingId).then(
                               setPendingJoinRequests
                             );
                             void fetchParticipants(selectedStatsMeetingId).then(
                               setStatsParticipants
+                            );
+                            void fetchActiveParticipantCount(selectedStatsMeetingId).then(
+                              setStatsParticipantCount
                             );
                           })
                         }
@@ -1207,15 +1409,31 @@ export default function MeetingSection({
                           <button
                             type="button"
                             onClick={() =>
-                              void decideJoinRequest(req.meetingId, req.studentId, 'accepted', {
-                                name: req.studentName,
-                                email: req.studentEmail,
-                              }).then(() => {
+                              void decideJoinRequest(
+                                req.meetingId,
+                                req.studentId,
+                                'accepted',
+                                {
+                                  name: req.studentName,
+                                  email: req.studentEmail,
+                                },
+                                req.id
+                              ).then((res) => {
+                                if (!res.ok) {
+                                  notify(
+                                    'err',
+                                    res.error ||
+                                      `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`
+                                  );
+                                }
                                 void fetchPendingJoinRequests(selectedStatsMeetingId).then(
                                   setPendingJoinRequests
                                 );
                                 void fetchParticipants(selectedStatsMeetingId).then(
                                   setStatsParticipants
+                                );
+                                void fetchActiveParticipantCount(selectedStatsMeetingId).then(
+                                  setStatsParticipantCount
                                 );
                               })
                             }
@@ -1227,26 +1445,99 @@ export default function MeetingSection({
                           <button
                             type="button"
                             onClick={() =>
-                              void decideJoinRequest(req.meetingId, req.studentId, 'rejected', {
-                                name: req.studentName,
-                                email: req.studentEmail,
-                              }).then(() => {
+                              void decideJoinRequest(
+                                req.meetingId,
+                                req.studentId,
+                                'rejected',
+                                {
+                                  name: req.studentName,
+                                  email: req.studentEmail,
+                                },
+                                req.id
+                              ).then(() => {
                                 void fetchPendingJoinRequests(selectedStatsMeetingId).then(
                                   setPendingJoinRequests
                                 );
                                 void fetchParticipants(selectedStatsMeetingId).then(
                                   setStatsParticipants
                                 );
+                                void fetchActiveParticipantCount(selectedStatsMeetingId).then(
+                                  setStatsParticipantCount
+                                );
                               })
                             }
                             className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
-                            <span>Reject</span>
+                            <span>Decline</span>
                           </button>
                         </div>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Security Alerts (Account Sharing / Duplicate Attempts) */}
+              {securityAlerts.length > 0 && (
+                <div className="rounded-xl border border-rose-400/50 bg-rose-50/70 dark:bg-rose-950/25 p-4 space-y-2.5">
+                  <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200 inline-flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                    <span>Security Alerts ({securityAlerts.length})</span>
+                  </h3>
+                  <div className="space-y-2">
+                    {securityAlerts.slice(0, 10).map((log) => {
+                      const alertText =
+                        typeof log.details?.message === 'string' && log.details.message
+                          ? log.details.message
+                          : log.action === 'account_sharing_detected'
+                          ? `${log.actorName || 'Student'} - Possible account sharing detected - Second device login attempt`
+                          : `${log.actorName || 'Student'} - Duplicate entry blocked`;
+                      const canKick = Boolean(selectedStatsMeetingId && log.targetUserId);
+                      return (
+                        <div
+                          key={log.id}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#11183C] rounded-lg px-3 py-2 border border-rose-200 dark:border-rose-800/60"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-medium text-rose-900 dark:text-rose-100">
+                              {alertText}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {new Date(log.createdAt).toLocaleString('en-IN')}
+                              {typeof log.details?.device_info === 'string' && log.details.device_info
+                                ? ` · ${log.details.device_info}`
+                                : ''}
+                            </div>
+                          </div>
+                          {canKick && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void kickMeetingStudent(
+                                  selectedStatsMeetingId,
+                                  log.targetUserId as string
+                                ).then((res) => {
+                                  if (!res.ok) {
+                                    notify('err', res.error || 'Could not remove user.');
+                                  } else {
+                                    notify('ok', `${log.actorName || 'User'} removed from meeting.`);
+                                    void fetchParticipants(selectedStatsMeetingId).then(
+                                      setStatsParticipants
+                                    );
+                                    void fetchAttendanceRecords().then(setAttendance);
+                                  }
+                                })
+                              }
+                              className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                              <span>Kick</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1257,6 +1548,8 @@ export default function MeetingSection({
                   <thead className="bg-[#F8FAFC] dark:bg-[#161F4D] text-slate-600 dark:text-slate-300">
                     <tr>
                       <th className="px-3.5 py-2.5 font-semibold">Student</th>
+                      <th className="px-3.5 py-2.5 font-semibold">User ID</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Device Info</th>
                       <th className="px-3.5 py-2.5 font-semibold">Status</th>
                       <th className="px-3.5 py-2.5 font-semibold">Join Time</th>
                       <th className="px-3.5 py-2.5 font-semibold">Leave Time</th>
@@ -1266,7 +1559,7 @@ export default function MeetingSection({
                   <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
                     {stats.rows.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-3.5 py-8 text-center text-slate-500">
+                        <td colSpan={7} className="px-3.5 py-8 text-center text-slate-500">
                           No attendance records for this meeting yet.
                         </td>
                       </tr>
@@ -1276,6 +1569,12 @@ export default function MeetingSection({
                           <td className="px-3.5 py-2.5">
                             <div className="font-medium">{row.studentName}</div>
                             <div className="text-xs text-slate-500">{row.studentEmail}</div>
+                          </td>
+                          <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {row.userId ? row.userId.slice(0, 8) : '—'}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 max-w-[200px] truncate">
+                            {row.deviceInfo || '—'}
                           </td>
                           <td className="px-3.5 py-2.5 capitalize">{row.status}</td>
                           <td className="px-3.5 py-2.5 tabular-nums">

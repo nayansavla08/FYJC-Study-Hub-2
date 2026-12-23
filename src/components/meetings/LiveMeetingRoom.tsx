@@ -11,7 +11,9 @@ import {
   type RemoteTrackPublication,
 } from 'livekit-client';
 import {
+  AlertTriangle,
   Check,
+  Clock,
   Hand,
   MessageSquare,
   Mic,
@@ -36,6 +38,7 @@ import {
   acceptAllJoinRequests,
   decideJoinRequest,
   endMeetingApi,
+  fetchActiveParticipantCount,
   fetchMeetingChat,
   fetchMeetingJoinToken,
   fetchMeetingServerConfig,
@@ -47,6 +50,10 @@ import {
   kickMeetingStudent,
   leaveMeetingApi,
   logMeetingAudit,
+  MAX_MEETING_DURATION_MINUTES,
+  MAX_MEETING_PARTICIPANTS,
+  MEETING_WARNING_SECONDS,
+  PARTICIPANT_WARNING_THRESHOLD,
   playAdminChime,
   sanitizePlainText,
   sendMeetingChatMessage,
@@ -56,13 +63,16 @@ import {
   stopMeetingRecordingApi,
   subscribeJoinRequestsRealtime,
   subscribeMeetingRoomRealtime,
+  subscribeMeetingSecurityAlerts,
   updateOwnParticipantMedia,
   type JoinRequestRecord,
+  type MeetingAuditLogRecord,
   type MeetingChatMessage,
   type MeetingParticipantRecord,
   type MeetingRecord,
   type RaiseHandRecord,
 } from '../../lib/meetings';
+import { heartbeatActiveDeviceSession } from '../../lib/activeSession';
 import { supabase } from '../../lib/supabase';
 
 interface LiveMeetingRoomProps {
@@ -108,6 +118,7 @@ export default function LiveMeetingRoom({
   const [participants, setParticipants] = useState<MeetingParticipantRecord[]>([]);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequestRecord[]>([]);
   const [raiseHands, setRaiseHands] = useState<RaiseHandRecord[]>([]);
+  const [securityAlerts, setSecurityAlerts] = useState<MeetingAuditLogRecord[]>([]);
   const [adminToast, setAdminToast] = useState<string | null>(null);
   const [waitingNotice, setWaitingNotice] = useState<string | null>(null);
   const [recordingActive, setRecordingActive] = useState(initialMeeting.isRecording);
@@ -117,13 +128,18 @@ export default function LiveMeetingRoom({
   const [networkQuality, setNetworkQuality] = useState<'good' | 'low' | 'offline'>('good');
   const [connectionLabel, setConnectionLabel] = useState<string>('Connecting...');
   const [livekitActive, setLivekitActive] = useState(false);
+  const [participantCount, setParticipantCount] = useState(1);
+  const [remoteLivekitCount, setRemoteLivekitCount] = useState(0);
 
-  // Live timer
+  // Live countdown timer (60 minutes max)
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const startedAtMs = useMemo(() => {
     const t = meeting.startedAt ? Date.parse(meeting.startedAt) : Date.now();
     return Number.isFinite(t) ? t : Date.now();
   }, [meeting.startedAt]);
+  const maxDurationSecs = MAX_MEETING_DURATION_MINUTES * 60;
+  const timeLeftSecs = Math.max(0, maxDurationSecs - elapsedSecs);
+  const showFiveMinWarning = timeLeftSecs > 0 && timeLeftSecs <= MEETING_WARNING_SECONDS;
 
   // Media refs
   const mainStageVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -136,6 +152,7 @@ export default function LiveMeetingRoom({
   const prevHandIdsRef = useRef<Set<string>>(new Set());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const exitGuardRef = useRef(false);
+  const autoEndGuardRef = useRef(false);
   const [hasMainStageStream, setHasMainStageStream] = useState(false);
   const [remoteStageName, setRemoteStageName] = useState<string>('');
   const [remoteMicStates, setRemoteMicStates] = useState<Record<string, boolean>>({});
@@ -148,15 +165,30 @@ export default function LiveMeetingRoom({
     }, 4000);
   }, []);
 
-  // Tick live timer
+  // Tick live timer & auto-end at 60 minutes complete
   useEffect(() => {
     const update = () => {
-      setElapsedSecs(Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)));
+      const nextElapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+      setElapsedSecs(nextElapsed);
+      if (nextElapsed >= maxDurationSecs && !autoEndGuardRef.current && !exitGuardRef.current) {
+        autoEndGuardRef.current = true;
+        exitGuardRef.current = true;
+        if (isAdmin) {
+          if (recordingActive && egressConfigured) {
+            void stopMeetingRecordingApi(meeting.id).catch(() => undefined);
+          }
+          void endMeetingApi(meeting.id).finally(() => {
+            onExit('Meeting ended - 60 minutes completed');
+          });
+        } else {
+          onExit('Meeting ended - 60 minutes completed');
+        }
+      }
     };
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [startedAtMs]);
+  }, [startedAtMs, maxDurationSecs, isAdmin, meeting.id, onExit, recordingActive, egressConfigured]);
 
   // Scroll chat to newest message
   useEffect(() => {
@@ -290,6 +322,27 @@ export default function LiveMeetingRoom({
             }
           }
 
+          if (tokenRes.status === 409 || tokenRes.status === 400) {
+            const errLow = (tokenRes.error || '').toLowerCase();
+            if (
+              errLow.includes('another device') ||
+              errLow.includes('already in this meeting') ||
+              errLow.includes('complete your profile')
+            ) {
+              exitGuardRef.current = true;
+              onExit(tokenRes.error || 'Access blocked for security reasons.');
+              return;
+            }
+            if (errLow.includes('60 minutes') || errLow.includes('ended')) {
+              onExit('Meeting ended - 60 minutes completed');
+              return;
+            }
+            if (errLow.includes('150') || errLow.includes('full')) {
+              onExit(`Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`);
+              return;
+            }
+          }
+
           // Check if API route is unreachable on static hosting for an already-accepted student
           const isApiUnreachable =
             !tokenRes.status || tokenRes.status === 404 || tokenRes.status >= 502;
@@ -367,7 +420,12 @@ export default function LiveMeetingRoom({
           }
         });
 
+        room.on(RoomEvent.ParticipantConnected, () => {
+          setRemoteLivekitCount(room.remoteParticipants.size);
+        });
+
         room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+          setRemoteLivekitCount(room.remoteParticipants.size);
           setRemoteMicStates((prev) => {
             const next = { ...prev };
             delete next[participant.identity];
@@ -461,6 +519,7 @@ export default function LiveMeetingRoom({
           });
         });
 
+        setRemoteLivekitCount(room.remoteParticipants.size);
         setLivekitActive(true);
         setConnectionLabel('1080p HD Live');
         setNetworkQuality('good');
@@ -494,14 +553,23 @@ export default function LiveMeetingRoom({
     if (!supabase) return;
     const { data } = await supabase
       .from('meetings')
-      .select('status, chat_disabled, is_recording, ended_at')
+      .select('status, chat_disabled, is_recording, started_at, ended_at')
       .eq('id', meeting.id)
       .maybeSingle();
     if (!data) return;
-    const row = data as { status?: string; chat_disabled?: boolean; is_recording?: boolean };
+    const row = data as {
+      status?: string;
+      chat_disabled?: boolean;
+      is_recording?: boolean;
+      started_at?: string | null;
+    };
     if (row.status === 'ended' && !exitGuardRef.current) {
       exitGuardRef.current = true;
-      onExit('Meeting has been ended by Admin.');
+      onExit(
+        autoEndGuardRef.current
+          ? 'Meeting ended - 60 minutes completed'
+          : 'Meeting has been ended by Admin.'
+      );
       return;
     }
     setMeeting((prev) => ({
@@ -509,8 +577,14 @@ export default function LiveMeetingRoom({
       status: (row.status as MeetingRecord['status']) || prev.status,
       chatDisabled: Boolean(row.chat_disabled),
       isRecording: Boolean(row.is_recording),
+      startedAt: row.started_at || prev.startedAt,
     }));
   }, [meeting.id, onExit]);
+
+  const refreshParticipantCount = useCallback(async () => {
+    const count = await fetchActiveParticipantCount(meeting.id);
+    setParticipantCount(count);
+  }, [meeting.id]);
 
   const refreshChat = useCallback(async () => {
     const res = await fetchMeetingChat(meeting.id);
@@ -519,22 +593,24 @@ export default function LiveMeetingRoom({
 
   const refreshAdminQueues = useCallback(async () => {
     if (!isAdmin) return;
-    const [pList, jrList, hList] = await Promise.all([
+    const [pList, jrList, hList, count] = await Promise.all([
       fetchParticipants(meeting.id),
       fetchPendingJoinRequests(meeting.id),
       fetchRaiseHandQueue(meeting.id),
+      fetchActiveParticipantCount(meeting.id),
     ]);
     setParticipants(pList);
     setPendingJoinRequests(jrList);
     setRaiseHands(hList);
+    setParticipantCount(count);
 
-    // Chime immediately for any new pending join request
+    // Chime immediately for EVERY fresh pending join request row ID (including retries after Decline!)
     for (const req of jrList) {
-      if (!prevLobbyIdsRef.current.has(req.studentId)) {
+      if (!prevLobbyIdsRef.current.has(req.id)) {
         playAdminChime('join');
       }
     }
-    prevLobbyIdsRef.current = new Set(jrList.map((r) => r.studentId));
+    prevLobbyIdsRef.current = new Set(jrList.map((r) => r.id));
 
     // Chime & toast for new Raise Hand requests
     const raisedNow = hList.filter((h) => h.status === 'raised');
@@ -586,12 +662,14 @@ export default function LiveMeetingRoom({
 
   useEffect(() => {
     void refreshChat();
+    void refreshParticipantCount();
     if (isAdmin) void refreshAdminQueues();
 
     const unsub = subscribeMeetingRoomRealtime(meeting.id, {
       onMeetingChange: () => void refreshMeeting(),
       onChatChange: () => void refreshChat(),
       onParticipantsChange: () => {
+        void refreshParticipantCount();
         if (isAdmin) void refreshAdminQueues();
         else void checkOwnStudentStatus();
       },
@@ -602,16 +680,42 @@ export default function LiveMeetingRoom({
     const unsubJr = isAdmin
       ? subscribeJoinRequestsRealtime(meeting.id, () => void refreshAdminQueues())
       : () => {};
+    const unsubSec = isAdmin
+      ? subscribeMeetingSecurityAlerts(meeting.id, (alert) => {
+          playAdminChime('hand');
+          setSecurityAlerts((prev) =>
+            prev.some((a) => a.id === alert.id) ? prev : [alert, ...prev].slice(0, 5)
+          );
+        })
+      : () => {};
     const adminPoll = isAdmin
       ? window.setInterval(() => void refreshAdminQueues(), 2500)
+      : window.setInterval(() => void refreshParticipantCount(), 5000);
+
+    // Keep Student's single-device lock active while inside live room
+    if (!isAdmin) {
+      void heartbeatActiveDeviceSession(meeting.id);
+    }
+    const heartbeatTimer = !isAdmin
+      ? window.setInterval(() => void heartbeatActiveDeviceSession(meeting.id), 30_000)
       : null;
 
     return () => {
       unsub();
       unsubJr();
-      if (adminPoll) window.clearInterval(adminPoll);
+      unsubSec();
+      window.clearInterval(adminPoll);
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
     };
-  }, [meeting.id, isAdmin, refreshMeeting, refreshChat, refreshAdminQueues, checkOwnStudentStatus]);
+  }, [
+    meeting.id,
+    isAdmin,
+    refreshMeeting,
+    refreshChat,
+    refreshAdminQueues,
+    refreshParticipantCount,
+    checkOwnStudentStatus,
+  ]);
 
   // Toggle Own Mic
   const handleToggleMic = async () => {
@@ -747,6 +851,11 @@ export default function LiveMeetingRoom({
   };
 
   const activeList = participants.filter((p) => p.status === 'approved' || p.status === 'joined');
+  const displayParticipantCount = Math.min(
+    MAX_MEETING_PARTICIPANTS,
+    Math.max(participantCount, isAdmin ? 1 + activeList.length : 1, livekitActive ? 1 + remoteLivekitCount : 1)
+  );
+  const showAlmostFullWarning = isAdmin && displayParticipantCount >= PARTICIPANT_WARNING_THRESHOLD;
   const raisedList = raiseHands.filter((h) => h.status === 'raised');
   const nextPendingRequest = pendingJoinRequests[0] || null;
 
@@ -950,6 +1059,11 @@ export default function LiveMeetingRoom({
                         Joined {formatJoinTime(p.joinedAt || p.approvedAt)} ·{' '}
                         {isMuted ? 'Muted' : 'Mic On'} · {isCamOff ? 'Cam Off' : 'Cam On'}
                       </div>
+                      {p.deviceInfo && (
+                        <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                          {p.deviceInfo}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1009,15 +1123,25 @@ export default function LiveMeetingRoom({
         </div>
       )}
 
-      {/* Admin: Pending Join Requests Queue (Accept All / Accept / Reject) */}
+      {/* Admin: Pending Join Requests Queue (Accept All / Accept / Decline) */}
       {isAdmin && sideTab === 'lobby' && (
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
           {pendingJoinRequests.length > 0 && (
             <button
               type="button"
               onClick={() =>
-                void acceptAllJoinRequests(meeting.id, pendingJoinRequests).then(() => {
-                  showToast(`Accepted ${pendingJoinRequests.length} student(s).`);
+                void acceptAllJoinRequests(
+                  meeting.id,
+                  pendingJoinRequests,
+                  displayParticipantCount
+                ).then((res) => {
+                  if (res.skippedFull > 0) {
+                    showToast(
+                      `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`
+                    );
+                  } else {
+                    showToast(`Accepted ${res.accepted} student(s).`);
+                  }
                   void refreshAdminQueues();
                 })
               }
@@ -1047,11 +1171,24 @@ export default function LiveMeetingRoom({
                   <button
                     type="button"
                     onClick={() =>
-                      void decideJoinRequest(meeting.id, req.studentId, 'accepted', {
-                        name: req.studentName,
-                        email: req.studentEmail,
-                      }).then(() => {
-                        showToast(`${req.studentName} joined the class.`);
+                      void decideJoinRequest(
+                        meeting.id,
+                        req.studentId,
+                        'accepted',
+                        {
+                          name: req.studentName,
+                          email: req.studentEmail,
+                        },
+                        req.id
+                      ).then((res) => {
+                        if (!res.ok) {
+                          showToast(
+                            res.error ||
+                              `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`
+                          );
+                        } else {
+                          showToast(`${req.studentName} joined the class.`);
+                        }
                         void refreshAdminQueues();
                       })
                     }
@@ -1063,10 +1200,16 @@ export default function LiveMeetingRoom({
                   <button
                     type="button"
                     onClick={() =>
-                      void decideJoinRequest(meeting.id, req.studentId, 'rejected', {
-                        name: req.studentName,
-                        email: req.studentEmail,
-                      }).then(() => {
+                      void decideJoinRequest(
+                        meeting.id,
+                        req.studentId,
+                        'rejected',
+                        {
+                          name: req.studentName,
+                          email: req.studentEmail,
+                        },
+                        req.id
+                      ).then(() => {
                         showToast(`Declined ${req.studentName}.`);
                         void refreshAdminQueues();
                       })
@@ -1074,7 +1217,7 @@ export default function LiveMeetingRoom({
                     className="flex-1 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1"
                   >
                     <X className="w-3.5 h-3.5" />
-                    <span>Reject</span>
+                    <span>Decline</span>
                   </button>
                 </div>
               </div>
@@ -1145,20 +1288,41 @@ export default function LiveMeetingRoom({
       <div ref={remoteAudioContainerRef} className="hidden" aria-hidden="true" />
 
       {/* TOP BAR — Single row, non-wrapping, no scroll */}
-      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-800/90 bg-[#0A0F1E] flex items-center justify-between gap-3">
-        <div className="min-w-0 flex items-center gap-2.5 sm:gap-3">
+      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-800/90 bg-[#0A0F1E] flex items-center justify-between gap-2 sm:gap-3">
+        <div className="min-w-0 flex items-center gap-2 sm:gap-3">
           <Radio className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex items-center gap-2 text-xs sm:text-sm">
-            <h1 className="font-semibold text-white truncate max-w-[140px] sm:max-w-[260px] lg:max-w-[380px]">
+            <h1 className="font-semibold text-white truncate max-w-[110px] sm:max-w-[200px] lg:max-w-[280px]">
               {meeting.title}
             </h1>
-            <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
-            <span className="hidden sm:inline text-slate-300 truncate max-w-[160px]">
+            <span className="hidden md:inline text-slate-600" aria-hidden="true">·</span>
+            <span className="hidden md:inline text-slate-300 truncate max-w-[130px]">
               {meeting.subject}
             </span>
             <span className="text-slate-600" aria-hidden="true">·</span>
-            <span className="font-mono text-sky-400 tabular-nums whitespace-nowrap shrink-0">
-              {formatElapsedTimer(elapsedSecs)}
+            <span
+              className={`inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 font-semibold ${
+                timeLeftSecs <= 60
+                  ? 'text-rose-400'
+                  : timeLeftSecs <= MEETING_WARNING_SECONDS
+                  ? 'text-amber-300'
+                  : 'text-sky-400'
+              }`}
+              title={`Max duration ${MAX_MEETING_DURATION_MINUTES} minutes`}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Time Left: {formatElapsedTimer(timeLeftSecs)}</span>
+            </span>
+            <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 font-medium ${
+                showAlmostFullWarning ? 'text-amber-300' : 'text-slate-300'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Participants: {displayParticipantCount} / {MAX_MEETING_PARTICIPANTS}
+              </span>
             </span>
           </div>
         </div>
@@ -1167,7 +1331,7 @@ export default function LiveMeetingRoom({
           {/* Network Quality Indicator — ADMIN ONLY */}
           {isAdmin && (
             <span
-              className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 px-2 py-1 rounded-md ${
+              className={`hidden xl:inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 px-2 py-1 rounded-md ${
                 networkQuality === 'good'
                   ? 'text-emerald-400 bg-emerald-950/50'
                   : networkQuality === 'low'
@@ -1209,7 +1373,27 @@ export default function LiveMeetingRoom({
         </div>
       </header>
 
-      {/* Admin Immediate Join Request Popup — Accept / Reject right inside the live meeting */}
+      {/* 5-minute ending warning (Admin + Students) & 140/150 almost full warning (Admin) */}
+      {(showFiveMinWarning || showAlmostFullWarning) && (
+        <div className="shrink-0 px-4 py-1.5 bg-amber-500/15 border-b border-amber-500/40 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-xs font-semibold text-amber-200">
+          {showFiveMinWarning && (
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Meeting will end in 5 minutes</span>
+            </span>
+          )}
+          {showAlmostFullWarning && (
+            <span className="inline-flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                Almost full - {displayParticipantCount} / {MAX_MEETING_PARTICIPANTS}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Admin Immediate Join Request Popup — Accept / Decline right inside the live meeting */}
       {isAdmin && nextPendingRequest && (
         <div
           role="alertdialog"
@@ -1230,11 +1414,24 @@ export default function LiveMeetingRoom({
             <button
               type="button"
               onClick={() =>
-                void decideJoinRequest(meeting.id, nextPendingRequest.studentId, 'accepted', {
-                  name: nextPendingRequest.studentName,
-                  email: nextPendingRequest.studentEmail,
-                }).then(() => {
-                  showToast(`${nextPendingRequest.studentName} accepted.`);
+                void decideJoinRequest(
+                  meeting.id,
+                  nextPendingRequest.studentId,
+                  'accepted',
+                  {
+                    name: nextPendingRequest.studentName,
+                    email: nextPendingRequest.studentEmail,
+                  },
+                  nextPendingRequest.id
+                ).then((res) => {
+                  if (!res.ok) {
+                    showToast(
+                      res.error ||
+                        `Meeting is full - ${MAX_MEETING_PARTICIPANTS} participants limit reached`
+                    );
+                  } else {
+                    showToast(`${nextPendingRequest.studentName} accepted.`);
+                  }
                   void refreshAdminQueues();
                 })
               }
@@ -1246,10 +1443,16 @@ export default function LiveMeetingRoom({
             <button
               type="button"
               onClick={() =>
-                void decideJoinRequest(meeting.id, nextPendingRequest.studentId, 'rejected', {
-                  name: nextPendingRequest.studentName,
-                  email: nextPendingRequest.studentEmail,
-                }).then(() => {
+                void decideJoinRequest(
+                  meeting.id,
+                  nextPendingRequest.studentId,
+                  'rejected',
+                  {
+                    name: nextPendingRequest.studentName,
+                    email: nextPendingRequest.studentEmail,
+                  },
+                  nextPendingRequest.id
+                ).then(() => {
                   showToast(`${nextPendingRequest.studentName} declined.`);
                   void refreshAdminQueues();
                 })
@@ -1257,11 +1460,74 @@ export default function LiveMeetingRoom({
               className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
             >
               <X className="w-3.5 h-3.5" />
-              <span>Reject</span>
+              <span>Decline</span>
             </button>
           </div>
         </div>
       )}
+
+      {/* Admin High-Visibility Security Alert Banner (Account Sharing / Duplicate Entry) */}
+      {isAdmin && securityAlerts.length > 0 && (() => {
+        const alert = securityAlerts[0];
+        const msg =
+          typeof alert.details?.message === 'string' && alert.details.message
+            ? alert.details.message
+            : alert.action === 'account_sharing_detected'
+            ? `${alert.actorName || 'Student'} - Possible account sharing detected - Second device login attempt`
+            : `${alert.actorName || 'Student'} - Duplicate entry blocked`;
+        return (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="shrink-0 px-4 py-2.5 bg-rose-950/90 border-b border-rose-500/70 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-rose-100"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <div className="min-w-0">
+                <span className="font-semibold">{msg}</span>
+                {typeof alert.details?.device_info === 'string' && alert.details.device_info && (
+                  <span className="hidden sm:inline text-rose-300/90 ml-2 text-xs">
+                    ({alert.details.device_info})
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {alert.targetUserId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void kickMeetingStudent(meeting.id, alert.targetUserId as string).then(
+                      (res) => {
+                        if (res.ok) {
+                          showToast(`${alert.actorName || 'User'} removed from meeting.`);
+                          void refreshAdminQueues();
+                        } else {
+                          showToast(res.error || 'Could not remove user.');
+                        }
+                        setSecurityAlerts((prev) => prev.filter((a) => a.id !== alert.id));
+                      }
+                    )
+                  }
+                  className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <UserMinus className="w-3.5 h-3.5" />
+                  <span>Kick User</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setSecurityAlerts((prev) => prev.filter((a) => a.id !== alert.id))
+                }
+                className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Admin Notification Toast (Raise hand / Recording status / Action feedback) */}
       {isAdmin && adminToast && !nextPendingRequest && (

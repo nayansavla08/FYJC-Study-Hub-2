@@ -15,6 +15,9 @@ interface VerifiedMeetingUser {
   id: string;
   email: string;
   name: string;
+  firstName: string;
+  surname: string;
+  hasCompleteProfile: boolean;
   role: 'admin' | 'super_admin' | 'student';
   isAdmin: boolean;
   isApprovedActiveStudent: boolean;
@@ -25,6 +28,14 @@ interface RateEntry {
   count: number;
   resetAt: number;
 }
+
+const MAX_MEETING_PARTICIPANTS = 150;
+const MAX_MEETING_DURATION_MINUTES = 60;
+const ACTIVE_SESSION_WINDOW_MS = 60 * 60 * 1000;
+const CONCURRENT_LOGIN_MESSAGE =
+  'This account is already in use on another device. Please logout from other device first.';
+const PROFILE_INCOMPLETE_MESSAGE =
+  'Please complete your profile (First Name and Surname) before joining a meeting.';
 
 const rateBuckets = new Map<string, RateEntry>();
 
@@ -285,11 +296,20 @@ async function verifyAuthenticatedUser(req: Request): Promise<VerifiedMeetingUse
       (statusRaw === 'approved' || licRaw === 'activated');
 
     const profileEmail = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
+    const firstName = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+    const surname = typeof p?.surname === 'string' ? p.surname.trim() : '';
+    const strictFullName = [firstName, surname].filter(Boolean).join(' ').trim();
+    const hasCompleteProfile = Boolean(firstName && surname);
 
     return {
       id: authUser.id,
       email: profileEmail || authEmail,
-      name: extractDisplayName(p, authUser, isAdmin),
+      name: isAdmin
+        ? extractDisplayName(p, authUser, isAdmin)
+        : strictFullName || extractDisplayName(p, authUser, isAdmin),
+      firstName,
+      surname,
+      hasCompleteProfile,
       role: isAdmin ? (isSuperAdmin ? 'super_admin' : 'admin') : 'student',
       isAdmin,
       isApprovedActiveStudent,
@@ -305,6 +325,165 @@ async function verifyMeetingCaller(req: Request): Promise<VerifiedMeetingUser | 
   if (!user) return null;
   if (!user.isAdmin && !user.isApprovedActiveStudent) return null;
   return user;
+}
+
+async function getServerMeetingParticipantCount(
+  env: { url: string; anonKey: string; serviceKey: string },
+  auth: { key: string; bearer: string },
+  meetingId: string
+): Promise<number> {
+  try {
+    const rpcRes = await fetch(`${env.url}/rest/v1/rpc/get_meeting_participant_count`, {
+      method: 'POST',
+      headers: supabaseHeaders(auth.key, auth.bearer),
+      body: JSON.stringify({ p_meeting_id: meetingId }),
+    });
+    if (rpcRes.ok) {
+      const count = await rpcRes.json().catch(() => null);
+      if (typeof count === 'number' && Number.isFinite(count)) {
+        return Math.max(1, Math.floor(count));
+      }
+    }
+    const listRes = await fetch(
+      `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
+        meetingId
+      )}&status=in.(approved,joined)&select=user_id`,
+      { headers: supabaseHeaders(auth.key, auth.bearer) }
+    );
+    if (listRes.ok) {
+      const rows = (await listRes.json().catch(() => [])) as Array<{ user_id?: string }>;
+      const unique = new Set(rows.map((r) => r.user_id).filter(Boolean));
+      return 1 + unique.size;
+    }
+  } catch {
+    // Fallback to 1 (host only)
+  }
+  return 1;
+}
+
+function normalizeDisplayNameForCompare(name: string): string {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function extractBodyDeviceFields(body: unknown): { deviceId: string; deviceInfo: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as {
+    deviceId?: unknown;
+    deviceInfo?: unknown;
+  };
+  return {
+    deviceId: sanitizePlainText(b.deviceId, 120),
+    deviceInfo: sanitizePlainText(b.deviceInfo, 180),
+  };
+}
+
+async function checkServerActiveSessionLock(
+  env: { url: string; anonKey: string; serviceKey: string },
+  auth: { key: string; bearer: string },
+  user: VerifiedMeetingUser,
+  meetingId: string,
+  deviceId: string,
+  deviceInfo: string
+): Promise<{ blocked: boolean; message?: string }> {
+  if (user.isAdmin || !deviceId) return { blocked: false };
+  try {
+    const res = await fetch(
+      `${env.url}/rest/v1/active_sessions?user_id=eq.${encodeURIComponent(
+        user.id
+      )}&select=device_id,device_info,last_active,meeting_id&limit=1`,
+      { headers: supabaseHeaders(auth.key, auth.bearer) }
+    );
+    if (!res.ok) return { blocked: false };
+    const rows = (await res.json().catch(() => [])) as Array<{
+      device_id?: string;
+      device_info?: string;
+      last_active?: string;
+      meeting_id?: string | null;
+    }>;
+    const row = rows[0];
+    if (row?.device_id && row.device_id !== deviceId) {
+      const lastMs = row.last_active ? Date.parse(row.last_active) : 0;
+      if (Number.isFinite(lastMs) && Date.now() - lastMs < ACTIVE_SESSION_WINDOW_MS) {
+        await writeAuditLog(user, meetingId, 'account_sharing_detected', user.id, {
+          display_name: user.name,
+          active_device_id: row.device_id.slice(0, 24),
+          attempted_device_id: deviceId.slice(0, 24),
+          active_device_info: row.device_info || '',
+          attempted_device_info: deviceInfo,
+          alert: `${user.name} - Possible account sharing detected - Second device login attempt`,
+        });
+        return { blocked: true, message: CONCURRENT_LOGIN_MESSAGE };
+      }
+    }
+
+    // Claim / refresh active_sessions row for this device
+    await fetch(`${env.url}/rest/v1/active_sessions?on_conflict=user_id`, {
+      method: 'POST',
+      headers: supabaseHeaders(auth.key, auth.bearer, {
+        Prefer: 'resolution=merge-duplicates',
+      }),
+      body: JSON.stringify({
+        user_id: user.id,
+        device_id: deviceId,
+        device_info: deviceInfo,
+        student_name: sanitizePlainText(user.name, 120),
+        student_email: user.email,
+        meeting_id: meetingId,
+        last_active: new Date().toISOString(),
+      }),
+    }).catch(() => undefined);
+  } catch {
+    // Allow gracefully if migration 060 isn't applied yet
+  }
+  return { blocked: false };
+}
+
+async function checkServerDuplicateParticipant(
+  env: { url: string; anonKey: string; serviceKey: string },
+  auth: { key: string; bearer: string },
+  meetingId: string,
+  userId: string,
+  displayName: string,
+  deviceId: string
+): Promise<{ duplicate: boolean; reason?: 'display_name' | 'second_device'; message?: string }> {
+  const normName = normalizeDisplayNameForCompare(displayName);
+  try {
+    const res = await fetch(
+      `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
+        meetingId
+      )}&status=in.(approved,joined)&select=user_id,student_name,device_id`,
+      { headers: supabaseHeaders(auth.key, auth.bearer) }
+    );
+    if (!res.ok) return { duplicate: false };
+    const rows = (await res.json().catch(() => [])) as Array<{
+      user_id?: string;
+      student_name?: string;
+      device_id?: string;
+    }>;
+
+    for (const r of rows) {
+      if (r.user_id === userId && r.device_id && deviceId && r.device_id !== deviceId) {
+        return {
+          duplicate: true,
+          reason: 'second_device',
+          message: CONCURRENT_LOGIN_MESSAGE,
+        };
+      }
+      if (
+        r.user_id !== userId &&
+        normName &&
+        normalizeDisplayNameForCompare(r.student_name || '') === normName
+      ) {
+        return {
+          duplicate: true,
+          reason: 'display_name',
+          message: `A participant with name '${displayName.trim()}' is already in this meeting. Duplicate entry not allowed.`,
+        };
+      }
+    }
+  } catch {
+    // Fallback allow
+  }
+  return { duplicate: false };
 }
 
 async function isMeetingCreator(
@@ -499,7 +678,73 @@ export function registerMeetingRoutes(app: Express): void {
         }
       }
 
-      // Check existing participant status (do not allow kicked users to spam re-entry)
+      const { deviceId, deviceInfo } = extractBodyDeviceFields(req.body);
+
+      if (!user.isAdmin) {
+        // 1. Require First Name + Surname from verified Profile (no editing/blank names)
+        if (!user.hasCompleteProfile) {
+          res.status(400).json({
+            ok: false,
+            profileIncomplete: true,
+            error: PROFILE_INCOMPLETE_MESSAGE,
+          });
+          return;
+        }
+
+        // 2. Enforce single-device 60-min active session lock & alert Admin on sharing attempt
+        const lockRes = await checkServerActiveSessionLock(
+          env,
+          auth,
+          user,
+          meetingId,
+          deviceId,
+          deviceInfo
+        );
+        if (lockRes.blocked) {
+          res.status(409).json({
+            ok: false,
+            secondDevice: true,
+            error: lockRes.message || CONCURRENT_LOGIN_MESSAGE,
+          });
+          return;
+        }
+
+        // 3. Enforce NO duplicate user_id (other device) or duplicate display_name in same meeting
+        const dupRes = await checkServerDuplicateParticipant(
+          env,
+          auth,
+          meetingId,
+          user.id,
+          user.name,
+          deviceId
+        );
+        if (dupRes.duplicate) {
+          await writeAuditLog(
+            user,
+            meetingId,
+            dupRes.reason === 'second_device' ? 'account_sharing_detected' : 'duplicate_entry_blocked',
+            user.id,
+            {
+              display_name: user.name,
+              reason: dupRes.reason,
+              attempted_device_info: deviceInfo,
+              alert:
+                dupRes.reason === 'second_device'
+                  ? `${user.name} - Possible account sharing detected - Second device login attempt`
+                  : `Duplicate entry blocked for ${user.name}`,
+            }
+          );
+          res.status(409).json({
+            ok: false,
+            duplicate: true,
+            secondDevice: dupRes.reason === 'second_device',
+            error: dupRes.message,
+          });
+          return;
+        }
+      }
+
+      // Check live 150-participant cap BEFORE notifying Admin (151st student cannot send request)
       const existingRes = await fetch(
         `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
           meetingId
@@ -515,17 +760,63 @@ export function registerMeetingRoutes(app: Express): void {
         res.status(403).json({ ok: false, error: 'You were removed from this meeting by Admin.' });
         return;
       }
-      if (existing?.status === 'rejected') {
-        res.status(403).json({ ok: false, error: 'Admin has not approved your request' });
-        return;
+
+      const alreadyInRoom = existing?.status === 'approved' || existing?.status === 'joined';
+      if (!user.isAdmin && !alreadyInRoom) {
+        const currentCount = await getServerMeetingParticipantCount(env, auth, meetingId);
+        if (currentCount >= MAX_MEETING_PARTICIPANTS) {
+          res.status(409).json({
+            ok: false,
+            full: true,
+            participantCount: currentCount,
+            error: 'Meeting is full - 150 participants limit reached',
+          });
+          return;
+        }
       }
 
       const nowIso = new Date().toISOString();
+
+      // Always supersede old pending/rejected join_requests and INSERT a brand-new pending row
+      // so Admin receives a fresh Realtime notification even if previously declined!
+      let newRequestId: string | null = null;
+      await fetch(
+        `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
+          meetingId
+        )}&student_id=eq.${encodeURIComponent(user.id)}&status=in.(pending,rejected)`,
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(auth.key, auth.bearer),
+          body: JSON.stringify({ status: 'superseded', updated_at: nowIso }),
+        }
+      ).catch(() => undefined);
+
+      const jrInsRes = await fetch(`${env.url}/rest/v1/join_requests`, {
+        method: 'POST',
+        headers: supabaseHeaders(auth.key, auth.bearer, {
+          Prefer: 'return=representation',
+        }),
+        body: JSON.stringify({
+          meeting_id: meetingId,
+          student_id: user.id,
+          student_name: sanitizePlainText(user.name, 120),
+          student_email: user.email,
+          device_id: deviceId,
+          device_info: deviceInfo,
+          status: alreadyInRoom ? 'accepted' : 'pending',
+          created_at: nowIso,
+          updated_at: nowIso,
+        }),
+      }).catch(() => null);
+
+      if (jrInsRes?.ok) {
+        const jrCreated = (await jrInsRes.json().catch(() => [])) as Array<{ id?: string }>;
+        newRequestId = jrCreated[0]?.id || null;
+      }
+
+      // Keep meeting_participants cleanly reset to 'lobby' (never stuck on old 'rejected')
       if (existing) {
-        const targetStatus =
-          existing.status === 'approved' || existing.status === 'joined'
-            ? existing.status
-            : 'lobby';
+        const targetStatus = alreadyInRoom ? existing.status : 'lobby';
         await fetch(
           `${env.url}/rest/v1/meeting_participants?id=eq.${encodeURIComponent(existing.id)}`,
           {
@@ -535,31 +826,23 @@ export function registerMeetingRoutes(app: Express): void {
               status: targetStatus,
               student_name: sanitizePlainText(user.name, 120),
               student_email: user.email,
+              device_id: deviceId,
+              device_info: deviceInfo,
+              requested_at: nowIso,
               updated_at: nowIso,
             }),
           }
-        );
-        // Mirror into public.join_requests (best-effort if migration 058 is applied)
-        await fetch(`${env.url}/rest/v1/join_requests?on_conflict=meeting_id,student_id`, {
-          method: 'POST',
-          headers: supabaseHeaders(auth.key, auth.bearer, {
-            Prefer: 'resolution=merge-duplicates',
-          }),
-          body: JSON.stringify({
-            meeting_id: meetingId,
-            student_id: user.id,
-            student_name: sanitizePlainText(user.name, 120),
-            student_email: user.email,
-            status: targetStatus === 'approved' || targetStatus === 'joined' ? 'accepted' : 'pending',
-            updated_at: nowIso,
-          }),
-        }).catch(() => undefined);
-        await writeAuditLog(user, meetingId, 'join_requested', user.id, { status: targetStatus });
-        res.json({ ok: true, status: targetStatus });
+        ).catch(() => undefined);
+        await writeAuditLog(user, meetingId, 'join_requested', user.id, {
+          status: targetStatus,
+          requestId: newRequestId,
+          deviceInfo,
+        });
+        res.json({ ok: true, status: targetStatus, requestId: newRequestId, displayName: user.name });
         return;
       }
 
-      const insRes = await fetch(`${env.url}/rest/v1/meeting_participants`, {
+      await fetch(`${env.url}/rest/v1/meeting_participants`, {
         method: 'POST',
         headers: supabaseHeaders(auth.key, auth.bearer, {
           Prefer: 'return=representation',
@@ -569,6 +852,8 @@ export function registerMeetingRoutes(app: Express): void {
           user_id: user.id,
           student_name: sanitizePlainText(user.name, 120),
           student_email: user.email,
+          device_id: deviceId,
+          device_info: deviceInfo,
           status: 'lobby',
           mic_muted: true,
           video_off: false,
@@ -576,30 +861,13 @@ export function registerMeetingRoutes(app: Express): void {
           requested_at: nowIso,
           updated_at: nowIso,
         }),
-      });
-      // Mirror into public.join_requests (best-effort if migration 058 is applied)
-      await fetch(`${env.url}/rest/v1/join_requests?on_conflict=meeting_id,student_id`, {
-        method: 'POST',
-        headers: supabaseHeaders(auth.key, auth.bearer, {
-          Prefer: 'resolution=merge-duplicates',
-        }),
-        body: JSON.stringify({
-          meeting_id: meetingId,
-          student_id: user.id,
-          student_name: sanitizePlainText(user.name, 120),
-          student_email: user.email,
-          status: 'pending',
-          updated_at: nowIso,
-        }),
       }).catch(() => undefined);
 
-      if (!insRes.ok) {
-        res.json({ ok: true, status: 'lobby' });
-        return;
-      }
-
-      await writeAuditLog(user, meetingId, 'join_requested', user.id);
-      res.json({ ok: true, status: 'lobby' });
+      await writeAuditLog(user, meetingId, 'join_requested', user.id, {
+        requestId: newRequestId,
+        deviceInfo,
+      });
+      res.json({ ok: true, status: 'lobby', requestId: newRequestId, displayName: user.name });
     } catch {
       res.status(500).json({ ok: false, error: 'Waiting for Admin approval...' });
     }
@@ -627,6 +895,52 @@ export function registerMeetingRoutes(app: Express): void {
     }
 
     const auth = restAuth(admin.bearerToken);
+    const requestId = (req.body as { requestId?: unknown })?.requestId;
+
+    // Enforce hard 150-participant limit before approving
+    const currentCount = await getServerMeetingParticipantCount(env, auth, meetingId);
+    if (currentCount >= MAX_MEETING_PARTICIPANTS) {
+      res.status(409).json({
+        ok: false,
+        full: true,
+        participantCount: currentCount,
+        error: 'Meeting is full - 150 participants limit reached',
+      });
+      return;
+    }
+
+    // Enforce duplicate display_name check before Admin approves
+    const targetRes = await fetch(
+      `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
+        meetingId
+      )}&user_id=eq.${encodeURIComponent(studentId)}&select=student_name,device_id&limit=1`,
+      { headers: supabaseHeaders(auth.key, auth.bearer) }
+    );
+    const targetRows = (await targetRes.json().catch(() => [])) as Array<{
+      student_name?: string;
+      device_id?: string;
+    }>;
+    const targetName = targetRows[0]?.student_name || '';
+    const targetDeviceId = targetRows[0]?.device_id || '';
+    if (targetName) {
+      const dupCheck = await checkServerDuplicateParticipant(
+        env,
+        auth,
+        meetingId,
+        studentId,
+        targetName,
+        targetDeviceId
+      );
+      if (dupCheck.duplicate) {
+        res.status(409).json({
+          ok: false,
+          duplicate: true,
+          error: dupCheck.message,
+        });
+        return;
+      }
+    }
+
     const rawToken = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashToken(rawToken);
     const expiresAtMs = Date.now() + 15 * 60 * 1000; // 15-minute short-lived single-use TTL
@@ -682,22 +996,22 @@ export function registerMeetingRoutes(app: Express): void {
         }).catch(() => undefined);
       }
 
-      // Sync join_requests status = accepted
-      await fetch(
-        `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
-          meetingId
-        )}&student_id=eq.${encodeURIComponent(studentId)}`,
-        {
-          method: 'PATCH',
-          headers: supabaseHeaders(auth.key, auth.bearer),
-          body: JSON.stringify({
-            status: 'accepted',
-            decided_by: admin.id,
-            decided_at: nowIso,
-            updated_at: nowIso,
-          }),
-        }
-      ).catch(() => undefined);
+      // Sync latest pending join_requests row(s) -> accepted
+      const jrFilter = isValidUuid(requestId)
+        ? `id=eq.${encodeURIComponent(requestId)}`
+        : `meeting_id=eq.${encodeURIComponent(meetingId)}&student_id=eq.${encodeURIComponent(
+            studentId
+          )}&status=eq.pending`;
+      await fetch(`${env.url}/rest/v1/join_requests?${jrFilter}`, {
+        method: 'PATCH',
+        headers: supabaseHeaders(auth.key, auth.bearer),
+        body: JSON.stringify({
+          status: 'accepted',
+          decided_by: admin.id,
+          decided_at: nowIso,
+          updated_at: nowIso,
+        }),
+      }).catch(() => undefined);
 
       await writeAuditLog(admin, meetingId, 'student_approved', studentId, {
         tokenExpiresAt: expiresAtIso,
@@ -749,21 +1063,22 @@ export function registerMeetingRoutes(app: Express): void {
         }
       ).catch(() => undefined);
 
-      await fetch(
-        `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
-          meetingId
-        )}&student_id=eq.${encodeURIComponent(studentId)}`,
-        {
-          method: 'PATCH',
-          headers: supabaseHeaders(auth.key, auth.bearer),
-          body: JSON.stringify({
-            status: 'rejected',
-            decided_by: admin.id,
-            decided_at: nowIso,
-            updated_at: nowIso,
-          }),
-        }
-      ).catch(() => undefined);
+      const requestId = (req.body as { requestId?: unknown })?.requestId;
+      const jrFilter = isValidUuid(requestId)
+        ? `id=eq.${encodeURIComponent(requestId)}`
+        : `meeting_id=eq.${encodeURIComponent(meetingId)}&student_id=eq.${encodeURIComponent(
+            studentId
+          )}&status=eq.pending`;
+      await fetch(`${env.url}/rest/v1/join_requests?${jrFilter}`, {
+        method: 'PATCH',
+        headers: supabaseHeaders(auth.key, auth.bearer),
+        body: JSON.stringify({
+          status: 'rejected',
+          decided_by: admin.id,
+          decided_at: nowIso,
+          updated_at: nowIso,
+        }),
+      }).catch(() => undefined);
 
       await writeAuditLog(admin, meetingId, 'student_rejected', studentId);
       res.json({ ok: true, status: 'rejected' });
@@ -890,7 +1205,7 @@ export function registerMeetingRoutes(app: Express): void {
       const mRes = await fetch(
         `${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(
           meetingId
-        )}&select=id,title,subject,status,room_name,chat_disabled,is_recording&limit=1`,
+        )}&select=id,title,subject,status,room_name,chat_disabled,is_recording,started_at&limit=1`,
         { headers: supabaseHeaders(auth.key, auth.bearer) }
       );
       const mRows = (await mRes.json().catch(() => [])) as Array<{
@@ -901,6 +1216,7 @@ export function registerMeetingRoutes(app: Express): void {
         room_name: string;
         chat_disabled: boolean;
         is_recording: boolean;
+        started_at?: string | null;
       }>;
       const meeting = mRows[0];
       if (!meeting) {
@@ -912,16 +1228,103 @@ export function registerMeetingRoutes(app: Express): void {
         return;
       }
 
+      // Enforce 60-minute max live meeting duration
+      if (meeting.started_at) {
+        const startedMs = Date.parse(meeting.started_at);
+        if (
+          Number.isFinite(startedMs) &&
+          Date.now() - startedMs >= MAX_MEETING_DURATION_MINUTES * 60 * 1000
+        ) {
+          await fetch(`${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}`, {
+            method: 'PATCH',
+            headers: supabaseHeaders(auth.key, auth.bearer),
+            body: JSON.stringify({ status: 'ended', ended_at: nowIso, updated_at: nowIso }),
+          }).catch(() => undefined);
+          res.status(409).json({
+            ok: false,
+            ended: true,
+            error: 'Meeting ended - 60 minutes completed',
+          });
+          return;
+        }
+      }
+
       const isHost =
         user.isAdmin || (await isMeetingCreator(env, user.bearerToken, meetingId, user.id));
 
+      const { deviceId, deviceInfo } = extractBodyDeviceFields(req.body);
+
       if (!isHost) {
-        // Strictly check Admin acceptance via public.join_requests OR public.meeting_participants
+        // Require verified First Name + Surname from Profile
+        if (!user.hasCompleteProfile) {
+          res.status(400).json({
+            ok: false,
+            profileIncomplete: true,
+            error: PROFILE_INCOMPLETE_MESSAGE,
+          });
+          return;
+        }
+
+        // Enforce single-device 60-min lock & log Admin alert on second-device attempt
+        const lockRes = await checkServerActiveSessionLock(
+          env,
+          auth,
+          user,
+          meetingId,
+          deviceId,
+          deviceInfo
+        );
+        if (lockRes.blocked) {
+          res.status(409).json({
+            ok: false,
+            secondDevice: true,
+            error: lockRes.message || CONCURRENT_LOGIN_MESSAGE,
+          });
+          return;
+        }
+
+        // Enforce NO duplicate display_name or same user_id on another device
+        const dupRes = await checkServerDuplicateParticipant(
+          env,
+          auth,
+          meetingId,
+          user.id,
+          user.name,
+          deviceId
+        );
+        if (dupRes.duplicate) {
+          await writeAuditLog(
+            user,
+            meetingId,
+            dupRes.reason === 'second_device' ? 'account_sharing_detected' : 'duplicate_entry_blocked',
+            user.id,
+            {
+              display_name: user.name,
+              reason: dupRes.reason,
+              attempted_device_info: deviceInfo,
+              alert:
+                dupRes.reason === 'second_device'
+                  ? `${user.name} - Possible account sharing detected - Second device login attempt`
+                  : `Duplicate entry blocked for ${user.name}`,
+            }
+          );
+          res.status(409).json({
+            ok: false,
+            duplicate: true,
+            secondDevice: dupRes.reason === 'second_device',
+            error: dupRes.message,
+          });
+          return;
+        }
+
+        // Strictly check LATEST non-superseded join_requests row + meeting_participants
         const [jrRes, pRes] = await Promise.all([
           fetch(
             `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
               meetingId
-            )}&student_id=eq.${encodeURIComponent(user.id)}&select=id,status&limit=1`,
+            )}&student_id=eq.${encodeURIComponent(
+              user.id
+            )}&status=neq.superseded&select=id,status,created_at&order=created_at.desc&limit=1`,
             { headers: supabaseHeaders(auth.key, auth.bearer) }
           ).catch(() => null),
           fetch(
@@ -929,7 +1332,7 @@ export function registerMeetingRoutes(app: Express): void {
               meetingId
             )}&user_id=eq.${encodeURIComponent(
               user.id
-            )}&select=id,status,join_token_hash,join_token_expires_at,join_token_used&limit=1`,
+            )}&select=id,status,join_token_hash,join_token_expires_at,join_token_used,device_id,device_info&limit=1`,
             { headers: supabaseHeaders(auth.key, auth.bearer) }
           ),
         ]);
@@ -945,15 +1348,13 @@ export function registerMeetingRoutes(app: Express): void {
           join_token_hash: string | null;
           join_token_expires_at: string | null;
           join_token_used: boolean;
+          device_id?: string;
+          device_info?: string;
         }>;
         const participant = pRows[0];
 
         if (participant?.status === 'kicked') {
           res.status(403).json({ ok: false, error: 'You were removed from this meeting.' });
-          return;
-        }
-        if (joinRequest?.status === 'rejected' || participant?.status === 'rejected') {
-          res.status(403).json({ ok: false, error: 'Admin declined your request' });
           return;
         }
 
@@ -962,11 +1363,31 @@ export function registerMeetingRoutes(app: Express): void {
           participant?.status === 'approved' || participant?.status === 'joined';
 
         if (!acceptedViaJoinRequest && !acceptedViaParticipant) {
+          if (joinRequest?.status === 'rejected') {
+            res.status(403).json({ ok: false, error: 'Admin declined your request' });
+            return;
+          }
           res.status(403).json({ ok: false, error: 'Waiting for Admin approval...' });
           return;
         }
 
-        // Record joined state & attendance when accepted (server-side when serviceKey is configured)
+        // Enforce 150-participant limit for new entrants (already-joined students can reconnect)
+        if (participant?.status !== 'joined' && participant?.status !== 'approved') {
+          const currentCount = await getServerMeetingParticipantCount(env, auth, meetingId);
+          if (currentCount >= MAX_MEETING_PARTICIPANTS) {
+            res.status(409).json({
+              ok: false,
+              full: true,
+              error: 'Meeting is full - 150 participants limit reached',
+            });
+            return;
+          }
+        }
+
+        const finalDeviceId = deviceId || participant?.device_id || '';
+        const finalDeviceInfo = deviceInfo || participant?.device_info || '';
+
+        // Record joined state & real verified attendance with user_id + device_info
         if (env.serviceKey && participant?.status !== 'joined') {
           if (participant?.id) {
             await fetch(
@@ -976,6 +1397,9 @@ export function registerMeetingRoutes(app: Express): void {
                 headers: supabaseHeaders(env.serviceKey, env.serviceKey),
                 body: JSON.stringify({
                   status: 'joined',
+                  student_name: sanitizePlainText(user.name, 120),
+                  device_id: finalDeviceId,
+                  device_info: finalDeviceInfo,
                   join_token_used: true,
                   joined_at: nowIso,
                   updated_at: nowIso,
@@ -993,6 +1417,8 @@ export function registerMeetingRoutes(app: Express): void {
                 user_id: user.id,
                 student_name: sanitizePlainText(user.name, 120),
                 student_email: user.email,
+                device_id: finalDeviceId,
+                device_info: finalDeviceInfo,
                 status: 'joined',
                 mic_muted: true,
                 video_off: false,
@@ -1005,7 +1431,7 @@ export function registerMeetingRoutes(app: Express): void {
             }).catch(() => undefined);
           }
 
-          // Auto mark attendance on Join
+          // Auto mark verified attendance on Join (bound to user_id + full profile name + device info)
           const openAttRes = await fetch(
             `${env.url}/rest/v1/attendance?meeting_id=eq.${encodeURIComponent(
               meetingId
@@ -1022,6 +1448,8 @@ export function registerMeetingRoutes(app: Express): void {
                 user_id: user.id,
                 student_name: sanitizePlainText(user.name, 120),
                 student_email: user.email,
+                device_id: finalDeviceId,
+                device_info: finalDeviceInfo,
                 status: 'present',
                 joined_at: nowIso,
                 updated_at: nowIso,
@@ -1309,6 +1737,16 @@ export function registerMeetingRoutes(app: Express): void {
           await rs.deleteRoom(roomName).catch(() => undefined);
         }
       }
+
+      // Clear active_sessions tied to this meeting so students can log in cleanly afterwards
+      const authEnd = restAuth(admin.bearerToken);
+      await fetch(
+        `${env.url}/rest/v1/active_sessions?meeting_id=eq.${encodeURIComponent(meetingId)}`,
+        {
+          method: 'DELETE',
+          headers: supabaseHeaders(authEnd.key, authEnd.bearer),
+        }
+      ).catch(() => undefined);
 
       await writeAuditLog(admin, meetingId, 'meeting_ended');
       res.json({ ok: true, status: 'ended' });
@@ -1837,7 +2275,7 @@ export function registerMeetingRoutes(app: Express): void {
       const attRes = await fetch(
         `${env.url}/rest/v1/attendance?meeting_id=eq.${encodeURIComponent(
           meetingId
-        )}&select=student_name,student_email,status,joined_at,left_at,duration_seconds&order=joined_at.asc`,
+        )}&select=user_id,student_name,student_email,status,device_info,joined_at,left_at,duration_seconds&order=joined_at.asc`,
         { headers: supabaseHeaders(env.anonKey, admin.bearerToken) }
       );
       if (!attRes.ok) {
@@ -1845,22 +2283,35 @@ export function registerMeetingRoutes(app: Express): void {
         return;
       }
       const rows = (await attRes.json()) as Array<{
+        user_id?: string;
         student_name?: string;
         student_email?: string;
         status?: string;
+        device_info?: string;
         joined_at?: string;
         left_at?: string | null;
         duration_seconds?: number;
       }>;
 
-      const header = ['Student Name', 'Email', 'Status', 'Joined At', 'Left At', 'Duration (min)'];
+      const header = [
+        'User ID',
+        'Student Name',
+        'Email',
+        'Status',
+        'Device Info',
+        'Joined At',
+        'Left At',
+        'Duration (min)',
+      ];
       const csvLines = [
         header.map(csvSafeCell).join(','),
         ...rows.map((r) =>
           [
+            r.user_id || '',
             r.student_name || '',
             r.student_email || '',
             r.status || '',
+            r.device_info || '',
             r.joined_at ? new Date(r.joined_at).toLocaleString('en-IN') : '',
             r.left_at ? new Date(r.left_at).toLocaleString('en-IN') : 'Still Live',
             typeof r.duration_seconds === 'number'

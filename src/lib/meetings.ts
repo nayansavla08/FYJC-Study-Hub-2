@@ -1,10 +1,25 @@
 import { supabase } from './supabase';
 import { sanitizeErrorMessage } from './errorUtils';
+import {
+  claimActiveDeviceSession,
+  clearMeetingActiveSessions,
+  CONCURRENT_LOGIN_ERROR,
+  formatLockedDisplayName,
+  getClientDeviceId,
+  getFormattedClientDeviceInfo,
+  isDuplicateNameErrorMessage,
+  PROFILE_INCOMPLETE_ERROR,
+} from './activeSession';
 
 export type MeetingStatus = 'upcoming' | 'live' | 'ended';
 export type ParticipantStatus = 'lobby' | 'approved' | 'rejected' | 'joined' | 'left' | 'kicked';
-export type JoinRequestStatus = 'pending' | 'accepted' | 'rejected';
+export type JoinRequestStatus = 'pending' | 'accepted' | 'rejected' | 'superseded';
 export type RaiseHandStatus = 'raised' | 'allowed' | 'lowered';
+
+export const MAX_MEETING_DURATION_MINUTES = 60;
+export const MEETING_WARNING_SECONDS = 5 * 60;
+export const MAX_MEETING_PARTICIPANTS = 150;
+export const PARTICIPANT_WARNING_THRESHOLD = 140;
 
 export interface JoinRequestRecord {
   id: string;
@@ -12,6 +27,8 @@ export interface JoinRequestRecord {
   studentId: string;
   studentName: string;
   studentEmail: string;
+  deviceId?: string;
+  deviceInfo?: string;
   status: JoinRequestStatus;
   createdAt: string;
   updatedAt: string;
@@ -59,6 +76,8 @@ export interface MeetingParticipantRecord {
   userId: string;
   studentName: string;
   studentEmail: string;
+  deviceId?: string;
+  deviceInfo?: string;
   status: ParticipantStatus;
   micMuted: boolean;
   videoOff: boolean;
@@ -76,6 +95,8 @@ export interface AttendanceRecord {
   userId: string;
   studentName: string;
   studentEmail: string;
+  deviceId?: string;
+  deviceInfo?: string;
   status: 'present' | 'left' | 'removed';
   joinedAt: string;
   leftAt: string | null;
@@ -176,6 +197,50 @@ export function formatElapsedTimer(seconds: number): string {
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function parseTimeToMinutes(timeStr: string): number | null {
+  const parts = String(timeStr || '').trim().split(':');
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+function formatMinutesToTime(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function clampMeetingEndTime(
+  startTime: string,
+  endTime: string
+): { clampedEndTime: string; exceeded: boolean; invalid: boolean } {
+  const startMin = parseTimeToMinutes(startTime);
+  const endMin = parseTimeToMinutes(endTime);
+  if (startMin === null || endMin === null) {
+    return { clampedEndTime: endTime, exceeded: false, invalid: true };
+  }
+  if (endMin <= startMin) {
+    return { clampedEndTime: endTime, exceeded: false, invalid: true };
+  }
+  if (endMin - startMin > MAX_MEETING_DURATION_MINUTES) {
+    return {
+      clampedEndTime: formatMinutesToTime(startMin + MAX_MEETING_DURATION_MINUTES),
+      exceeded: true,
+      invalid: false,
+    };
+  }
+  return {
+    clampedEndTime: formatMinutesToTime(endMin),
+    exceeded: false,
+    invalid: false,
+  };
 }
 
 export function computeEffectiveMeetingStatus(meeting: MeetingRecord): MeetingStatus {
@@ -453,6 +518,14 @@ export async function createMeeting(input: {
     return { ok: false, error: 'Please fill Meeting Name, Date, Start Time, and End Time.' };
   }
 
+  const timeCheck = clampMeetingEndTime(input.startTime, input.endTime);
+  if (timeCheck.invalid) {
+    return { ok: false, error: 'End time must be after start time.' };
+  }
+  if (timeCheck.exceeded) {
+    return { ok: false, error: 'Max meeting time is 60 minutes' };
+  }
+
   const { data: sess } = await supabase.auth.getSession();
   const roomName = `fyjc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -497,6 +570,13 @@ export async function updateMeeting(
   }
 ): Promise<{ ok: boolean; meeting?: MeetingRecord; error?: string }> {
   if (!supabase) return { ok: false, error: 'Database unavailable.' };
+  const timeCheck = clampMeetingEndTime(input.startTime, input.endTime);
+  if (timeCheck.invalid) {
+    return { ok: false, error: 'End time must be after start time.' };
+  }
+  if (timeCheck.exceeded) {
+    return { ok: false, error: 'Max meeting time is 60 minutes' };
+  }
   const { data, error } = await supabase
     .from('meetings')
     .update({
@@ -643,20 +723,49 @@ export async function stopMeetingRecordingApi(meetingId: string) {
   });
 }
 
+export async function fetchActiveParticipantCount(meetingId: string): Promise<number> {
+  if (!supabase || !meetingId) return 1;
+  try {
+    const { data: rpcCount, error: rpcErr } = await supabase.rpc('get_meeting_participant_count', {
+      p_meeting_id: meetingId,
+    });
+    if (!rpcErr && typeof rpcCount === 'number' && Number.isFinite(rpcCount)) {
+      return Math.max(1, Math.floor(rpcCount));
+    }
+  } catch {
+    // Fallback below if migration 059 RPC is not yet installed
+  }
+
+  try {
+    const { data } = await supabase
+      .from('meeting_participants')
+      .select('user_id')
+      .eq('meeting_id', meetingId)
+      .in('status', ['approved', 'joined']);
+    if (!Array.isArray(data)) return 1;
+    const uniqueIds = new Set(data.map((r) => String((r as { user_id?: string }).user_id || '')).filter(Boolean));
+    return 1 + uniqueIds.size;
+  } catch {
+    return 1;
+  }
+}
+
 export async function isStudentApprovedForMeeting(
   meetingId: string,
   userId: string
 ): Promise<boolean> {
   if (!supabase || !userId) return false;
   try {
-    const [{ data: meetingRow }, { data: jrRow }, { data: participantRow }] = await Promise.all([
+    const [{ data: meetingRow }, { data: jrRows }, { data: participantRow }] = await Promise.all([
       supabase.from('meetings').select('status').eq('id', meetingId).maybeSingle(),
       supabase
         .from('join_requests')
-        .select('status')
+        .select('status, created_at')
         .eq('meeting_id', meetingId)
         .eq('student_id', userId)
-        .maybeSingle(),
+        .neq('status', 'superseded')
+        .order('created_at', { ascending: false })
+        .limit(1),
       supabase
         .from('meeting_participants')
         .select('status')
@@ -665,7 +774,7 @@ export async function isStudentApprovedForMeeting(
         .maybeSingle(),
     ]);
     const mStatus = (meetingRow as { status?: string } | null)?.status;
-    const jrStatus = (jrRow as { status?: string } | null)?.status;
+    const jrStatus = (Array.isArray(jrRows) ? (jrRows[0] as { status?: string } | undefined) : undefined)?.status;
     const pStatus = (participantRow as { status?: string } | null)?.status;
     return (
       mStatus === 'live' &&
@@ -680,29 +789,70 @@ export async function isStudentApprovedForMeeting(
 }
 
 // =========================================================================
-// Join Requests (Supabase Realtime primary + meeting_participants sync)
-// NEVER returns "Request failed." — auto-retries gracefully on transient errors
+// Join Requests (Supabase Realtime primary + fresh retry + 150 cap)
+// NEVER returns "Request failed." and NEVER blocks retry after a decline
 // =========================================================================
 function mapJoinRequestRow(row: Record<string, unknown>): JoinRequestRecord {
   const raw = String(row.status || 'pending');
   const status: JoinRequestStatus =
-    raw === 'accepted' || raw === 'rejected' ? raw : 'pending';
+    raw === 'accepted' || raw === 'rejected' || raw === 'superseded' ? raw : 'pending';
   return {
     id: String(row.id || `${row.meeting_id}-${row.student_id}`),
     meetingId: String(row.meeting_id || ''),
     studentId: String(row.student_id || row.user_id || ''),
     studentName: String(row.student_name || 'Student'),
     studentEmail: String(row.student_email || ''),
+    deviceId: typeof row.device_id === 'string' ? row.device_id : '',
+    deviceInfo: typeof row.device_info === 'string' ? row.device_info : '',
     status,
     createdAt: String(row.created_at || row.requested_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
 }
 
+export async function fetchLockedStudentProfile(userId: string): Promise<{
+  firstName: string;
+  surname: string;
+  fullName: string;
+  email: string;
+  complete: boolean;
+}> {
+  if (!supabase || !userId) {
+    return { firstName: '', surname: '', fullName: '', email: '', complete: false };
+  }
+  try {
+    const { data } = await supabase
+      .from('profiles')
+      .select('first_name, surname, email')
+      .eq('id', userId)
+      .maybeSingle();
+    const p = data as Record<string, unknown> | null;
+    const firstName = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+    const surname = typeof p?.surname === 'string' ? p.surname.trim() : '';
+    const email = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
+    const formatted = formatLockedDisplayName(firstName, surname);
+    return {
+      firstName,
+      surname,
+      fullName: formatted.fullName,
+      email,
+      complete: formatted.complete,
+    };
+  } catch {
+    return { firstName: '', surname: '', fullName: '', email: '', complete: false };
+  }
+}
+
 export async function sendStudentJoinRequest(
   meetingId: string,
   fallbackUser?: { id?: string; name?: string; email?: string }
-): Promise<{ status: JoinRequestStatus; message?: string }> {
+): Promise<{
+  status: 'pending' | 'accepted' | 'full' | 'duplicate' | 'second_device' | 'profile_incomplete';
+  displayName?: string;
+  requestId?: string;
+  createdAt?: string;
+  message?: string;
+}> {
   if (!supabase) {
     return { status: 'pending', message: 'Request sent to Admin... Waiting for approval' };
   }
@@ -711,67 +861,310 @@ export async function sendStudentJoinRequest(
     const { data: userData } = await supabase.auth.getUser();
     const user = userData.user;
     const studentId = user?.id || fallbackUser?.id || '';
-    const email = (user?.email || fallbackUser?.email || '').trim().toLowerCase();
-    let studentName = sanitizePlainText(fallbackUser?.name || '', 120);
-
-    if (studentId) {
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', studentId)
-        .maybeSingle();
-      const p = profileData as Record<string, unknown> | null;
-      const first = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
-      const last = typeof p?.surname === 'string' ? p.surname.trim() : '';
-      studentName =
-        [first, last].filter(Boolean).join(' ').trim() ||
-        (typeof p?.full_name === 'string' ? p.full_name.trim() : '') ||
-        studentName ||
-        email.split('@')[0] ||
-        'Student';
-    }
-
     if (!studentId) {
       return { status: 'pending', message: 'Waiting for Admin approval...' };
     }
 
-    const nowIso = new Date().toISOString();
+    // 1. Always read fresh First Name + Surname strictly from profiles (NO custom editing allowed)
+    const profile = await fetchLockedStudentProfile(studentId);
+    const email = (user?.email || profile.email || fallbackUser?.email || '').trim().toLowerCase();
 
-    // 1. Check existing status in join_requests (and meeting_participants) first
-    const currentStatus = await fetchOwnJoinRequestStatus(meetingId, studentId);
-    if (currentStatus === 'accepted') return { status: 'accepted' };
-    if (currentStatus === 'rejected') {
-      return { status: 'rejected', message: 'Admin declined your request' };
+    if (!profile.complete || !profile.fullName) {
+      return {
+        status: 'profile_incomplete',
+        message: PROFILE_INCOMPLETE_ERROR,
+      };
     }
 
-    // 2. Write directly to Supabase public.join_requests (Realtime triggers Admin popup immediately)
-    const { error: jrErr } = await supabase.from('join_requests').upsert(
-      [
-        {
-          meeting_id: meetingId,
-          student_id: studentId,
-          student_name: studentName || 'Student',
-          student_email: email,
-          status: 'pending',
-          updated_at: nowIso,
-        },
-      ],
-      { onConflict: 'meeting_id,student_id' }
-    );
+    const lockedName = sanitizePlainText(profile.fullName, 120);
+    const deviceId = getClientDeviceId();
+    const deviceInfo = getFormattedClientDeviceInfo();
+    const nowIso = new Date().toISOString();
 
-    // 3. Also sync legacy meeting_participants lobby row (works even before migration 058 is run)
-    if (jrErr && isMeetingSchemaMissingError(jrErr)) {
-      await requestJoinMeeting(meetingId).catch(() => undefined);
-    } else {
-      void supabase
+    // 2. Prefer atomic SECURITY DEFINER RPC from migration 060 (checks profile, device lock, duplicate name/id, 150 cap)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_student_join_request', {
+        p_meeting_id: meetingId,
+        p_student_name: lockedName,
+        p_student_email: email,
+        p_device_id: deviceId,
+        p_device_info: deviceInfo,
+      });
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const res = rpcData as {
+          ok?: boolean;
+          full?: boolean;
+          duplicate?: boolean;
+          blocked?: boolean;
+          id?: string;
+          status?: string;
+          request_id?: string;
+          created_at?: string;
+          message?: string;
+          error?: string;
+        };
+        const msg = res.message || res.error || '';
+        const msgLow = msg.toLowerCase();
+
+        if (res.status === 'profile_incomplete' || msgLow.includes('complete your profile')) {
+          return {
+            status: 'profile_incomplete',
+            displayName: lockedName,
+            message: msg || PROFILE_INCOMPLETE_ERROR,
+          };
+        }
+        if (
+          res.status === 'second_device' ||
+          (res.blocked && msgLow.includes('another device')) ||
+          msgLow.includes('another device')
+        ) {
+          return {
+            status: 'second_device',
+            displayName: lockedName,
+            message: msg || CONCURRENT_LOGIN_ERROR,
+          };
+        }
+        if (
+          res.status === 'duplicate' ||
+          res.duplicate ||
+          msgLow.includes('already in this meeting') ||
+          msgLow.includes('duplicate entry')
+        ) {
+          return {
+            status: 'duplicate',
+            displayName: lockedName,
+            message: msg || isDuplicateNameErrorMessage(lockedName),
+          };
+        }
+        if (res.full || res.status === 'full') {
+          return {
+            status: 'full',
+            displayName: lockedName,
+            message: msg || 'Meeting is full - 150 participants limit reached',
+          };
+        }
+        if (res.status === 'accepted') {
+          return {
+            status: 'accepted',
+            displayName: lockedName,
+            requestId: res.id || res.request_id,
+            createdAt: res.created_at,
+          };
+        }
+        if (res.ok) {
+          void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/request-join`, {
+            method: 'POST',
+            body: JSON.stringify({ deviceId, deviceInfo }),
+          }).catch(() => undefined);
+          return {
+            status: 'pending',
+            displayName: lockedName,
+            requestId: res.id || res.request_id,
+            createdAt: res.created_at || nowIso,
+            message: 'Request sent to Admin... Waiting for approval',
+          };
+        }
+      }
+    } catch {
+      // Fallback below when migration 060 RPC is not yet installed
+    }
+
+    // 3. Fallback path: verify single-device active session lock
+    const sessionClaim = await claimActiveDeviceSession(meetingId);
+    if (sessionClaim.blocked) {
+      return {
+        status: 'second_device',
+        displayName: lockedName,
+        message: sessionClaim.message || CONCURRENT_LOGIN_ERROR,
+      };
+    }
+
+    // 4. Fallback path: check 150 participant cap & duplicate user_id / display_name
+    const [{ data: activeParticipants }, currentCount] = await Promise.all([
+      supabase
+        .from('meeting_participants')
+        .select('*')
+        .eq('meeting_id', meetingId)
+        .in('status', ['approved', 'joined']),
+      fetchActiveParticipantCount(meetingId),
+    ]);
+
+    const normLockedName = lockedName.trim().toLowerCase();
+    let alreadyApprovedSameDevice = false;
+
+    if (Array.isArray(activeParticipants)) {
+      for (const rowRaw of activeParticipants) {
+        const row = rowRaw as Record<string, unknown>;
+        const rowUserId = String(row.user_id || '');
+        const rowDeviceId = typeof row.device_id === 'string' ? row.device_id : '';
+        const rowNameNorm = String(row.student_name || '').trim().toLowerCase();
+
+        if (rowUserId === studentId) {
+          if (rowDeviceId && rowDeviceId !== deviceId) {
+            return {
+              status: 'second_device',
+              displayName: lockedName,
+              message: CONCURRENT_LOGIN_ERROR,
+            };
+          }
+          alreadyApprovedSameDevice = true;
+          continue;
+        }
+        if (rowNameNorm && rowNameNorm === normLockedName) {
+          return {
+            status: 'duplicate',
+            displayName: lockedName,
+            message: isDuplicateNameErrorMessage(lockedName),
+          };
+        }
+      }
+    }
+
+    if (alreadyApprovedSameDevice) {
+      return { status: 'accepted', displayName: lockedName };
+    }
+    if (currentCount >= MAX_MEETING_PARTICIPANTS) {
+      return {
+        status: 'full',
+        displayName: lockedName,
+        message: 'Meeting is full - 150 participants limit reached',
+      };
+    }
+
+    // 5. Notify server route first (performs authoritative checks + creates fresh row)
+    const serverRes = await meetingApiFetch<{
+      status?: string;
+      requestId?: string;
+      full?: boolean;
+      code?: string;
+    }>(`/api/meetings/${encodeURIComponent(meetingId)}/request-join`, {
+      method: 'POST',
+      body: JSON.stringify({ deviceId, deviceInfo }),
+    }).catch(() => null);
+
+    if (serverRes && !serverRes.ok) {
+      const errMsg = serverRes.error || '';
+      const errLow = errMsg.toLowerCase();
+      if (serverRes.status === 400 && errLow.includes('complete your profile')) {
+        return {
+          status: 'profile_incomplete',
+          displayName: lockedName,
+          message: errMsg || PROFILE_INCOMPLETE_ERROR,
+        };
+      }
+      if (serverRes.status === 409) {
+        if (errLow.includes('another device')) {
+          return {
+            status: 'second_device',
+            displayName: lockedName,
+            message: errMsg || CONCURRENT_LOGIN_ERROR,
+          };
+        }
+        if (errLow.includes('already in this meeting') || errLow.includes('duplicate')) {
+          return {
+            status: 'duplicate',
+            displayName: lockedName,
+            message: errMsg || isDuplicateNameErrorMessage(lockedName),
+          };
+        }
+        return {
+          status: 'full',
+          displayName: lockedName,
+          message: errMsg || 'Meeting is full - 150 participants limit reached',
+        };
+      }
+    }
+
+    // 6. Direct DB fallback (supersede old declined/pending rows & insert brand-new pending row)
+    let newRequestId: string | undefined = serverRes?.ok ? serverRes.data?.requestId : undefined;
+    let newCreatedAt = nowIso;
+
+    if (!newRequestId) {
+      await supabase
+        .from('join_requests')
+        .update({ status: 'superseded', updated_at: nowIso })
+        .eq('meeting_id', meetingId)
+        .eq('student_id', studentId)
+        .in('status', ['pending', 'rejected']);
+
+      const { data: insertedRow, error: insErr } = await supabase
+        .from('join_requests')
+        .insert([
+          {
+            meeting_id: meetingId,
+            student_id: studentId,
+            student_name: lockedName,
+            student_email: email,
+            device_id: deviceId,
+            device_info: deviceInfo,
+            status: 'pending',
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+        ])
+        .select('id, created_at')
+        .maybeSingle();
+
+      if (!insErr && insertedRow) {
+        newRequestId = String((insertedRow as { id?: string }).id || '');
+        newCreatedAt = String((insertedRow as { created_at?: string }).created_at || nowIso);
+      } else if (insErr) {
+        // Retry without optional device columns in case migration 060 isn't applied yet
+        const { data: legacyRow } = await supabase
+          .from('join_requests')
+          .insert([
+            {
+              meeting_id: meetingId,
+              student_id: studentId,
+              student_name: lockedName,
+              student_email: email,
+              status: 'pending',
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ])
+          .select('id, created_at')
+          .maybeSingle();
+        if (legacyRow) {
+          newRequestId = String((legacyRow as { id?: string }).id || '');
+          newCreatedAt = String((legacyRow as { created_at?: string }).created_at || nowIso);
+        } else if (!isMeetingSchemaMissingError(insErr)) {
+          const { data: upRow } = await supabase
+            .from('join_requests')
+            .upsert(
+              [
+                {
+                  meeting_id: meetingId,
+                  student_id: studentId,
+                  student_name: lockedName,
+                  student_email: email,
+                  status: 'pending',
+                  created_at: nowIso,
+                  updated_at: nowIso,
+                },
+              ],
+              { onConflict: 'meeting_id,student_id' }
+            )
+            .select('id, created_at')
+            .maybeSingle();
+          if (upRow) {
+            newRequestId = String((upRow as { id?: string }).id || '');
+            newCreatedAt = String((upRow as { created_at?: string }).created_at || nowIso);
+          }
+        }
+      }
+
+      const { error: mpErr } = await supabase
         .from('meeting_participants')
         .upsert(
           [
             {
               meeting_id: meetingId,
               user_id: studentId,
-              student_name: studentName || 'Student',
+              student_name: lockedName,
               student_email: email,
+              device_id: deviceId,
+              device_info: deviceInfo,
               status: 'lobby',
               mic_muted: true,
               video_off: false,
@@ -781,16 +1174,35 @@ export async function sendStudentJoinRequest(
             },
           ],
           { onConflict: 'meeting_id,user_id' }
-        )
-        .then(() => undefined);
-      // Also notify server route softly in background (ignore failures)
-      void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/request-join`, {
-        method: 'POST',
-      }).catch(() => undefined);
+        );
+      if (mpErr) {
+        await supabase
+          .from('meeting_participants')
+          .upsert(
+            [
+              {
+                meeting_id: meetingId,
+                user_id: studentId,
+                student_name: lockedName,
+                student_email: email,
+                status: 'lobby',
+                mic_muted: true,
+                video_off: false,
+                can_speak: false,
+                requested_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+            { onConflict: 'meeting_id,user_id' }
+          );
+      }
     }
 
     return {
       status: 'pending',
+      displayName: lockedName,
+      requestId: newRequestId,
+      createdAt: newCreatedAt,
       message: 'Request sent to Admin... Waiting for approval',
     };
   } catch {
@@ -801,44 +1213,72 @@ export async function sendStudentJoinRequest(
   }
 }
 
-export async function fetchOwnJoinRequestStatus(
+export async function fetchOwnLatestJoinRequest(
   meetingId: string,
   studentId: string
-): Promise<JoinRequestStatus | 'kicked' | null> {
+): Promise<{
+  id: string | null;
+  status: JoinRequestStatus | 'kicked';
+  createdAt: string | null;
+} | null> {
   if (!supabase || !studentId) return null;
   try {
-    const [{ data: jrRow, error: jrErr }, { data: mpRow }] = await Promise.all([
+    const [{ data: jrRows, error: jrErr }, { data: mpRow }] = await Promise.all([
       supabase
         .from('join_requests')
-        .select('status')
+        .select('id, status, created_at')
         .eq('meeting_id', meetingId)
         .eq('student_id', studentId)
-        .maybeSingle(),
+        .neq('status', 'superseded')
+        .order('created_at', { ascending: false })
+        .limit(1),
       supabase
         .from('meeting_participants')
-        .select('status')
+        .select('status, updated_at')
         .eq('meeting_id', meetingId)
         .eq('user_id', studentId)
         .maybeSingle(),
     ]);
 
-    const mpStatus = (mpRow as { status?: ParticipantStatus } | null)?.status;
-    if (mpStatus === 'kicked') return 'kicked';
-
-    if (!jrErr && jrRow) {
-      const jrStatus = (jrRow as { status?: JoinRequestStatus }).status;
-      if (jrStatus === 'accepted' || jrStatus === 'rejected' || jrStatus === 'pending') {
-        return jrStatus;
-      }
+    const mp = mpRow as { status?: ParticipantStatus; updated_at?: string } | null;
+    const mpStatus = mp?.status;
+    if (mpStatus === 'kicked') {
+      return { id: null, status: 'kicked', createdAt: mp?.updated_at || null };
     }
 
-    if (mpStatus === 'approved' || mpStatus === 'joined') return 'accepted';
-    if (mpStatus === 'rejected') return 'rejected';
-    if (mpStatus === 'lobby') return 'pending';
+    const latestJr = !jrErr && Array.isArray(jrRows) && jrRows.length > 0
+      ? (jrRows[0] as { id?: string; status?: JoinRequestStatus; created_at?: string })
+      : null;
+
+    if (latestJr && (latestJr.status === 'accepted' || latestJr.status === 'rejected' || latestJr.status === 'pending')) {
+      return {
+        id: latestJr.id ? String(latestJr.id) : null,
+        status: latestJr.status,
+        createdAt: latestJr.created_at || null,
+      };
+    }
+
+    if (mpStatus === 'approved' || mpStatus === 'joined') {
+      return { id: null, status: 'accepted', createdAt: mp?.updated_at || null };
+    }
+    if (mpStatus === 'rejected') {
+      return { id: null, status: 'rejected', createdAt: mp?.updated_at || null };
+    }
+    if (mpStatus === 'lobby') {
+      return { id: null, status: 'pending', createdAt: mp?.updated_at || null };
+    }
     return null;
   } catch {
     return null;
   }
+}
+
+export async function fetchOwnJoinRequestStatus(
+  meetingId: string,
+  studentId: string
+): Promise<JoinRequestStatus | 'kicked' | null> {
+  const latest = await fetchOwnLatestJoinRequest(meetingId, studentId);
+  return latest ? latest.status : null;
 }
 
 export async function fetchPendingJoinRequests(meetingId: string): Promise<JoinRequestRecord[]> {
@@ -852,19 +1292,22 @@ export async function fetchPendingJoinRequests(meetingId: string): Promise<JoinR
         .select('*')
         .eq('meeting_id', meetingId)
         .eq('status', 'pending')
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: false }),
       supabase
         .from('meeting_participants')
         .select('*')
         .eq('meeting_id', meetingId)
         .eq('status', 'lobby')
-        .order('requested_at', { ascending: true }),
+        .order('requested_at', { ascending: false }),
     ]);
 
+    // Keep the NEWEST pending request per student so req.id always reflects retries
     if (!jrErr && Array.isArray(jrRows)) {
       for (const r of jrRows) {
         const rec = mapJoinRequestRow(r as Record<string, unknown>);
-        if (rec.studentId) merged.set(rec.studentId, rec);
+        if (rec.studentId && !merged.has(rec.studentId)) {
+          merged.set(rec.studentId, rec);
+        }
       }
     }
 
@@ -879,6 +1322,8 @@ export async function fetchPendingJoinRequests(meetingId: string): Promise<JoinR
             studentId: sid,
             studentName: String(row.student_name || 'Student'),
             studentEmail: String(row.student_email || ''),
+            deviceId: typeof row.device_id === 'string' ? row.device_id : '',
+            deviceInfo: typeof row.device_info === 'string' ? row.device_info : '',
             status: 'pending',
             createdAt: String(row.requested_at || ''),
             updatedAt: String(row.updated_at || ''),
@@ -899,18 +1344,55 @@ export async function decideJoinRequest(
   meetingId: string,
   studentId: string,
   decision: 'accepted' | 'rejected',
-  studentMeta?: { name?: string; email?: string }
-): Promise<{ ok: boolean; error?: string }> {
+  studentMeta?: { name?: string; email?: string },
+  requestId?: string
+): Promise<{ ok: boolean; full?: boolean; duplicate?: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Database unavailable.' };
   const nowIso = new Date().toISOString();
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
   try {
+    if (decision === 'accepted') {
+      const currentCount = await fetchActiveParticipantCount(meetingId);
+      if (currentCount >= MAX_MEETING_PARTICIPANTS) {
+        return {
+          ok: false,
+          full: true,
+          error: 'Meeting is full - 150 participants limit reached',
+        };
+      }
+
+      const normTargetName = sanitizePlainText(studentMeta?.name || '', 120).trim().toLowerCase();
+      if (normTargetName) {
+        const { data: activeRows } = await supabase
+          .from('meeting_participants')
+          .select('user_id, student_name')
+          .eq('meeting_id', meetingId)
+          .in('status', ['approved', 'joined']);
+        if (Array.isArray(activeRows)) {
+          const dup = activeRows.find((r) => {
+            const row = r as { user_id?: string; student_name?: string };
+            return (
+              row.user_id !== studentId &&
+              String(row.student_name || '').trim().toLowerCase() === normTargetName
+            );
+          });
+          if (dup) {
+            return {
+              ok: false,
+              duplicate: true,
+              error: isDuplicateNameErrorMessage(studentMeta?.name || 'Student'),
+            };
+          }
+        }
+      }
+    }
+
     const { data: sess } = await supabase.auth.getSession();
     const adminId = sess.session?.user?.id || null;
 
-    // 1. Update public.join_requests directly (instant Realtime push to waiting Student!)
-    await supabase
+    // 1. Update matching request row (or latest pending rows for this student)
+    const jrQuery = supabase
       .from('join_requests')
       .update({
         status: decision,
@@ -920,6 +1402,24 @@ export async function decideJoinRequest(
       })
       .eq('meeting_id', meetingId)
       .eq('student_id', studentId);
+
+    const { error: jrErr } = requestId
+      ? await jrQuery.eq('id', requestId)
+      : await jrQuery.eq('status', 'pending');
+
+    if (jrErr && !isMeetingSchemaMissingError(jrErr)) {
+      await supabase
+        .from('join_requests')
+        .update({
+          status: decision,
+          decided_by: adminId,
+          decided_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('meeting_id', meetingId)
+        .eq('student_id', studentId)
+        .eq('status', 'pending');
+    }
 
     // 2. Sync public.meeting_participants for attendance/moderation/token compatibility
     if (decision === 'accepted') {
@@ -941,7 +1441,7 @@ export async function decideJoinRequest(
       );
       void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/approve`, {
         method: 'POST',
-        body: JSON.stringify({ studentId }),
+        body: JSON.stringify({ studentId, requestId }),
       }).catch(() => undefined);
     } else {
       await supabase
@@ -957,7 +1457,7 @@ export async function decideJoinRequest(
         .eq('user_id', studentId);
       void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/reject`, {
         method: 'POST',
-        body: JSON.stringify({ studentId }),
+        body: JSON.stringify({ studentId, requestId }),
       }).catch(() => undefined);
     }
 
@@ -969,17 +1469,32 @@ export async function decideJoinRequest(
 
 export async function acceptAllJoinRequests(
   meetingId: string,
-  requests: JoinRequestRecord[]
-): Promise<{ ok: boolean }> {
+  requests: JoinRequestRecord[],
+  currentCount?: number
+): Promise<{ ok: boolean; accepted: number; skippedFull: number }> {
+  const count =
+    typeof currentCount === 'number' && Number.isFinite(currentCount)
+      ? currentCount
+      : await fetchActiveParticipantCount(meetingId);
+  const availableSlots = Math.max(0, MAX_MEETING_PARTICIPANTS - count);
+  const toAccept = requests.slice(0, availableSlots);
+  const skippedFull = Math.max(0, requests.length - toAccept.length);
+
   await Promise.all(
-    requests.map((r) =>
-      decideJoinRequest(meetingId, r.studentId, 'accepted', {
-        name: r.studentName,
-        email: r.studentEmail,
-      })
+    toAccept.map((r) =>
+      decideJoinRequest(
+        meetingId,
+        r.studentId,
+        'accepted',
+        {
+          name: r.studentName,
+          email: r.studentEmail,
+        },
+        r.id
+      )
     )
   );
-  return { ok: true };
+  return { ok: true, accepted: toAccept.length, skippedFull };
 }
 
 export function subscribeJoinRequestsRealtime(
@@ -1181,6 +1696,10 @@ export async function fetchMeetingJoinToken(meetingId: string) {
     role: 'admin' | 'student';
   }>(`/api/meetings/${encodeURIComponent(meetingId)}/join-token`, {
     method: 'POST',
+    body: JSON.stringify({
+      deviceId: getClientDeviceId(),
+      deviceInfo: getFormattedClientDeviceInfo(),
+    }),
   });
 }
 
@@ -1270,7 +1789,10 @@ export async function endMeetingApi(meetingId: string) {
   const apiRes = await meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/end`, {
     method: 'POST',
   });
-  if (apiRes.ok) return apiRes;
+  if (apiRes.ok) {
+    void clearMeetingActiveSessions(meetingId);
+    return apiRes;
+  }
 
   if (!supabase) return apiRes;
   const allowed = await isCurrentUserAdminOrMeetingCreator(meetingId);
@@ -1287,6 +1809,7 @@ export async function endMeetingApi(meetingId: string) {
       error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not end meeting.'),
     };
   }
+  await clearMeetingActiveSessions(meetingId);
   return { ok: true, data: { status: 'ended' } };
 }
 
@@ -1400,6 +1923,8 @@ export async function fetchParticipants(meetingId: string): Promise<MeetingParti
       userId: String(row.user_id),
       studentName: String(row.student_name || 'Student'),
       studentEmail: String(row.student_email || ''),
+      deviceId: typeof row.device_id === 'string' ? row.device_id : '',
+      deviceInfo: typeof row.device_info === 'string' ? row.device_info : '',
       status: String(row.status || 'lobby') as ParticipantStatus,
       micMuted: row.mic_muted !== false,
       videoOff: row.video_off === true,
@@ -1439,7 +1964,7 @@ export async function fetchAttendanceRecords(meetingId?: string): Promise<Attend
   if (!supabase) return [];
   let q = supabase
     .from('attendance')
-    .select('id, meeting_id, user_id, student_name, student_email, status, joined_at, left_at, duration_seconds')
+    .select('*')
     .order('joined_at', { ascending: false });
   if (meetingId) q = q.eq('meeting_id', meetingId);
   const { data, error } = await q;
@@ -1452,6 +1977,8 @@ export async function fetchAttendanceRecords(meetingId?: string): Promise<Attend
       userId: String(row.user_id),
       studentName: String(row.student_name || 'Student'),
       studentEmail: String(row.student_email || ''),
+      deviceId: typeof row.device_id === 'string' ? row.device_id : '',
+      deviceInfo: typeof row.device_info === 'string' ? row.device_info : '',
       status: (row.status === 'left' || row.status === 'removed' ? row.status : 'present'),
       joinedAt: String(row.joined_at || ''),
       leftAt: typeof row.left_at === 'string' ? row.left_at : null,
@@ -1681,6 +2208,49 @@ export function subscribeMeetingRoomRealtime(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'attendance', filter: `meeting_id=eq.${meetingId}` },
       () => handlers.onAttendanceChange?.()
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(ch);
+  };
+}
+
+export function subscribeMeetingSecurityAlerts(
+  meetingId: string,
+  onAlert: (alert: MeetingAuditLogRecord) => void
+): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+  const ch = client
+    .channel(`meeting-security-alerts-${meetingId}-${Math.random().toString(36).slice(2)}`)
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'meeting_audit_logs' },
+      (payload) => {
+        const row = (payload.new || {}) as Record<string, unknown>;
+        const action = String(row.action || '');
+        if (action !== 'account_sharing_detected' && action !== 'duplicate_entry_blocked') {
+          return;
+        }
+        const rowMeetingId = typeof row.meeting_id === 'string' ? row.meeting_id : null;
+        if (rowMeetingId && rowMeetingId !== meetingId) {
+          return;
+        }
+        onAlert({
+          id: String(row.id || `${Date.now()}`),
+          meetingId: rowMeetingId,
+          actorRole: String(row.actor_role || 'student'),
+          actorName: String(row.actor_name || 'Student'),
+          action,
+          targetUserId: typeof row.target_user_id === 'string' ? row.target_user_id : null,
+          details: (row.details && typeof row.details === 'object' ? row.details : {}) as Record<
+            string,
+            unknown
+          >,
+          createdAt: String(row.created_at || new Date().toISOString()),
+        });
+      }
     )
     .subscribe();
 

@@ -1436,6 +1436,19 @@ export async function loginAccount(
     const resolvedLicenseStatus: 'awaiting' | 'activated' =
       studentProfile.license_status === 'activated' ? 'activated' : 'awaiting';
 
+    // Enforce single-device concurrent login lock (blocks second device within 60 min)
+    const { claimActiveDeviceSession, CONCURRENT_LOGIN_ERROR } = await import('./activeSession');
+    const sessionLock = await claimActiveDeviceSession();
+    if (sessionLock.blocked) {
+      await client.auth.signOut();
+      clearSession();
+      clearAllPortalCaches();
+      return {
+        ok: false,
+        message: sessionLock.message || CONCURRENT_LOGIN_ERROR,
+      };
+    }
+
     const effectiveStudent: StudentProfile = {
       ...studentProfile,
       is_blocked: false,
@@ -2386,6 +2399,12 @@ export async function completePasswordResetUpdate(
 }
 
 export async function logoutAccount(): Promise<void> {
+  try {
+    const { releaseActiveDeviceSession } = await import('./activeSession');
+    await releaseActiveDeviceSession();
+  } catch {
+    // Ignore session cleanup errors
+  }
   await recordStudentLogoutTracking();
   clearSession();
   clearCachedPdfUrl();
