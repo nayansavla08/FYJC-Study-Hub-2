@@ -126,7 +126,95 @@ function restAuth(fallbackToken: string) {
   return { key: env.anonKey, bearer: fallbackToken };
 }
 
-async function verifyMeetingCaller(req: Request): Promise<VerifiedMeetingUser | null> {
+function normalizeRoleString(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g, '_') : '';
+}
+
+function isProfileAdminRow(
+  p: Record<string, unknown> | null | undefined,
+  authEmail: string
+): { isAdmin: boolean; isSuperAdmin: boolean } {
+  const configuredAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const normalizedAuthEmail = authEmail.trim().toLowerCase();
+  const envEmailMatch =
+    Boolean(configuredAdminEmail) &&
+    Boolean(normalizedAuthEmail) &&
+    normalizedAuthEmail === configuredAdminEmail;
+
+  if (!p) {
+    return { isAdmin: envEmailMatch, isSuperAdmin: envEmailMatch };
+  }
+
+  const roleRaw = normalizeRoleString(p.role);
+  const isSuperAdminFlag = p.is_super_admin === true || roleRaw === 'super_admin' || roleRaw === 'superadmin';
+  const isAdminFlag =
+    p.is_admin === true ||
+    isSuperAdminFlag ||
+    roleRaw === 'admin' ||
+    envEmailMatch;
+
+  return { isAdmin: isAdminFlag, isSuperAdmin: isSuperAdminFlag || envEmailMatch };
+}
+
+function extractDisplayName(
+  p: Record<string, unknown> | null | undefined,
+  authUser: { email?: string; user_metadata?: Record<string, unknown> },
+  isAdmin: boolean
+): string {
+  const first = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+  const last = typeof p?.surname === 'string' ? p.surname.trim() : '';
+  const combined = [first, last].filter(Boolean).join(' ').trim();
+  if (combined) return combined;
+  if (typeof p?.full_name === 'string' && p.full_name.trim()) return p.full_name.trim();
+  if (typeof p?.name === 'string' && p.name.trim()) return p.name.trim();
+  const metaFull = typeof authUser.user_metadata?.full_name === 'string' ? authUser.user_metadata.full_name.trim() : '';
+  if (metaFull) return metaFull;
+  const metaName = typeof authUser.user_metadata?.name === 'string' ? authUser.user_metadata.name.trim() : '';
+  if (metaName) return metaName;
+  if (authUser.email) return authUser.email.split('@')[0];
+  return isAdmin ? 'Teacher / Admin' : 'Student';
+}
+
+async function fetchProfileRowForServerUser(
+  env: { url: string; anonKey: string; serviceKey: string },
+  bearerToken: string,
+  userId: string,
+  userEmail: string
+): Promise<Record<string, unknown> | null> {
+  const auth = env.serviceKey
+    ? { key: env.serviceKey, bearer: env.serviceKey }
+    : { key: env.anonKey, bearer: bearerToken };
+
+  // 1. Always use select=* so missing/renamed optional columns (e.g. full_name, is_admin) never trigger 400
+  const byIdRes = await fetch(
+    `${env.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=*&limit=1`,
+    { headers: { apikey: auth.key, Authorization: `Bearer ${auth.bearer}` } }
+  );
+  if (byIdRes.ok) {
+    const rows = (await byIdRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+    if (rows[0]) return rows[0];
+  }
+
+  // 2. Fallback lookup by verified email (matches client fetchVerifiedProfileRow behavior)
+  if (userEmail) {
+    const byEmailRes = await fetch(
+      `${env.url}/rest/v1/profiles?email=ilike.${encodeURIComponent(userEmail)}&select=*&limit=1`,
+      { headers: { apikey: auth.key, Authorization: `Bearer ${auth.bearer}` } }
+    );
+    if (byEmailRes.ok) {
+      const rows = (await byEmailRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      const matched = rows[0];
+      const rowEmail = typeof matched?.email === 'string' ? matched.email.trim().toLowerCase() : '';
+      if (matched && rowEmail === userEmail.trim().toLowerCase()) {
+        return matched;
+      }
+    }
+  }
+
+  return null;
+}
+
+async function verifyAuthenticatedUser(req: Request): Promise<VerifiedMeetingUser | null> {
   const env = getSupabaseEnv();
   if (!env.configured) return null;
   const token = getBearer(req);
@@ -140,65 +228,71 @@ async function verifyMeetingCaller(req: Request): Promise<VerifiedMeetingUser | 
       },
     });
     if (!authRes.ok) return null;
-    const authUser = (await authRes.json()) as { id?: string; email?: string };
-    if (!authUser?.id || typeof authUser.id !== 'string') return null;
-
-    const profRes = await fetch(
-      `${env.url}/rest/v1/profiles?id=eq.${encodeURIComponent(
-        authUser.id
-      )}&select=id,email,first_name,surname,full_name,role,approval_status,is_blocked,license_status&limit=1`,
-      {
-        headers: {
-          apikey: env.anonKey,
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
-    if (!profRes.ok) return null;
-    const rows = (await profRes.json()) as Array<{
+    const authUser = (await authRes.json()) as {
       id?: string;
       email?: string;
-      first_name?: string;
-      surname?: string;
-      full_name?: string;
-      role?: string;
-      approval_status?: string;
-      is_blocked?: boolean;
-      license_status?: string;
-    }>;
-    const p = rows?.[0];
-    if (!p) return null;
+      user_metadata?: Record<string, unknown>;
+    };
+    if (!authUser?.id || typeof authUser.id !== 'string') return null;
 
-    const roleRaw = (p.role || '').trim().toLowerCase();
-    const isAdmin = roleRaw === 'admin' || roleRaw === 'super_admin';
-    const statusRaw = (p.approval_status || '').trim().toLowerCase();
-    const licRaw = (p.license_status || '').trim().toLowerCase();
-    const isBlocked = Boolean(p.is_blocked);
+    const authEmail = (authUser.email || '').trim().toLowerCase();
+    const p = await fetchProfileRowForServerUser(env, token, authUser.id, authEmail);
+    const { isAdmin, isSuperAdmin } = isProfileAdminRow(p, authEmail);
+
+    const roleRaw = normalizeRoleString(p?.role);
+    const statusRaw = typeof p?.approval_status === 'string' ? p.approval_status.trim().toLowerCase() : '';
+    const licRaw = typeof p?.license_status === 'string' ? p.license_status.trim().toLowerCase() : '';
+    const isBlocked = Boolean(p?.is_blocked);
     const isApprovedActiveStudent =
+      !isAdmin &&
       roleRaw === 'student' &&
       statusRaw === 'approved' &&
       !isBlocked &&
       licRaw !== 'deactivated' &&
       licRaw !== 'awaiting';
 
-    if (!isAdmin && !isApprovedActiveStudent) return null;
-
-    const combinedName = [p.first_name, p.surname]
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      .join(' ')
-      .trim();
+    const profileEmail = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
 
     return {
       id: authUser.id,
-      email: (p.email || authUser.email || '').trim().toLowerCase(),
-      name: combinedName || (p.full_name || '').trim() || (isAdmin ? 'Teacher / Admin' : 'Student'),
-      role: isAdmin ? (roleRaw === 'super_admin' ? 'super_admin' : 'admin') : 'student',
+      email: profileEmail || authEmail,
+      name: extractDisplayName(p, authUser, isAdmin),
+      role: isAdmin ? (isSuperAdmin ? 'super_admin' : 'admin') : 'student',
       isAdmin,
       isApprovedActiveStudent,
       bearerToken: token,
     };
   } catch {
     return null;
+  }
+}
+
+async function verifyMeetingCaller(req: Request): Promise<VerifiedMeetingUser | null> {
+  const user = await verifyAuthenticatedUser(req);
+  if (!user) return null;
+  if (!user.isAdmin && !user.isApprovedActiveStudent) return null;
+  return user;
+}
+
+async function isMeetingCreator(
+  env: { url: string; anonKey: string; serviceKey: string },
+  bearerToken: string,
+  meetingId: string,
+  userId: string
+): Promise<boolean> {
+  const auth = env.serviceKey
+    ? { key: env.serviceKey, bearer: env.serviceKey }
+    : { key: env.anonKey, bearer: bearerToken };
+  try {
+    const res = await fetch(
+      `${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}&select=id,created_by&limit=1`,
+      { headers: { apikey: auth.key, Authorization: `Bearer ${auth.bearer}` } }
+    );
+    if (!res.ok) return false;
+    const rows = (await res.json().catch(() => [])) as Array<{ created_by?: string | null }>;
+    return Boolean(rows[0]?.created_by && rows[0].created_by === userId);
+  } catch {
+    return false;
   }
 }
 
@@ -863,50 +957,77 @@ export function registerMeetingRoutes(app: Express): void {
     }
   });
 
-  // Admin: Start meeting
+  // Admin or Meeting Creator: Start meeting
   app.post('/api/meetings/:id/start', async (req: Request, res: Response) => {
     const meetingId = req.params.id;
     if (!isValidUuid(meetingId)) {
       res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
       return;
     }
-    const admin = await verifyMeetingCaller(req);
-    if (!admin || !admin.isAdmin) {
-      res.status(403).json({ ok: false, error: 'Admin access required.' });
+    const caller = await verifyAuthenticatedUser(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
       return;
     }
     const env = getSupabaseEnv();
+    const creatorAllowed = caller.isAdmin
+      ? true
+      : await isMeetingCreator(env, caller.bearerToken, meetingId, caller.id);
+    if (!caller.isAdmin && !creatorAllowed) {
+      res.status(403).json({ ok: false, error: 'Admin access required.' });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
+    const auth = restAuth(caller.bearerToken);
     try {
-      await fetch(`${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}`, {
+      const patchRes = await fetch(`${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}`, {
         method: 'PATCH',
-        headers: supabaseHeaders(env.anonKey, admin.bearerToken),
+        headers: supabaseHeaders(auth.key, auth.bearer, { Prefer: 'return=representation' }),
         body: JSON.stringify({
           status: 'live',
           started_at: nowIso,
           updated_at: nowIso,
         }),
       });
-      await writeAuditLog(admin, meetingId, 'meeting_started');
+      if (!patchRes.ok) {
+        const errText = await patchRes.text().catch(() => '');
+        res.status(patchRes.status || 500).json({
+          ok: false,
+          error: errText ? 'Unable to start meeting in database.' : 'Could not start meeting.',
+        });
+        return;
+      }
+      await writeAuditLog(caller, meetingId, 'meeting_started', null, {
+        viaCreatorFallback: !caller.isAdmin && creatorAllowed,
+      });
       res.json({ ok: true, status: 'live' });
     } catch {
       res.status(500).json({ ok: false, error: 'Could not start meeting.' });
     }
   });
 
-  // Admin: End meeting for ALL
+  // Admin or Meeting Creator: End meeting for ALL
   app.post('/api/meetings/:id/end', async (req: Request, res: Response) => {
     const meetingId = req.params.id;
     if (!isValidUuid(meetingId)) {
       res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
       return;
     }
-    const admin = await verifyMeetingCaller(req);
-    if (!admin || !admin.isAdmin) {
-      res.status(403).json({ ok: false, error: 'Admin access required.' });
+    const caller = await verifyAuthenticatedUser(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
       return;
     }
     const env = getSupabaseEnv();
+    const creatorAllowed = caller.isAdmin
+      ? true
+      : await isMeetingCreator(env, caller.bearerToken, meetingId, caller.id);
+    if (!caller.isAdmin && !creatorAllowed) {
+      res.status(403).json({ ok: false, error: 'Admin access required.' });
+      return;
+    }
+    const admin = caller;
     const nowIso = new Date().toISOString();
 
     for (const k of ephemeralJoinTokens.keys()) {

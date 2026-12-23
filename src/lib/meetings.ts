@@ -26,6 +26,7 @@ export interface MeetingRecord {
   roomName: string;
   startedAt: string | null;
   endedAt: string | null;
+  createdBy: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -217,8 +218,12 @@ export function isMeetingSchemaMissingError(err: { message?: string; code?: stri
 async function getBearerToken(): Promise<string> {
   if (!supabase) return '';
   try {
-    const { data } = await supabase.auth.getSession();
-    return data.session?.access_token || '';
+    const { data, error } = await supabase.auth.getSession();
+    if (!error && data.session?.access_token) {
+      return data.session.access_token;
+    }
+    const refreshed = await supabase.auth.refreshSession();
+    return refreshed.data.session?.access_token || '';
   } catch {
     return '';
   }
@@ -385,6 +390,7 @@ function mapMeetingRow(row: Record<string, unknown>): MeetingRecord {
     roomName: String(row.room_name || ''),
     startedAt: typeof row.started_at === 'string' ? row.started_at : null,
     endedAt: typeof row.ended_at === 'string' ? row.ended_at : null,
+    createdBy: typeof row.created_by === 'string' ? row.created_by : null,
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
@@ -655,16 +661,104 @@ export async function leaveMeetingApi(meetingId: string) {
   });
 }
 
+async function isCurrentUserAdminOrMeetingCreator(meetingId: string): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data: userData } = await supabase.auth.getUser();
+    const user = userData.user;
+    if (!user) return false;
+
+    const email = (user.email || '').trim().toLowerCase();
+    // Always fetch latest profile row from Supabase (no cache)
+    const { data: byId } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    let profileRow = byId as Record<string, unknown> | null;
+    if (!profileRow && email) {
+      const { data: byEmail } = await supabase
+        .from('profiles')
+        .select('*')
+        .ilike('email', email)
+        .maybeSingle();
+      profileRow = byEmail as Record<string, unknown> | null;
+    }
+
+    if (profileRow) {
+      const roleNorm = String(profileRow.role || '').trim().toLowerCase().replace(/\s+/g, '_');
+      if (
+        roleNorm === 'admin' ||
+        roleNorm === 'super_admin' ||
+        roleNorm === 'superadmin' ||
+        profileRow.is_admin === true ||
+        profileRow.is_super_admin === true
+      ) {
+        return true;
+      }
+    }
+
+    // Meeting creator fallback
+    const { data: meetingRow } = await supabase
+      .from('meetings')
+      .select('created_by')
+      .eq('id', meetingId)
+      .maybeSingle();
+    return Boolean(meetingRow && (meetingRow as { created_by?: string | null }).created_by === user.id);
+  } catch {
+    return false;
+  }
+}
+
 export async function startMeetingApi(meetingId: string) {
-  return meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/start`, {
+  const apiRes = await meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/start`, {
     method: 'POST',
   });
+  if (apiRes.ok) return apiRes;
+
+  // Fallback to direct RLS-protected Supabase update when API route is unavailable (e.g. static Vercel)
+  // or when caller is verified Admin / meeting creator in fresh Supabase profiles data
+  if (!supabase) return apiRes;
+  const allowed = await isCurrentUserAdminOrMeetingCreator(meetingId);
+  if (!allowed) return apiRes;
+
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('meetings')
+    .update({ status: 'live', started_at: nowIso, updated_at: nowIso })
+    .eq('id', meetingId);
+  if (error) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not start meeting.'),
+    };
+  }
+  return { ok: true, data: { status: 'live' } };
 }
 
 export async function endMeetingApi(meetingId: string) {
-  return meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/end`, {
+  const apiRes = await meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/end`, {
     method: 'POST',
   });
+  if (apiRes.ok) return apiRes;
+
+  if (!supabase) return apiRes;
+  const allowed = await isCurrentUserAdminOrMeetingCreator(meetingId);
+  if (!allowed) return apiRes;
+
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('meetings')
+    .update({ status: 'ended', is_recording: false, ended_at: nowIso, updated_at: nowIso })
+    .eq('id', meetingId);
+  if (error) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not end meeting.'),
+    };
+  }
+  return { ok: true, data: { status: 'ended' } };
 }
 
 export async function sendMeetingControl(

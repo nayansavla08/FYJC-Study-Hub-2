@@ -29,7 +29,11 @@ as $$
     select 1
     from public.profiles p
     where p.id = auth.uid()
-      and lower(coalesce(p.role, '')) in ('admin', 'super_admin')
+      and (
+        lower(replace(coalesce(p.role, ''), ' ', '_')) in ('admin', 'super_admin', 'superadmin')
+        or coalesce((to_jsonb(p)->>'is_admin')::boolean, false) = true
+        or coalesce((to_jsonb(p)->>'is_super_admin')::boolean, false) = true
+      )
   );
 $$;
 
@@ -381,6 +385,12 @@ create policy "Admins manage meetings"
   on public.meetings for all to authenticated
   using (public.is_meeting_admin())
   with check (public.is_meeting_admin());
+
+drop policy if exists "Creators update own meetings" on public.meetings;
+create policy "Creators update own meetings"
+  on public.meetings for update to authenticated
+  using (created_by = auth.uid())
+  with check (created_by = auth.uid());
 
 drop policy if exists "Students read published meetings" on public.meetings;
 create policy "Students read published meetings"
