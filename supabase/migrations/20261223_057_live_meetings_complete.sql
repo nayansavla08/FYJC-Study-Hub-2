@@ -48,10 +48,14 @@ as $$
     select 1
     from public.profiles p
     where p.id = auth.uid()
-      and lower(coalesce(p.role, '')) = 'student'
-      and lower(coalesce(p.approval_status, '')) = 'approved'
+      and lower(coalesce(nullif(btrim(p.role), ''), 'student')) = 'student'
       and coalesce(p.is_blocked, false) = false
-      and lower(coalesce(p.license_status, 'activated')) not in ('deactivated', 'awaiting')
+      and lower(coalesce(p.license_status, '')) <> 'deactivated'
+      and lower(coalesce(p.approval_status, '')) not in ('pending', 'rejected')
+      and (
+        lower(coalesce(p.approval_status, '')) = 'approved'
+        or lower(coalesce(p.license_status, '')) = 'activated'
+      )
   );
 $$;
 

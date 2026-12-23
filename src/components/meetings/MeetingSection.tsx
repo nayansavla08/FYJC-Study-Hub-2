@@ -27,9 +27,10 @@ import ConfirmDeleteModal from '../ConfirmDeleteModal';
 import LiveMeetingRoom from './LiveMeetingRoom';
 import SecureRecordingPlayer from './SecureRecordingPlayer';
 import {
-  approveMeetingStudent,
+  acceptAllJoinRequests,
   computeEffectiveMeetingStatus,
   createMeeting,
+  decideJoinRequest,
   deleteMeeting,
   deleteMeetingInstruction,
   deleteRecording,
@@ -40,21 +41,24 @@ import {
   fetchMeetingInstructions,
   fetchMeetings,
   fetchMeetingSettings,
+  fetchOwnJoinRequestStatus,
   fetchParticipants,
+  fetchPendingJoinRequests,
   fetchRecordings,
   formatElapsedTimer,
   formatMeetingDate,
   formatMeetingTime,
   playAdminChime,
-  rejectMeetingStudent,
-  requestJoinMeeting,
   saveMeetingInstruction,
   saveMeetingSettings,
+  sendStudentJoinRequest,
   startMeetingApi,
+  subscribeJoinRequestsRealtime,
   subscribeMeetingRoomRealtime,
   toggleRecordingPublished,
   updateMeeting,
   type AttendanceRecord,
+  type JoinRequestRecord,
   type MeetingAuditLogRecord,
   type MeetingInstructionRecord,
   type MeetingParticipantRecord,
@@ -130,6 +134,7 @@ export default function MeetingSection({
   // Admin Stats & Lobby selection
   const [selectedStatsMeetingId, setSelectedStatsMeetingId] = useState<string>('');
   const [statsParticipants, setStatsParticipants] = useState<MeetingParticipantRecord[]>([]);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequestRecord[]>([]);
 
   // Active Room & Student Waiting Lobby
   const [activeRoomMeeting, setActiveRoomMeeting] = useState<MeetingRecord | null>(null);
@@ -211,59 +216,76 @@ export default function MeetingSection({
     };
   }, [loadAll]);
 
-  // Admin: load live lobby & participants for selected stats meeting
+  // Admin: load live join requests & participants for selected stats meeting
   useEffect(() => {
     if (!isAdmin || !selectedStatsMeetingId) {
       setStatsParticipants([]);
+      setPendingJoinRequests([]);
       return;
     }
     const refresh = () => {
-      void fetchParticipants(selectedStatsMeetingId).then((list) => {
-        setStatsParticipants((prev) => {
-          const prevLobby = new Set(prev.filter((p) => p.status === 'lobby').map((p) => p.userId));
-          const hasNew = list.some((p) => p.status === 'lobby' && !prevLobby.has(p.userId));
-          if (hasNew && prev.length > 0) playAdminChime('join');
-          return list;
+      void fetchParticipants(selectedStatsMeetingId).then(setStatsParticipants);
+      void fetchPendingJoinRequests(selectedStatsMeetingId).then((reqs) => {
+        setPendingJoinRequests((prev) => {
+          const prevIds = new Set(prev.map((r) => r.studentId));
+          const hasNew = reqs.some((r) => !prevIds.has(r.studentId));
+          if (hasNew && prevIds.size >= 0 && reqs.length > prev.length) {
+            playAdminChime('join');
+          }
+          return reqs;
         });
       });
     };
     refresh();
-    const unsub = subscribeMeetingRoomRealtime(selectedStatsMeetingId, {
+    const poll = window.setInterval(refresh, 3000);
+    const unsubRoom = subscribeMeetingRoomRealtime(selectedStatsMeetingId, {
       onParticipantsChange: refresh,
       onAttendanceChange: () => void fetchAttendanceRecords().then(setAttendance),
     });
-    return unsub;
+    const unsubJr = subscribeJoinRequestsRealtime(selectedStatsMeetingId, refresh);
+    return () => {
+      window.clearInterval(poll);
+      unsubRoom();
+      unsubJr();
+    };
   }, [isAdmin, selectedStatsMeetingId]);
 
-  // Student Lobby Realtime Listener (auto enters when Admin approves!)
+  // Student Waiting Room Realtime Listener (auto enters immediately when Admin accepts!)
   useEffect(() => {
-    if (isAdmin || !lobbyMeeting || !supabase) return;
+    if (isAdmin || !lobbyMeeting) return;
     let active = true;
     const checkStatus = async () => {
-      if (!supabase || !active) return;
-      const { data } = await supabase
-        .from('meeting_participants')
-        .select('status')
-        .eq('meeting_id', lobbyMeeting.id)
-        .eq('user_id', userId)
-        .maybeSingle();
-      if (!active || !data) return;
-      const st = (data as { status?: ParticipantStatus }).status;
-      if (st === 'approved' || st === 'joined') {
-        setLobbyStatus(st);
+      if (!active) return;
+      const st = await fetchOwnJoinRequestStatus(lobbyMeeting.id, userId);
+      if (!active) return;
+      if (st === 'accepted') {
+        setLobbyStatus('approved');
         setActiveRoomMeeting(lobbyMeeting);
         setLobbyMeeting(null);
+        setLobbyMessage(null);
       } else if (st === 'rejected') {
         setLobbyStatus('rejected');
-        setLobbyMessage('Admin has not approved your request');
+        setLobbyMessage('Admin declined your request');
       } else if (st === 'kicked') {
         setLobbyStatus('kicked');
         setLobbyMessage('You were removed from the meeting by Admin');
+      } else {
+        // Keep waiting and softly ensure request row exists if network previously dropped
+        setLobbyStatus((prev) => (prev === 'rejected' || prev === 'kicked' ? prev : 'lobby'));
+        if (!st) {
+          void sendStudentJoinRequest(lobbyMeeting.id, {
+            id: userId,
+            name: userName,
+            email: userEmail,
+          });
+        }
       }
     };
 
-    const poll = window.setInterval(() => void checkStatus(), 3000);
-    const unsub = subscribeMeetingRoomRealtime(lobbyMeeting.id, {
+    void checkStatus();
+    const poll = window.setInterval(() => void checkStatus(), 2500);
+    const unsubJr = subscribeJoinRequestsRealtime(lobbyMeeting.id, () => void checkStatus());
+    const unsubRoom = subscribeMeetingRoomRealtime(lobbyMeeting.id, {
       onParticipantsChange: () => void checkStatus(),
       onMeetingChange: () => {
         void fetchMeetings().then((res) => {
@@ -271,6 +293,7 @@ export default function MeetingSection({
           if (updated && updated.status === 'ended') {
             setLobbyMeeting(null);
             setLobbyStatus(null);
+            setLobbyMessage(null);
             notify('err', 'This meeting has ended.');
           }
         });
@@ -279,9 +302,10 @@ export default function MeetingSection({
     return () => {
       active = false;
       window.clearInterval(poll);
-      unsub();
+      unsubJr();
+      unsubRoom();
     };
-  }, [isAdmin, lobbyMeeting, userId, notify]);
+  }, [isAdmin, lobbyMeeting, userId, userName, userEmail, notify]);
 
   // Admin handlers
   const handleTogglePublishTab = async () => {
@@ -357,20 +381,33 @@ export default function MeetingSection({
   };
 
   const handleStudentRequestJoin = async (m: MeetingRecord) => {
+    // Always show the Waiting Room immediately — NEVER show "Request failed."
     setJoiningMeetingId(m.id);
-    setLobbyMessage(null);
-    const res = await requestJoinMeeting(m.id);
+    setLobbyMeeting(m);
+    setLobbyStatus('lobby');
+    setLobbyMessage('Request sent to Admin... Waiting for approval');
+
+    const res = await sendStudentJoinRequest(m.id, {
+      id: userId,
+      name: userName,
+      email: userEmail,
+    });
     setJoiningMeetingId(null);
-    if (!res.ok || !res.data) {
-      notify('err', res.error || 'Unable to send join request.');
-      return;
-    }
-    if (res.data.status === 'approved' || res.data.status === 'joined') {
+
+    if (res.status === 'accepted') {
+      setLobbyMeeting(null);
+      setLobbyStatus('approved');
+      setLobbyMessage(null);
       setActiveRoomMeeting(m);
       return;
     }
-    setLobbyMeeting(m);
-    setLobbyStatus(res.data.status);
+    if (res.status === 'rejected') {
+      setLobbyStatus('rejected');
+      setLobbyMessage('Admin declined your request');
+      return;
+    }
+    setLobbyStatus('lobby');
+    setLobbyMessage('Request sent to Admin... Waiting for approval');
   };
 
   const handleSubmitInstruction = async (e: React.FormEvent) => {
@@ -447,14 +484,21 @@ export default function MeetingSection({
         <div className="max-w-md space-y-1.5">
           <h2 className="text-xl font-semibold">
             {lobbyStatus === 'rejected'
-              ? 'Admin has not approved your request'
+              ? 'Admin declined your request'
               : lobbyStatus === 'kicked'
               ? 'You were removed from the meeting by Admin'
-              : 'Waiting for Admin Approval...'}
+              : 'Request sent to Admin... Waiting for approval'}
           </h2>
           <p className="text-sm text-slate-400">
-            {lobbyMessage || `${lobbyMeeting.title} · ${lobbyMeeting.subject}`}
+            {lobbyStatus === 'rejected'
+              ? 'Please contact your teacher if you need access to this session.'
+              : `${lobbyMeeting.title} · ${lobbyMeeting.subject}`}
           </p>
+          {lobbyStatus !== 'rejected' && lobbyStatus !== 'kicked' && (
+            <p className="text-xs text-sky-300/80 pt-1">
+              You will join the live video class automatically as soon as Admin accepts.
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -1116,54 +1160,93 @@ export default function MeetingSection({
                 ))}
               </div>
 
-              {/* Lobby Queue */}
-              {statsParticipants.some((p) => p.status === 'lobby') && (
+              {/* Pending Join Requests Queue */}
+              {pendingJoinRequests.length > 0 && (
                 <div className="rounded-xl border border-amber-400/50 bg-amber-50/70 dark:bg-amber-950/20 p-4 space-y-2.5">
-                  <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
-                    Waiting Lobby Requests
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                      Pending Join Requests ({pendingJoinRequests.length})
+                    </h3>
+                    {pendingJoinRequests.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void acceptAllJoinRequests(
+                            selectedStatsMeetingId,
+                            pendingJoinRequests
+                          ).then(() => {
+                            void fetchPendingJoinRequests(selectedStatsMeetingId).then(
+                              setPendingJoinRequests
+                            );
+                            void fetchParticipants(selectedStatsMeetingId).then(
+                              setStatsParticipants
+                            );
+                          })
+                        }
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Accept All ({pendingJoinRequests.length})
+                      </button>
+                    )}
+                  </div>
                   <div className="space-y-2">
-                    {statsParticipants
-                      .filter((p) => p.status === 'lobby')
-                      .map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#11183C] rounded-lg px-3 py-2 border border-amber-200 dark:border-amber-800/50"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-[#0F172A] dark:text-white">
-                              {p.studentName}
-                            </div>
-                            <div className="text-xs text-slate-500">{p.studentEmail}</div>
+                    {pendingJoinRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#11183C] rounded-lg px-3 py-2 border border-amber-200 dark:border-amber-800/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#0F172A] dark:text-white">
+                            {req.studentName}
                           </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void approveMeetingStudent(p.meetingId, p.userId).then(() =>
-                                  void fetchParticipants(selectedStatsMeetingId).then(setStatsParticipants)
-                                )
-                              }
-                              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Accept</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void rejectMeetingStudent(p.meetingId, p.userId).then(() =>
-                                  void fetchParticipants(selectedStatsMeetingId).then(setStatsParticipants)
-                                )
-                              }
-                              className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                              <span>Reject</span>
-                            </button>
-                          </div>
+                          {req.studentEmail && (
+                            <div className="text-xs text-slate-500">{req.studentEmail}</div>
+                          )}
                         </div>
-                      ))}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void decideJoinRequest(req.meetingId, req.studentId, 'accepted', {
+                                name: req.studentName,
+                                email: req.studentEmail,
+                              }).then(() => {
+                                void fetchPendingJoinRequests(selectedStatsMeetingId).then(
+                                  setPendingJoinRequests
+                                );
+                                void fetchParticipants(selectedStatsMeetingId).then(
+                                  setStatsParticipants
+                                );
+                              })
+                            }
+                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Accept</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void decideJoinRequest(req.meetingId, req.studentId, 'rejected', {
+                                name: req.studentName,
+                                email: req.studentEmail,
+                              }).then(() => {
+                                void fetchPendingJoinRequests(selectedStatsMeetingId).then(
+                                  setPendingJoinRequests
+                                );
+                                void fetchParticipants(selectedStatsMeetingId).then(
+                                  setStatsParticipants
+                                );
+                              })
+                            }
+                            className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

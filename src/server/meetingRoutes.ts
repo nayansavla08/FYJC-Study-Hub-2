@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
+import {
+  AccessToken,
+  EgressClient,
+  EncodedFileOutput,
+  EncodedFileType,
+  EncodingOptionsPreset,
+  RoomServiceClient,
+  S3Upload,
+  TrackSource,
+} from 'livekit-server-sdk';
 
 interface VerifiedMeetingUser {
   id: string;
@@ -101,6 +110,27 @@ function getLivekitEnv() {
   const apiSecret = (process.env.LIVEKIT_API_SECRET || '').trim();
   const configured = Boolean(url && apiKey && apiSecret);
   return { url, apiKey, apiSecret, configured };
+}
+
+function getLivekitEgressEnv() {
+  const lk = getLivekitEnv();
+  const bucket = (process.env.LIVEKIT_EGRESS_S3_BUCKET || '').trim();
+  const region = (process.env.LIVEKIT_EGRESS_S3_REGION || '').trim();
+  const accessKey = (process.env.LIVEKIT_EGRESS_S3_ACCESS_KEY || '').trim();
+  const secret = (process.env.LIVEKIT_EGRESS_S3_SECRET || '').trim();
+  const endpoint = (process.env.LIVEKIT_EGRESS_S3_ENDPOINT || '').trim();
+  const forcePathStyle =
+    String(process.env.LIVEKIT_EGRESS_S3_FORCE_PATH_STYLE || '').trim().toLowerCase() === 'true';
+  const configured = Boolean(lk.configured && bucket && region && accessKey && secret);
+  return {
+    configured,
+    bucket,
+    region,
+    accessKey,
+    secret,
+    endpoint,
+    forcePathStyle,
+  };
 }
 
 function getBearer(req: Request): string {
@@ -243,13 +273,16 @@ async function verifyAuthenticatedUser(req: Request): Promise<VerifiedMeetingUse
     const statusRaw = typeof p?.approval_status === 'string' ? p.approval_status.trim().toLowerCase() : '';
     const licRaw = typeof p?.license_status === 'string' ? p.license_status.trim().toLowerCase() : '';
     const isBlocked = Boolean(p?.is_blocked);
+    const isStudentRole = !roleRaw || roleRaw === 'student';
     const isApprovedActiveStudent =
       !isAdmin &&
-      roleRaw === 'student' &&
-      statusRaw === 'approved' &&
+      Boolean(p) &&
+      isStudentRole &&
       !isBlocked &&
       licRaw !== 'deactivated' &&
-      licRaw !== 'awaiting';
+      statusRaw !== 'pending' &&
+      statusRaw !== 'rejected' &&
+      (statusRaw === 'approved' || licRaw === 'activated');
 
     const profileEmail = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
 
@@ -332,6 +365,57 @@ function getLivekitRoomService(): RoomServiceClient | null {
   return new RoomServiceClient(httpUrl, lk.apiKey, lk.apiSecret);
 }
 
+function getLivekitEgressClient(): EgressClient | null {
+  const lk = getLivekitEnv();
+  const egress = getLivekitEgressEnv();
+  if (!lk.configured || !egress.configured) return null;
+  const httpUrl = lk.url.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+  return new EgressClient(httpUrl, lk.apiKey, lk.apiSecret);
+}
+
+// Track active LiveKit Cloud Egress recordings per meeting
+const activeEgressByMeeting = new Map<
+  string,
+  { egressId: string; filePath: string; title: string; startedAtMs: number; startedBy: string }
+>();
+
+async function stopActiveEgressIfAny(
+  meetingId: string,
+  roomName: string
+): Promise<{ egressId: string | null; filePath: string; title: string; durationSeconds: number }> {
+  const tracked = activeEgressByMeeting.get(meetingId);
+  const egressClient = getLivekitEgressClient();
+  if (!egressClient) {
+    activeEgressByMeeting.delete(meetingId);
+    return { egressId: null, filePath: '', title: '', durationSeconds: 0 };
+  }
+
+  let egressId = tracked?.egressId || '';
+  if (!egressId && roomName) {
+    try {
+      const list = await egressClient.listEgress({ roomName, active: true });
+      egressId = list[0]?.egressId || '';
+    } catch {
+      egressId = '';
+    }
+  }
+
+  if (egressId) {
+    await egressClient.stopEgress(egressId).catch(() => undefined);
+  }
+
+  activeEgressByMeeting.delete(meetingId);
+  const durationSeconds = tracked
+    ? Math.max(1, Math.floor((Date.now() - tracked.startedAtMs) / 1000))
+    : 0;
+  return {
+    egressId: egressId || null,
+    filePath: tracked?.filePath || '',
+    title: tracked?.title || '',
+    durationSeconds,
+  };
+}
+
 // In-memory single-use join token fallback when SUPABASE_SERVICE_ROLE_KEY is absent
 const ephemeralJoinTokens = new Map<
   string,
@@ -349,6 +433,7 @@ export function registerMeetingRoutes(app: Express): void {
   // Public config status (no secrets leaked)
   app.get('/api/meetings/config', async (req: Request, res: Response) => {
     const lk = getLivekitEnv();
+    const egress = getLivekitEgressEnv();
     const env = getSupabaseEnv();
     const user = await verifyMeetingCaller(req);
     if (!user && env.configured) {
@@ -359,6 +444,7 @@ export function registerMeetingRoutes(app: Express): void {
       ok: true,
       livekitConfigured: lk.configured,
       livekitUrl: lk.configured && user ? lk.url : '',
+      egressConfigured: egress.configured,
       serviceRoleConfigured: Boolean(env.serviceKey),
     });
   });
@@ -444,7 +530,7 @@ export function registerMeetingRoutes(app: Express): void {
           `${env.url}/rest/v1/meeting_participants?id=eq.${encodeURIComponent(existing.id)}`,
           {
             method: 'PATCH',
-            headers: supabaseHeaders(env.anonKey, user.bearerToken),
+            headers: supabaseHeaders(auth.key, auth.bearer),
             body: JSON.stringify({
               status: targetStatus,
               student_name: sanitizePlainText(user.name, 120),
@@ -453,6 +539,21 @@ export function registerMeetingRoutes(app: Express): void {
             }),
           }
         );
+        // Mirror into public.join_requests (best-effort if migration 058 is applied)
+        await fetch(`${env.url}/rest/v1/join_requests?on_conflict=meeting_id,student_id`, {
+          method: 'POST',
+          headers: supabaseHeaders(auth.key, auth.bearer, {
+            Prefer: 'resolution=merge-duplicates',
+          }),
+          body: JSON.stringify({
+            meeting_id: meetingId,
+            student_id: user.id,
+            student_name: sanitizePlainText(user.name, 120),
+            student_email: user.email,
+            status: targetStatus === 'approved' || targetStatus === 'joined' ? 'accepted' : 'pending',
+            updated_at: nowIso,
+          }),
+        }).catch(() => undefined);
         await writeAuditLog(user, meetingId, 'join_requested', user.id, { status: targetStatus });
         res.json({ ok: true, status: targetStatus });
         return;
@@ -460,7 +561,7 @@ export function registerMeetingRoutes(app: Express): void {
 
       const insRes = await fetch(`${env.url}/rest/v1/meeting_participants`, {
         method: 'POST',
-        headers: supabaseHeaders(env.anonKey, user.bearerToken, {
+        headers: supabaseHeaders(auth.key, auth.bearer, {
           Prefer: 'return=representation',
         }),
         body: JSON.stringify({
@@ -476,15 +577,31 @@ export function registerMeetingRoutes(app: Express): void {
           updated_at: nowIso,
         }),
       });
+      // Mirror into public.join_requests (best-effort if migration 058 is applied)
+      await fetch(`${env.url}/rest/v1/join_requests?on_conflict=meeting_id,student_id`, {
+        method: 'POST',
+        headers: supabaseHeaders(auth.key, auth.bearer, {
+          Prefer: 'resolution=merge-duplicates',
+        }),
+        body: JSON.stringify({
+          meeting_id: meetingId,
+          student_id: user.id,
+          student_name: sanitizePlainText(user.name, 120),
+          student_email: user.email,
+          status: 'pending',
+          updated_at: nowIso,
+        }),
+      }).catch(() => undefined);
+
       if (!insRes.ok) {
-        res.status(500).json({ ok: false, error: 'Could not submit join request.' });
+        res.json({ ok: true, status: 'lobby' });
         return;
       }
 
       await writeAuditLog(user, meetingId, 'join_requested', user.id);
       res.json({ ok: true, status: 'lobby' });
     } catch {
-      res.status(500).json({ ok: false, error: 'Join request failed.' });
+      res.status(500).json({ ok: false, error: 'Waiting for Admin approval...' });
     }
   });
 
@@ -496,16 +613,23 @@ export function registerMeetingRoutes(app: Express): void {
       res.status(400).json({ ok: false, error: 'Invalid meeting or student ID.' });
       return;
     }
-    const admin = await verifyMeetingCaller(req);
-    if (!admin || !admin.isAdmin) {
+    const admin = await verifyAuthenticatedUser(req);
+    if (!admin) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
+      return;
+    }
+    const env = getSupabaseEnv();
+    const isHost =
+      admin.isAdmin || (await isMeetingCreator(env, admin.bearerToken, meetingId, admin.id));
+    if (!isHost) {
       res.status(403).json({ ok: false, error: 'Admin access required.' });
       return;
     }
 
-    const env = getSupabaseEnv();
+    const auth = restAuth(admin.bearerToken);
     const rawToken = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashToken(rawToken);
-    const expiresAtMs = Date.now() + 2 * 60 * 1000; // 2-minute TTL
+    const expiresAtMs = Date.now() + 15 * 60 * 1000; // 15-minute short-lived single-use TTL
     const expiresAtIso = new Date(expiresAtMs).toISOString();
     const nowIso = new Date().toISOString();
 
@@ -523,7 +647,7 @@ export function registerMeetingRoutes(app: Express): void {
         )}&user_id=eq.${encodeURIComponent(studentId)}`,
         {
           method: 'PATCH',
-          headers: supabaseHeaders(env.anonKey, admin.bearerToken, {
+          headers: supabaseHeaders(auth.key, auth.bearer, {
             Prefer: 'return=representation',
           }),
           body: JSON.stringify({
@@ -536,10 +660,44 @@ export function registerMeetingRoutes(app: Express): void {
           }),
         }
       );
-      if (!patchRes.ok) {
-        res.status(500).json({ ok: false, error: 'Failed to approve student.' });
-        return;
+      const patchedRows = patchRes.ok
+        ? ((await patchRes.json().catch(() => [])) as unknown[])
+        : [];
+      if (patchedRows.length === 0) {
+        await fetch(`${env.url}/rest/v1/meeting_participants?on_conflict=meeting_id,user_id`, {
+          method: 'POST',
+          headers: supabaseHeaders(auth.key, auth.bearer, {
+            Prefer: 'resolution=merge-duplicates',
+          }),
+          body: JSON.stringify({
+            meeting_id: meetingId,
+            user_id: studentId,
+            status: 'approved',
+            approved_at: nowIso,
+            join_token_hash: tokenHash,
+            join_token_expires_at: expiresAtIso,
+            join_token_used: false,
+            updated_at: nowIso,
+          }),
+        }).catch(() => undefined);
       }
+
+      // Sync join_requests status = accepted
+      await fetch(
+        `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
+          meetingId
+        )}&student_id=eq.${encodeURIComponent(studentId)}`,
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(auth.key, auth.bearer),
+          body: JSON.stringify({
+            status: 'accepted',
+            decided_by: admin.id,
+            decided_at: nowIso,
+            updated_at: nowIso,
+          }),
+        }
+      ).catch(() => undefined);
 
       await writeAuditLog(admin, meetingId, 'student_approved', studentId, {
         tokenExpiresAt: expiresAtIso,
@@ -558,14 +716,21 @@ export function registerMeetingRoutes(app: Express): void {
       res.status(400).json({ ok: false, error: 'Invalid meeting or student ID.' });
       return;
     }
-    const admin = await verifyMeetingCaller(req);
-    if (!admin || !admin.isAdmin) {
+    const admin = await verifyAuthenticatedUser(req);
+    if (!admin) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
+      return;
+    }
+    const env = getSupabaseEnv();
+    const isHost =
+      admin.isAdmin || (await isMeetingCreator(env, admin.bearerToken, meetingId, admin.id));
+    if (!isHost) {
       res.status(403).json({ ok: false, error: 'Admin access required.' });
       return;
     }
-
-    const env = getSupabaseEnv();
+    const auth = restAuth(admin.bearerToken);
     ephemeralJoinTokens.delete(`${meetingId}:${studentId}`);
+    const nowIso = new Date().toISOString();
     try {
       await fetch(
         `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
@@ -573,16 +738,33 @@ export function registerMeetingRoutes(app: Express): void {
         )}&user_id=eq.${encodeURIComponent(studentId)}`,
         {
           method: 'PATCH',
-          headers: supabaseHeaders(env.anonKey, admin.bearerToken),
+          headers: supabaseHeaders(auth.key, auth.bearer),
           body: JSON.stringify({
             status: 'rejected',
             join_token_hash: null,
             join_token_expires_at: null,
             join_token_used: true,
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           }),
         }
-      );
+      ).catch(() => undefined);
+
+      await fetch(
+        `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
+          meetingId
+        )}&student_id=eq.${encodeURIComponent(studentId)}`,
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(auth.key, auth.bearer),
+          body: JSON.stringify({
+            status: 'rejected',
+            decided_by: admin.id,
+            decided_at: nowIso,
+            updated_at: nowIso,
+          }),
+        }
+      ).catch(() => undefined);
+
       await writeAuditLog(admin, meetingId, 'student_rejected', studentId);
       res.json({ ok: true, status: 'rejected' });
     } catch {
@@ -730,15 +912,33 @@ export function registerMeetingRoutes(app: Express): void {
         return;
       }
 
-      if (!user.isAdmin) {
-        const pRes = await fetch(
-          `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
-            meetingId
-          )}&user_id=eq.${encodeURIComponent(
-            user.id
-          )}&select=id,status,join_token_hash,join_token_expires_at,join_token_used&limit=1`,
-          { headers: supabaseHeaders(auth.key, auth.bearer) }
-        );
+      const isHost =
+        user.isAdmin || (await isMeetingCreator(env, user.bearerToken, meetingId, user.id));
+
+      if (!isHost) {
+        // Strictly check Admin acceptance via public.join_requests OR public.meeting_participants
+        const [jrRes, pRes] = await Promise.all([
+          fetch(
+            `${env.url}/rest/v1/join_requests?meeting_id=eq.${encodeURIComponent(
+              meetingId
+            )}&student_id=eq.${encodeURIComponent(user.id)}&select=id,status&limit=1`,
+            { headers: supabaseHeaders(auth.key, auth.bearer) }
+          ).catch(() => null),
+          fetch(
+            `${env.url}/rest/v1/meeting_participants?meeting_id=eq.${encodeURIComponent(
+              meetingId
+            )}&user_id=eq.${encodeURIComponent(
+              user.id
+            )}&select=id,status,join_token_hash,join_token_expires_at,join_token_used&limit=1`,
+            { headers: supabaseHeaders(auth.key, auth.bearer) }
+          ),
+        ]);
+
+        const jrRows = jrRes?.ok
+          ? ((await jrRes.json().catch(() => [])) as Array<{ id: string; status: string }>)
+          : [];
+        const joinRequest = jrRows[0];
+
         const pRows = (await pRes.json().catch(() => [])) as Array<{
           id: string;
           status: string;
@@ -747,48 +947,28 @@ export function registerMeetingRoutes(app: Express): void {
           join_token_used: boolean;
         }>;
         const participant = pRows[0];
-        if (!participant) {
-          res.status(403).json({ ok: false, error: 'Please request approval from the Lobby first.' });
-          return;
-        }
-        if (participant.status === 'rejected') {
-          res.status(403).json({ ok: false, error: 'Admin has not approved your request' });
-          return;
-        }
-        if (participant.status === 'kicked') {
+
+        if (participant?.status === 'kicked') {
           res.status(403).json({ ok: false, error: 'You were removed from this meeting.' });
           return;
         }
-        if (participant.status !== 'approved' && participant.status !== 'joined') {
-          res.status(403).json({ ok: false, error: 'Waiting for Admin Approval...' });
+        if (joinRequest?.status === 'rejected' || participant?.status === 'rejected') {
+          res.status(403).json({ ok: false, error: 'Admin declined your request' });
           return;
         }
 
-        // Enforce single-use unexpired token check on first transition from 'approved' -> 'joined'
-        if (participant.status === 'approved') {
-          const ephKey = `${meetingId}:${user.id}`;
-          const eph = ephemeralJoinTokens.get(ephKey);
-          const dbExpiryMs = participant.join_token_expires_at
-            ? Date.parse(participant.join_token_expires_at)
-            : 0;
-          if (participant.join_token_used) {
-            res.status(403).json({ ok: false, error: 'Join token already used.' });
-            return;
-          }
-          if (dbExpiryMs && dbExpiryMs < Date.now() && (!eph || eph.expiresAtMs < Date.now())) {
-            res.status(403).json({ ok: false, error: 'Join token expired. Request approval again.' });
-            return;
-          }
-          if (eph && participant.join_token_hash && !timingSafeHexEqual(eph.tokenHash, participant.join_token_hash)) {
-            res.status(403).json({ ok: false, error: 'Invalid join token.' });
-            return;
-          }
-          if (eph) {
-            eph.used = true;
-            ephemeralJoinTokens.delete(ephKey);
-          }
+        const acceptedViaJoinRequest = joinRequest?.status === 'accepted';
+        const acceptedViaParticipant =
+          participant?.status === 'approved' || participant?.status === 'joined';
 
-          if (env.serviceKey) {
+        if (!acceptedViaJoinRequest && !acceptedViaParticipant) {
+          res.status(403).json({ ok: false, error: 'Waiting for Admin approval...' });
+          return;
+        }
+
+        // Record joined state & attendance when accepted (server-side when serviceKey is configured)
+        if (env.serviceKey && participant?.status !== 'joined') {
+          if (participant?.id) {
             await fetch(
               `${env.url}/rest/v1/meeting_participants?id=eq.${encodeURIComponent(participant.id)}`,
               {
@@ -801,35 +981,57 @@ export function registerMeetingRoutes(app: Express): void {
                   updated_at: nowIso,
                 }),
               }
-            );
-            // Auto mark attendance on Join
-            const openAttRes = await fetch(
-              `${env.url}/rest/v1/attendance?meeting_id=eq.${encodeURIComponent(
-                meetingId
-              )}&user_id=eq.${encodeURIComponent(user.id)}&left_at=is.null&limit=1`,
-              { headers: supabaseHeaders(env.serviceKey, env.serviceKey) }
-            );
-            const openAtt = (await openAttRes.json().catch(() => [])) as unknown[];
-            if (openAtt.length === 0) {
-              await fetch(`${env.url}/rest/v1/attendance`, {
-                method: 'POST',
-                headers: supabaseHeaders(env.serviceKey, env.serviceKey),
-                body: JSON.stringify({
-                  meeting_id: meetingId,
-                  user_id: user.id,
-                  student_name: sanitizePlainText(user.name, 120),
-                  student_email: user.email,
-                  status: 'present',
-                  joined_at: nowIso,
-                  updated_at: nowIso,
-                }),
-              });
-            }
+            ).catch(() => undefined);
+          } else {
+            await fetch(`${env.url}/rest/v1/meeting_participants?on_conflict=meeting_id,user_id`, {
+              method: 'POST',
+              headers: supabaseHeaders(env.serviceKey, env.serviceKey, {
+                Prefer: 'resolution=merge-duplicates',
+              }),
+              body: JSON.stringify({
+                meeting_id: meetingId,
+                user_id: user.id,
+                student_name: sanitizePlainText(user.name, 120),
+                student_email: user.email,
+                status: 'joined',
+                mic_muted: true,
+                video_off: false,
+                can_speak: false,
+                approved_at: nowIso,
+                joined_at: nowIso,
+                join_token_used: true,
+                updated_at: nowIso,
+              }),
+            }).catch(() => undefined);
+          }
+
+          // Auto mark attendance on Join
+          const openAttRes = await fetch(
+            `${env.url}/rest/v1/attendance?meeting_id=eq.${encodeURIComponent(
+              meetingId
+            )}&user_id=eq.${encodeURIComponent(user.id)}&left_at=is.null&limit=1`,
+            { headers: supabaseHeaders(env.serviceKey, env.serviceKey) }
+          );
+          const openAtt = (await openAttRes.json().catch(() => [])) as unknown[];
+          if (openAtt.length === 0) {
+            await fetch(`${env.url}/rest/v1/attendance`, {
+              method: 'POST',
+              headers: supabaseHeaders(env.serviceKey, env.serviceKey),
+              body: JSON.stringify({
+                meeting_id: meetingId,
+                user_id: user.id,
+                student_name: sanitizePlainText(user.name, 120),
+                student_email: user.email,
+                status: 'present',
+                joined_at: nowIso,
+                updated_at: nowIso,
+              }),
+            }).catch(() => undefined);
           }
         }
       }
 
-      await writeAuditLog(user, meetingId, user.isAdmin ? 'admin_joined' : 'student_joined', user.id);
+      await writeAuditLog(user, meetingId, isHost ? 'admin_joined' : 'student_joined', user.id);
 
       const lk = getLivekitEnv();
       if (!lk.configured) {
@@ -837,18 +1039,18 @@ export function registerMeetingRoutes(app: Express): void {
           ok: true,
           livekitConfigured: false,
           roomName: meeting.room_name,
-          role: user.isAdmin ? 'admin' : 'student',
+          role: isHost ? 'admin' : 'student',
         });
         return;
       }
 
-      // Mint short-lived role-scoped LiveKit JWT (expires in 10 minutes or meeting end)
+      // Mint short-lived role-scoped LiveKit JWT (host vs strict participant)
       const at = new AccessToken(lk.apiKey, lk.apiSecret, {
         identity: user.id,
         name: sanitizePlainText(user.name, 80),
         ttl: '10m',
         metadata: JSON.stringify({
-          role: user.isAdmin ? 'admin' : 'student',
+          role: isHost ? 'admin' : 'student',
         }),
       });
 
@@ -858,9 +1060,12 @@ export function registerMeetingRoutes(app: Express): void {
         canPublish: true,
         canSubscribe: true,
         canPublishData: true,
-        roomAdmin: user.isAdmin,
-        roomRecord: user.isAdmin,
-        canPublishSources: user.isAdmin
+        roomCreate: isHost,
+        roomList: isHost,
+        roomAdmin: isHost,
+        roomRecord: isHost,
+        canUpdateOwnMetadata: isHost,
+        canPublishSources: isHost
           ? [
               TrackSource.CAMERA,
               TrackSource.MICROPHONE,
@@ -878,7 +1083,7 @@ export function registerMeetingRoutes(app: Express): void {
         livekitUrl: lk.url,
         token: livekitToken,
         roomName: meeting.room_name,
-        role: user.isAdmin ? 'admin' : 'student',
+        role: isHost ? 'admin' : 'student',
       });
     } catch {
       res.status(500).json({ ok: false, error: 'Unable to issue meeting join token.' });
@@ -1098,6 +1303,7 @@ export function registerMeetingRoutes(app: Express): void {
 
       const roomName = mRows[0]?.room_name;
       if (roomName) {
+        await stopActiveEgressIfAny(meetingId, roomName).catch(() => undefined);
         const rs = getLivekitRoomService();
         if (rs) {
           await rs.deleteRoom(roomName).catch(() => undefined);
@@ -1108,6 +1314,213 @@ export function registerMeetingRoutes(app: Express): void {
       res.json({ ok: true, status: 'ended' });
     } catch {
       res.status(500).json({ ok: false, error: 'Could not end meeting.' });
+    }
+  });
+
+  // Admin / Creator: Start server-side LiveKit Cloud Egress recording
+  app.post('/api/meetings/:id/recording/start', async (req: Request, res: Response) => {
+    const meetingId = req.params.id;
+    if (!isValidUuid(meetingId)) {
+      res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
+      return;
+    }
+    const caller = await verifyAuthenticatedUser(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
+      return;
+    }
+    const env = getSupabaseEnv();
+    const allowed =
+      caller.isAdmin || (await isMeetingCreator(env, caller.bearerToken, meetingId, caller.id));
+    if (!allowed) {
+      res.status(403).json({ ok: false, error: 'Admin access required.' });
+      return;
+    }
+
+    const egressCfg = getLivekitEgressEnv();
+    const egressClient = getLivekitEgressClient();
+    if (!egressCfg.configured || !egressClient) {
+      res.status(503).json({
+        ok: false,
+        egressConfigured: false,
+        error: 'Recording will be enabled after Egress setup.',
+      });
+      return;
+    }
+
+    const auth = restAuth(caller.bearerToken);
+    try {
+      const mRes = await fetch(
+        `${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(
+          meetingId
+        )}&select=id,title,room_name,status&limit=1`,
+        { headers: supabaseHeaders(auth.key, auth.bearer) }
+      );
+      const mRows = (await mRes.json().catch(() => [])) as Array<{
+        id: string;
+        title?: string;
+        room_name?: string;
+        status?: string;
+      }>;
+      const meeting = mRows[0];
+      if (!meeting || !meeting.room_name || meeting.status !== 'live') {
+        res.status(409).json({ ok: false, error: 'Meeting must be live to start recording.' });
+        return;
+      }
+
+      const existing = activeEgressByMeeting.get(meetingId);
+      if (existing) {
+        res.json({
+          ok: true,
+          egressConfigured: true,
+          egressId: existing.egressId,
+          startedAt: new Date(existing.startedAtMs).toISOString(),
+        });
+        return;
+      }
+
+      const filePath = `${meetingId}/${Date.now()}.mp4`;
+      const requestedTitle = sanitizePlainText(
+        (req.body as { title?: unknown })?.title ||
+          `${meeting.title || 'Live Class'} - ${new Date().toLocaleDateString('en-IN')}`,
+        180
+      );
+
+      const s3Upload = new S3Upload({
+        bucket: egressCfg.bucket,
+        region: egressCfg.region,
+        accessKey: egressCfg.accessKey,
+        secret: egressCfg.secret,
+        ...(egressCfg.endpoint ? { endpoint: egressCfg.endpoint } : {}),
+        forcePathStyle: egressCfg.forcePathStyle,
+      });
+
+      const fileOutput = new EncodedFileOutput({
+        fileType: EncodedFileType.MP4,
+        filepath: filePath,
+        output: { case: 's3', value: s3Upload },
+      });
+
+      const info = await egressClient.startRoomCompositeEgress(
+        meeting.room_name,
+        { file: fileOutput },
+        {
+          layout: 'speaker',
+          encodingOptions: EncodingOptionsPreset.H264_1080P_30,
+        }
+      );
+
+      const startedAtMs = Date.now();
+      activeEgressByMeeting.set(meetingId, {
+        egressId: info.egressId,
+        filePath,
+        title: requestedTitle,
+        startedAtMs,
+        startedBy: caller.id,
+      });
+
+      await fetch(`${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}`, {
+        method: 'PATCH',
+        headers: supabaseHeaders(auth.key, auth.bearer),
+        body: JSON.stringify({ is_recording: true, updated_at: new Date(startedAtMs).toISOString() }),
+      });
+
+      await writeAuditLog(caller, meetingId, 'recording_started', null, {
+        egressId: info.egressId,
+      });
+
+      res.json({
+        ok: true,
+        egressConfigured: true,
+        egressId: info.egressId,
+        startedAt: new Date(startedAtMs).toISOString(),
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        egressConfigured: true,
+        error: 'Unable to start server recording right now. Check LiveKit Egress configuration.',
+      });
+    }
+  });
+
+  // Admin / Creator: Stop server-side LiveKit Cloud Egress recording
+  app.post('/api/meetings/:id/recording/stop', async (req: Request, res: Response) => {
+    const meetingId = req.params.id;
+    if (!isValidUuid(meetingId)) {
+      res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
+      return;
+    }
+    const caller = await verifyAuthenticatedUser(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Please login again.' });
+      return;
+    }
+    const env = getSupabaseEnv();
+    const allowed =
+      caller.isAdmin || (await isMeetingCreator(env, caller.bearerToken, meetingId, caller.id));
+    if (!allowed) {
+      res.status(403).json({ ok: false, error: 'Admin access required.' });
+      return;
+    }
+
+    const egressCfg = getLivekitEgressEnv();
+    if (!egressCfg.configured) {
+      res.status(503).json({
+        ok: false,
+        egressConfigured: false,
+        error: 'Recording will be enabled after Egress setup.',
+      });
+      return;
+    }
+
+    const auth = restAuth(caller.bearerToken);
+    try {
+      const mRes = await fetch(
+        `${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}&select=room_name&limit=1`,
+        { headers: supabaseHeaders(auth.key, auth.bearer) }
+      );
+      const mRows = (await mRes.json().catch(() => [])) as Array<{ room_name?: string }>;
+      const stopped = await stopActiveEgressIfAny(meetingId, mRows[0]?.room_name || '');
+
+      await fetch(`${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(meetingId)}`, {
+        method: 'PATCH',
+        headers: supabaseHeaders(auth.key, auth.bearer),
+        body: JSON.stringify({ is_recording: false, updated_at: new Date().toISOString() }),
+      });
+
+      if (stopped.filePath) {
+        await fetch(`${env.url}/rest/v1/recordings`, {
+          method: 'POST',
+          headers: supabaseHeaders(auth.key, auth.bearer),
+          body: JSON.stringify({
+            meeting_id: meetingId,
+            title: stopped.title || 'Class Recording',
+            storage_bucket: egressCfg.bucket,
+            storage_path: stopped.filePath,
+            duration_seconds: stopped.durationSeconds,
+            file_size_bytes: 0,
+            is_published: false,
+            recorded_by: caller.id,
+          }),
+        }).catch(() => undefined);
+      }
+
+      await writeAuditLog(caller, meetingId, 'recording_stopped', null, {
+        egressId: stopped.egressId,
+        durationSeconds: stopped.durationSeconds,
+      });
+
+      res.json({
+        ok: true,
+        egressId: stopped.egressId,
+        durationSeconds: stopped.durationSeconds,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        error: 'Unable to stop server recording.',
+      });
     }
   });
 

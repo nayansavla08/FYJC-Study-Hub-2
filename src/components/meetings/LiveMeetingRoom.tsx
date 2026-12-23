@@ -33,25 +33,31 @@ import {
 } from 'lucide-react';
 import SecurityWatermark from '../SecurityWatermark';
 import {
+  acceptAllJoinRequests,
+  decideJoinRequest,
   endMeetingApi,
   fetchMeetingChat,
   fetchMeetingJoinToken,
+  fetchMeetingServerConfig,
   fetchParticipants,
+  fetchPendingJoinRequests,
   fetchRaiseHandQueue,
   formatElapsedTimer,
+  isStudentApprovedForMeeting,
   kickMeetingStudent,
   leaveMeetingApi,
   logMeetingAudit,
   playAdminChime,
-  rejectMeetingStudent,
-  approveMeetingStudent,
   sanitizePlainText,
   sendMeetingChatMessage,
   sendMeetingControl,
   setStudentRaiseHand,
+  startMeetingRecordingApi,
+  stopMeetingRecordingApi,
+  subscribeJoinRequestsRealtime,
   subscribeMeetingRoomRealtime,
   updateOwnParticipantMedia,
-  uploadMeetingRecording,
+  type JoinRequestRecord,
   type MeetingChatMessage,
   type MeetingParticipantRecord,
   type MeetingRecord,
@@ -100,11 +106,14 @@ export default function LiveMeetingRoom({
 
   // Admin-only state
   const [participants, setParticipants] = useState<MeetingParticipantRecord[]>([]);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequestRecord[]>([]);
   const [raiseHands, setRaiseHands] = useState<RaiseHandRecord[]>([]);
   const [adminToast, setAdminToast] = useState<string | null>(null);
-  const [recordingActive, setRecordingActive] = useState(false);
+  const [waitingNotice, setWaitingNotice] = useState<string | null>(null);
+  const [recordingActive, setRecordingActive] = useState(initialMeeting.isRecording);
   const [recordingSecs, setRecordingSecs] = useState(0);
   const [recordingSaving, setRecordingSaving] = useState(false);
+  const [egressConfigured, setEgressConfigured] = useState(false);
   const [networkQuality, setNetworkQuality] = useState<'good' | 'low' | 'offline'>('good');
   const [connectionLabel, setConnectionLabel] = useState<string>('Connecting...');
   const [livekitActive, setLivekitActive] = useState(false);
@@ -122,8 +131,6 @@ export default function LiveMeetingRoom({
   const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const livekitRoomRef = useRef<Room | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordedChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
   const prevLobbyIdsRef = useRef<Set<string>>(new Set());
   const prevHandIdsRef = useRef<Set<string>>(new Set());
@@ -255,17 +262,61 @@ export default function LiveMeetingRoom({
   useEffect(() => {
     let active = true;
 
+    let retryTimer: number | null = null;
+
     async function initConnection() {
+      if (isAdmin) {
+        void fetchMeetingServerConfig().then((cfg) => {
+          if (active && cfg.ok && cfg.data) {
+            setEgressConfigured(Boolean(cfg.data.egressConfigured));
+          }
+        });
+      }
+
       const tokenRes = await fetchMeetingJoinToken(meeting.id);
       if (!active) return;
       if (!tokenRes.ok || !tokenRes.data) {
         if (!isAdmin) {
-          onExit(tokenRes.error || 'Unable to join meeting.');
+          // Only exit immediately on explicit rejection/kick
+          if (tokenRes.status === 403) {
+            const errLow = (tokenRes.error || '').toLowerCase();
+            if (errLow.includes('declined') || errLow.includes('not approved') || errLow.includes('rejected')) {
+              onExit('Admin declined your request');
+              return;
+            }
+            if (errLow.includes('removed')) {
+              onExit('You were removed from the meeting by Admin.');
+              return;
+            }
+          }
+
+          // Check if API route is unreachable on static hosting for an already-accepted student
+          const isApiUnreachable =
+            !tokenRes.status || tokenRes.status === 404 || tokenRes.status >= 502;
+          if (isApiUnreachable) {
+            const approved = await isStudentApprovedForMeeting(meeting.id, userId);
+            if (!active) return;
+            if (approved) {
+              setWaitingNotice(null);
+              setLivekitActive(false);
+              await startLocalPreviewFallback();
+              return;
+            }
+          }
+
+          // NEVER show "Request failed." — show waiting message and retry automatically
+          setWaitingNotice('Waiting for Admin approval...');
+          setConnectionLabel('Waiting for Admin approval...');
+          retryTimer = window.setTimeout(() => {
+            if (active) void initConnection();
+          }, 2500);
           return;
         }
         await startLocalPreviewFallback();
         return;
       }
+
+      setWaitingNotice(null);
 
       if (!tokenRes.data.livekitConfigured || !tokenRes.data.livekitUrl || !tokenRes.data.token) {
         setLivekitActive(false);
@@ -424,6 +475,7 @@ export default function LiveMeetingRoom({
     return () => {
       active = false;
       exitGuardRef.current = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
       if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
       if (livekitRoomRef.current) {
         void livekitRoomRef.current.disconnect();
@@ -467,22 +519,22 @@ export default function LiveMeetingRoom({
 
   const refreshAdminQueues = useCallback(async () => {
     if (!isAdmin) return;
-    const [pList, hList] = await Promise.all([
+    const [pList, jrList, hList] = await Promise.all([
       fetchParticipants(meeting.id),
+      fetchPendingJoinRequests(meeting.id),
       fetchRaiseHandQueue(meeting.id),
     ]);
     setParticipants(pList);
+    setPendingJoinRequests(jrList);
     setRaiseHands(hList);
 
-    // Chime & toast for new Lobby join requests
-    const lobbyNow = pList.filter((p) => p.status === 'lobby');
-    for (const req of lobbyNow) {
-      if (!prevLobbyIdsRef.current.has(req.userId)) {
+    // Chime immediately for any new pending join request
+    for (const req of jrList) {
+      if (!prevLobbyIdsRef.current.has(req.studentId)) {
         playAdminChime('join');
-        showToast(`${req.studentName} is waiting in the lobby.`);
       }
     }
-    prevLobbyIdsRef.current = new Set(lobbyNow.map((p) => p.userId));
+    prevLobbyIdsRef.current = new Set(jrList.map((r) => r.studentId));
 
     // Chime & toast for new Raise Hand requests
     const raisedNow = hList.filter((h) => h.status === 'raised');
@@ -515,6 +567,11 @@ export default function LiveMeetingRoom({
       onExit('You were removed from the meeting by Admin.');
       return;
     }
+    if (row.status === 'rejected' && !exitGuardRef.current) {
+      exitGuardRef.current = true;
+      onExit('Admin declined your request');
+      return;
+    }
     if (row.mic_muted === true && micOn && !row.can_speak) {
       setMicOn(false);
       if (livekitRoomRef.current) void livekitRoomRef.current.localParticipant.setMicrophoneEnabled(false);
@@ -542,7 +599,18 @@ export default function LiveMeetingRoom({
         if (isAdmin) void refreshAdminQueues();
       },
     });
-    return unsub;
+    const unsubJr = isAdmin
+      ? subscribeJoinRequestsRealtime(meeting.id, () => void refreshAdminQueues())
+      : () => {};
+    const adminPoll = isAdmin
+      ? window.setInterval(() => void refreshAdminQueues(), 2500)
+      : null;
+
+    return () => {
+      unsub();
+      unsubJr();
+      if (adminPoll) window.clearInterval(adminPoll);
+    };
   }, [meeting.id, isAdmin, refreshMeeting, refreshChat, refreshAdminQueues, checkOwnStudentStatus]);
 
   // Toggle Own Mic
@@ -604,74 +672,53 @@ export default function LiveMeetingRoom({
     void refreshChat();
   };
 
-  // Admin: Start / Stop Recording (saves to Private Supabase Storage bucket)
+  // Admin: Start / Stop server-side LiveKit Cloud Egress recording (no browser MediaRecorder)
   const handleToggleRecording = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || recordingSaving) return;
+
+    if (!egressConfigured) {
+      showToast('Recording will be enabled after Egress setup.');
+      return;
+    }
+
     if (recordingActive) {
-      mediaRecorderRef.current?.stop();
+      setRecordingSaving(true);
+      const res = await stopMeetingRecordingApi(meeting.id);
+      setRecordingSaving(false);
+      if (!res.ok) {
+        showToast(res.error || 'Unable to stop server recording.');
+        return;
+      }
       setRecordingActive(false);
       if (recordingTimerRef.current) {
         window.clearInterval(recordingTimerRef.current);
         recordingTimerRef.current = null;
       }
-      if (supabase) {
-        void supabase.from('meetings').update({ is_recording: false }).eq('id', meeting.id);
-      }
-      void logMeetingAudit(meeting.id, 'recording_stopped', { durationSeconds: recordingSecs });
+      showToast('Server recording stopped and saved.');
       return;
     }
 
-    // Grab the best available active MediaStream (stage video or local stream)
-    let streamToRecord: MediaStream | null = localStreamRef.current;
-    if (!streamToRecord && mainStageVideoRef.current && 'captureStream' in mainStageVideoRef.current) {
-      const cap = (mainStageVideoRef.current as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream;
-      if (typeof cap === 'function') streamToRecord = cap.call(mainStageVideoRef.current);
-    }
-    if (!streamToRecord) {
-      showToast('Turn on camera or microphone to start recording.');
+    setRecordingSaving(true);
+    const title = `${meeting.title} - ${new Date().toLocaleDateString('en-IN')}`;
+    const res = await startMeetingRecordingApi(meeting.id, title);
+    setRecordingSaving(false);
+    if (!res.ok) {
+      if (res.status === 503) {
+        setEgressConfigured(false);
+        showToast('Recording will be enabled after Egress setup.');
+        return;
+      }
+      showToast(res.error || 'Recording will be enabled after Egress setup.');
       return;
     }
 
-    try {
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-        ? 'video/webm;codecs=vp9,opus'
-        : 'video/webm';
-      const recorder = new MediaRecorder(streamToRecord, { mimeType });
-      recordedChunksRef.current = [];
-      const startedSecRef = Date.now();
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        const duration = Math.max(1, Math.floor((Date.now() - startedSecRef) / 1000));
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-        if (blob.size > 0) {
-          setRecordingSaving(true);
-          const title = `${meeting.title} - ${new Date().toLocaleDateString('en-IN')}`;
-          const res = await uploadMeetingRecording(meeting.id, title, blob, duration);
-          setRecordingSaving(false);
-          if (res.ok) showToast('Recording saved privately to Supabase Storage.');
-          else showToast(res.error || 'Could not save recording.');
-        }
-      };
-
-      recorder.start(1000);
-      mediaRecorderRef.current = recorder;
-      setRecordingActive(true);
-      setRecordingSecs(0);
-      recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSecs((s) => s + 1);
-      }, 1000);
-      if (supabase) {
-        void supabase.from('meetings').update({ is_recording: true }).eq('id', meeting.id);
-      }
-      void logMeetingAudit(meeting.id, 'recording_started');
-      showToast('Recording started (Admin only).');
-    } catch {
-      showToast('Recording is not supported in this browser.');
-    }
+    setRecordingActive(true);
+    setRecordingSecs(0);
+    if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+    recordingTimerRef.current = window.setInterval(() => {
+      setRecordingSecs((s) => s + 1);
+    }, 1000);
+    showToast('Cloud Egress recording started (Admin only).');
   };
 
   // Leave Meeting
@@ -685,8 +732,8 @@ export default function LiveMeetingRoom({
   // Admin: End Meeting for All
   const handleEndForAll = async () => {
     if (!isAdmin) return;
-    if (recordingActive && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
+    if (recordingActive && egressConfigured) {
+      await stopMeetingRecordingApi(meeting.id).catch(() => undefined);
     }
     exitGuardRef.current = true;
     await endMeetingApi(meeting.id);
@@ -699,9 +746,9 @@ export default function LiveMeetingRoom({
     void logMeetingAudit(meeting.id, 'security_right_click', { source: 'live_meeting_room' });
   };
 
-  const lobbyList = participants.filter((p) => p.status === 'lobby');
   const activeList = participants.filter((p) => p.status === 'approved' || p.status === 'joined');
   const raisedList = raiseHands.filter((h) => h.status === 'raised');
+  const nextPendingRequest = pendingJoinRequests[0] || null;
 
   const renderSidePanelContent = () => (
     <div className="flex flex-col h-full min-h-0">
@@ -735,11 +782,16 @@ export default function LiveMeetingRoom({
               type="button"
               onClick={() => setSideTab('lobby')}
               className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                sideTab === 'lobby' ? 'bg-amber-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                sideTab === 'lobby'
+                  ? 'bg-amber-600 text-white'
+                  : pendingJoinRequests.length > 0
+                  ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                  : 'text-slate-300 hover:bg-slate-800'
               }`}
+              title="Pending Join Requests"
             >
               <UserCheck className="w-3.5 h-3.5" />
-              <span className="tabular-nums">{lobbyList.length}</span>
+              <span className="tabular-nums">{pendingJoinRequests.length}</span>
             </button>
             <button
               type="button"
@@ -957,30 +1009,51 @@ export default function LiveMeetingRoom({
         </div>
       )}
 
-      {/* Admin: Lobby Waiting Queue */}
+      {/* Admin: Pending Join Requests Queue (Accept All / Accept / Reject) */}
       {isAdmin && sideTab === 'lobby' && (
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
-          {lobbyList.length === 0 ? (
+          {pendingJoinRequests.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                void acceptAllJoinRequests(meeting.id, pendingJoinRequests).then(() => {
+                  showToast(`Accepted ${pendingJoinRequests.length} student(s).`);
+                  void refreshAdminQueues();
+                })
+              }
+              className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Accept All ({pendingJoinRequests.length})</span>
+            </button>
+          )}
+          {pendingJoinRequests.length === 0 ? (
             <p className="text-xs text-slate-500 text-center py-8">
-              No students waiting in the lobby.
+              No pending join requests right now.
             </p>
           ) : (
-            lobbyList.map((p) => (
+            pendingJoinRequests.map((req) => (
               <div
-                key={p.id}
+                key={req.id}
                 className="rounded-lg bg-slate-900 border border-amber-500/40 p-3 space-y-2"
               >
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white truncate">{p.studentName}</div>
-                  <div className="text-xs text-slate-400 truncate">{p.studentEmail}</div>
+                  <div className="text-sm font-semibold text-white truncate">{req.studentName}</div>
+                  {req.studentEmail && (
+                    <div className="text-xs text-slate-400 truncate">{req.studentEmail}</div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() =>
-                      void approveMeetingStudent(meeting.id, p.userId).then(() =>
-                        void refreshAdminQueues()
-                      )
+                      void decideJoinRequest(meeting.id, req.studentId, 'accepted', {
+                        name: req.studentName,
+                        email: req.studentEmail,
+                      }).then(() => {
+                        showToast(`${req.studentName} joined the class.`);
+                        void refreshAdminQueues();
+                      })
                     }
                     className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1"
                   >
@@ -990,9 +1063,13 @@ export default function LiveMeetingRoom({
                   <button
                     type="button"
                     onClick={() =>
-                      void rejectMeetingStudent(meeting.id, p.userId).then(() =>
-                        void refreshAdminQueues()
-                      )
+                      void decideJoinRequest(meeting.id, req.studentId, 'rejected', {
+                        name: req.studentName,
+                        email: req.studentEmail,
+                      }).then(() => {
+                        showToast(`Declined ${req.studentName}.`);
+                        void refreshAdminQueues();
+                      })
                     }
                     className="flex-1 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1"
                   >
@@ -1132,14 +1209,82 @@ export default function LiveMeetingRoom({
         </div>
       </header>
 
-      {/* Admin Notification Toast (Lobby join / Raise hand / Recording status) */}
-      {isAdmin && adminToast && (
+      {/* Admin Immediate Join Request Popup — Accept / Reject right inside the live meeting */}
+      {isAdmin && nextPendingRequest && (
+        <div
+          role="alertdialog"
+          aria-live="assertive"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[96] w-[min(94vw,460px)] rounded-xl bg-slate-900 border border-amber-400/70 px-4 py-3 shadow-2xl flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold text-white truncate">
+              {nextPendingRequest.studentName} wants to join
+            </div>
+            <div className="text-xs text-amber-300 tabular-nums">
+              {pendingJoinRequests.length > 1
+                ? `+${pendingJoinRequests.length - 1} more waiting`
+                : 'Live join request'}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void decideJoinRequest(meeting.id, nextPendingRequest.studentId, 'accepted', {
+                  name: nextPendingRequest.studentName,
+                  email: nextPendingRequest.studentEmail,
+                }).then(() => {
+                  showToast(`${nextPendingRequest.studentName} accepted.`);
+                  void refreshAdminQueues();
+                })
+              }
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Accept</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void decideJoinRequest(meeting.id, nextPendingRequest.studentId, 'rejected', {
+                  name: nextPendingRequest.studentName,
+                  email: nextPendingRequest.studentEmail,
+                }).then(() => {
+                  showToast(`${nextPendingRequest.studentName} declined.`);
+                  void refreshAdminQueues();
+                })
+              }
+              className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Reject</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Notification Toast (Raise hand / Recording status / Action feedback) */}
+      {isAdmin && adminToast && !nextPendingRequest && (
         <div
           role="status"
           className="fixed top-16 left-1/2 -translate-x-1/2 z-[95] px-4 py-2 rounded-lg bg-slate-900 border border-sky-500/60 text-xs sm:text-sm font-medium text-white shadow-xl flex items-center gap-2"
         >
           <ShieldAlert className="w-4 h-4 text-sky-400 shrink-0" />
           <span>{adminToast}</span>
+        </div>
+      )}
+
+      {/* Student auto-retry waiting overlay (NEVER shows Request failed) */}
+      {!isAdmin && waitingNotice && (
+        <div
+          role="status"
+          className="fixed inset-x-0 top-14 bottom-[72px] z-[92] bg-[#060912]/95 flex flex-col items-center justify-center gap-3 px-6 text-center"
+        >
+          <div className="w-12 h-12 rounded-full border-2 border-sky-500/30 border-t-sky-400 animate-spin" />
+          <p className="text-base sm:text-lg font-semibold text-white">{waitingNotice}</p>
+          <p className="text-xs sm:text-sm text-slate-400 max-w-sm">
+            Connecting automatically as soon as your teacher accepts.
+          </p>
         </div>
       )}
 
@@ -1269,11 +1414,16 @@ export default function LiveMeetingRoom({
               </button>
             )}
 
-            {isAdmin && (
+            {isAdmin && egressConfigured && (
               <button
                 type="button"
                 onClick={handleToggleRecording}
                 disabled={recordingSaving}
+                title={
+                  recordingActive
+                    ? 'Stop cloud recording'
+                    : 'Start cloud recording (LiveKit Egress)'
+                }
                 className={`h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
                   recordingActive
                     ? 'bg-rose-600 hover:bg-rose-500 text-white'
@@ -1282,7 +1432,11 @@ export default function LiveMeetingRoom({
               >
                 <Radio className="w-4 h-4" />
                 <span className="hidden sm:inline">
-                  {recordingSaving ? 'Saving...' : recordingActive ? 'Stop Rec' : 'Record'}
+                  {recordingSaving
+                    ? 'Updating...'
+                    : recordingActive
+                    ? 'Stop Rec'
+                    : 'Record'}
                 </span>
               </button>
             )}
@@ -1295,9 +1449,9 @@ export default function LiveMeetingRoom({
             >
               <MessageSquare className="w-4 h-4" />
               <span>Chat</span>
-              {isAdmin && lobbyList.length + raisedList.length > 0 && (
+              {isAdmin && pendingJoinRequests.length + raisedList.length > 0 && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
-                  {lobbyList.length + raisedList.length}
+                  {pendingJoinRequests.length + raisedList.length}
                 </span>
               )}
             </button>

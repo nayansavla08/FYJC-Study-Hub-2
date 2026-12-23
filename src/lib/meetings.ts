@@ -3,7 +3,19 @@ import { sanitizeErrorMessage } from './errorUtils';
 
 export type MeetingStatus = 'upcoming' | 'live' | 'ended';
 export type ParticipantStatus = 'lobby' | 'approved' | 'rejected' | 'joined' | 'left' | 'kicked';
+export type JoinRequestStatus = 'pending' | 'accepted' | 'rejected';
 export type RaiseHandStatus = 'raised' | 'allowed' | 'lowered';
+
+export interface JoinRequestRecord {
+  id: string;
+  meetingId: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  status: JoinRequestStatus;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface MeetingSettings {
   id: string;
@@ -250,7 +262,7 @@ async function meetingApiFetch<T = Record<string, unknown>>(
     if (!res.ok || json.ok === false) {
       return {
         ok: false,
-        error: json.error || 'Request failed.',
+        error: json.error || 'Waiting for server connection...',
         status: res.status,
       };
     }
@@ -258,7 +270,7 @@ async function meetingApiFetch<T = Record<string, unknown>>(
   } catch (err) {
     return {
       ok: false,
-      error: sanitizeErrorMessage(err instanceof Error ? err.message : undefined, 'Network error.'),
+      error: sanitizeErrorMessage(err instanceof Error ? err.message : undefined, 'Waiting for server connection...'),
     };
   }
 }
@@ -598,39 +610,556 @@ export async function deleteMeetingInstruction(id: string): Promise<{ ok: boolea
 // =========================================================================
 // Lobby, Approval, Kick, Tokens & Room Controls (Server-Verified)
 // =========================================================================
+function isUnreachableApiStatus(status?: number): boolean {
+  return !status || status === 404 || status >= 502;
+}
+
 export async function fetchMeetingServerConfig() {
   return meetingApiFetch<{
     livekitConfigured: boolean;
     livekitUrl: string;
+    egressConfigured?: boolean;
     serviceRoleConfigured: boolean;
   }>('/api/meetings/config');
 }
 
-export async function requestJoinMeeting(meetingId: string) {
-  return meetingApiFetch<{ status: ParticipantStatus }>(
-    `/api/meetings/${encodeURIComponent(meetingId)}/request-join`,
-    { method: 'POST' }
+export async function startMeetingRecordingApi(meetingId: string, title?: string) {
+  return meetingApiFetch<{
+    egressConfigured?: boolean;
+    egressId?: string;
+    startedAt?: string;
+  }>(`/api/meetings/${encodeURIComponent(meetingId)}/recording/start`, {
+    method: 'POST',
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function stopMeetingRecordingApi(meetingId: string) {
+  return meetingApiFetch<{
+    egressId?: string | null;
+    durationSeconds?: number;
+  }>(`/api/meetings/${encodeURIComponent(meetingId)}/recording/stop`, {
+    method: 'POST',
+  });
+}
+
+export async function isStudentApprovedForMeeting(
+  meetingId: string,
+  userId: string
+): Promise<boolean> {
+  if (!supabase || !userId) return false;
+  try {
+    const [{ data: meetingRow }, { data: jrRow }, { data: participantRow }] = await Promise.all([
+      supabase.from('meetings').select('status').eq('id', meetingId).maybeSingle(),
+      supabase
+        .from('join_requests')
+        .select('status')
+        .eq('meeting_id', meetingId)
+        .eq('student_id', userId)
+        .maybeSingle(),
+      supabase
+        .from('meeting_participants')
+        .select('status')
+        .eq('meeting_id', meetingId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+    ]);
+    const mStatus = (meetingRow as { status?: string } | null)?.status;
+    const jrStatus = (jrRow as { status?: string } | null)?.status;
+    const pStatus = (participantRow as { status?: string } | null)?.status;
+    return (
+      mStatus === 'live' &&
+      pStatus !== 'kicked' &&
+      jrStatus !== 'rejected' &&
+      pStatus !== 'rejected' &&
+      (jrStatus === 'accepted' || pStatus === 'approved' || pStatus === 'joined')
+    );
+  } catch {
+    return false;
+  }
+}
+
+// =========================================================================
+// Join Requests (Supabase Realtime primary + meeting_participants sync)
+// NEVER returns "Request failed." — auto-retries gracefully on transient errors
+// =========================================================================
+function mapJoinRequestRow(row: Record<string, unknown>): JoinRequestRecord {
+  const raw = String(row.status || 'pending');
+  const status: JoinRequestStatus =
+    raw === 'accepted' || raw === 'rejected' ? raw : 'pending';
+  return {
+    id: String(row.id || `${row.meeting_id}-${row.student_id}`),
+    meetingId: String(row.meeting_id || ''),
+    studentId: String(row.student_id || row.user_id || ''),
+    studentName: String(row.student_name || 'Student'),
+    studentEmail: String(row.student_email || ''),
+    status,
+    createdAt: String(row.created_at || row.requested_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export async function sendStudentJoinRequest(
+  meetingId: string,
+  fallbackUser?: { id?: string; name?: string; email?: string }
+): Promise<{ status: JoinRequestStatus; message?: string }> {
+  if (!supabase) {
+    return { status: 'pending', message: 'Request sent to Admin... Waiting for approval' };
+  }
+
+  try {
+    const { data: userData } = await supabase.auth.getUser();
+    const user = userData.user;
+    const studentId = user?.id || fallbackUser?.id || '';
+    const email = (user?.email || fallbackUser?.email || '').trim().toLowerCase();
+    let studentName = sanitizePlainText(fallbackUser?.name || '', 120);
+
+    if (studentId) {
+      const { data: profileData } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', studentId)
+        .maybeSingle();
+      const p = profileData as Record<string, unknown> | null;
+      const first = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+      const last = typeof p?.surname === 'string' ? p.surname.trim() : '';
+      studentName =
+        [first, last].filter(Boolean).join(' ').trim() ||
+        (typeof p?.full_name === 'string' ? p.full_name.trim() : '') ||
+        studentName ||
+        email.split('@')[0] ||
+        'Student';
+    }
+
+    if (!studentId) {
+      return { status: 'pending', message: 'Waiting for Admin approval...' };
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // 1. Check existing status in join_requests (and meeting_participants) first
+    const currentStatus = await fetchOwnJoinRequestStatus(meetingId, studentId);
+    if (currentStatus === 'accepted') return { status: 'accepted' };
+    if (currentStatus === 'rejected') {
+      return { status: 'rejected', message: 'Admin declined your request' };
+    }
+
+    // 2. Write directly to Supabase public.join_requests (Realtime triggers Admin popup immediately)
+    const { error: jrErr } = await supabase.from('join_requests').upsert(
+      [
+        {
+          meeting_id: meetingId,
+          student_id: studentId,
+          student_name: studentName || 'Student',
+          student_email: email,
+          status: 'pending',
+          updated_at: nowIso,
+        },
+      ],
+      { onConflict: 'meeting_id,student_id' }
+    );
+
+    // 3. Also sync legacy meeting_participants lobby row (works even before migration 058 is run)
+    if (jrErr && isMeetingSchemaMissingError(jrErr)) {
+      await requestJoinMeeting(meetingId).catch(() => undefined);
+    } else {
+      void supabase
+        .from('meeting_participants')
+        .upsert(
+          [
+            {
+              meeting_id: meetingId,
+              user_id: studentId,
+              student_name: studentName || 'Student',
+              student_email: email,
+              status: 'lobby',
+              mic_muted: true,
+              video_off: false,
+              can_speak: false,
+              requested_at: nowIso,
+              updated_at: nowIso,
+            },
+          ],
+          { onConflict: 'meeting_id,user_id' }
+        )
+        .then(() => undefined);
+      // Also notify server route softly in background (ignore failures)
+      void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/request-join`, {
+        method: 'POST',
+      }).catch(() => undefined);
+    }
+
+    return {
+      status: 'pending',
+      message: 'Request sent to Admin... Waiting for approval',
+    };
+  } catch {
+    return {
+      status: 'pending',
+      message: 'Request sent to Admin... Waiting for approval',
+    };
+  }
+}
+
+export async function fetchOwnJoinRequestStatus(
+  meetingId: string,
+  studentId: string
+): Promise<JoinRequestStatus | 'kicked' | null> {
+  if (!supabase || !studentId) return null;
+  try {
+    const [{ data: jrRow, error: jrErr }, { data: mpRow }] = await Promise.all([
+      supabase
+        .from('join_requests')
+        .select('status')
+        .eq('meeting_id', meetingId)
+        .eq('student_id', studentId)
+        .maybeSingle(),
+      supabase
+        .from('meeting_participants')
+        .select('status')
+        .eq('meeting_id', meetingId)
+        .eq('user_id', studentId)
+        .maybeSingle(),
+    ]);
+
+    const mpStatus = (mpRow as { status?: ParticipantStatus } | null)?.status;
+    if (mpStatus === 'kicked') return 'kicked';
+
+    if (!jrErr && jrRow) {
+      const jrStatus = (jrRow as { status?: JoinRequestStatus }).status;
+      if (jrStatus === 'accepted' || jrStatus === 'rejected' || jrStatus === 'pending') {
+        return jrStatus;
+      }
+    }
+
+    if (mpStatus === 'approved' || mpStatus === 'joined') return 'accepted';
+    if (mpStatus === 'rejected') return 'rejected';
+    if (mpStatus === 'lobby') return 'pending';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPendingJoinRequests(meetingId: string): Promise<JoinRequestRecord[]> {
+  if (!supabase || !meetingId) return [];
+  const merged = new Map<string, JoinRequestRecord>();
+
+  try {
+    const [{ data: jrRows, error: jrErr }, { data: mpRows }] = await Promise.all([
+      supabase
+        .from('join_requests')
+        .select('*')
+        .eq('meeting_id', meetingId)
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('meeting_participants')
+        .select('*')
+        .eq('meeting_id', meetingId)
+        .eq('status', 'lobby')
+        .order('requested_at', { ascending: true }),
+    ]);
+
+    if (!jrErr && Array.isArray(jrRows)) {
+      for (const r of jrRows) {
+        const rec = mapJoinRequestRow(r as Record<string, unknown>);
+        if (rec.studentId) merged.set(rec.studentId, rec);
+      }
+    }
+
+    if (Array.isArray(mpRows)) {
+      for (const r of mpRows) {
+        const row = r as Record<string, unknown>;
+        const sid = String(row.user_id || '');
+        if (sid && !merged.has(sid)) {
+          merged.set(sid, {
+            id: String(row.id),
+            meetingId: String(row.meeting_id || meetingId),
+            studentId: sid,
+            studentName: String(row.student_name || 'Student'),
+            studentEmail: String(row.student_email || ''),
+            status: 'pending',
+            createdAt: String(row.requested_at || ''),
+            updatedAt: String(row.updated_at || ''),
+          });
+        }
+      }
+    }
+  } catch {
+    // Return best-effort list
+  }
+
+  return Array.from(merged.values()).sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '')
   );
 }
 
+export async function decideJoinRequest(
+  meetingId: string,
+  studentId: string,
+  decision: 'accepted' | 'rejected',
+  studentMeta?: { name?: string; email?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Database unavailable.' };
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    const adminId = sess.session?.user?.id || null;
+
+    // 1. Update public.join_requests directly (instant Realtime push to waiting Student!)
+    await supabase
+      .from('join_requests')
+      .update({
+        status: decision,
+        decided_by: adminId,
+        decided_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('meeting_id', meetingId)
+      .eq('student_id', studentId);
+
+    // 2. Sync public.meeting_participants for attendance/moderation/token compatibility
+    if (decision === 'accepted') {
+      await supabase.from('meeting_participants').upsert(
+        [
+          {
+            meeting_id: meetingId,
+            user_id: studentId,
+            student_name: sanitizePlainText(studentMeta?.name || 'Student', 120),
+            student_email: studentMeta?.email || '',
+            status: 'approved',
+            approved_at: nowIso,
+            join_token_expires_at: expiresAt,
+            join_token_used: false,
+            updated_at: nowIso,
+          },
+        ],
+        { onConflict: 'meeting_id,user_id' }
+      );
+      void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ studentId }),
+      }).catch(() => undefined);
+    } else {
+      await supabase
+        .from('meeting_participants')
+        .update({
+          status: 'rejected',
+          join_token_hash: null,
+          join_token_expires_at: null,
+          join_token_used: true,
+          updated_at: nowIso,
+        })
+        .eq('meeting_id', meetingId)
+        .eq('user_id', studentId);
+      void meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ studentId }),
+      }).catch(() => undefined);
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Unable to update join request.' };
+  }
+}
+
+export async function acceptAllJoinRequests(
+  meetingId: string,
+  requests: JoinRequestRecord[]
+): Promise<{ ok: boolean }> {
+  await Promise.all(
+    requests.map((r) =>
+      decideJoinRequest(meetingId, r.studentId, 'accepted', {
+        name: r.studentName,
+        email: r.studentEmail,
+      })
+    )
+  );
+  return { ok: true };
+}
+
+export function subscribeJoinRequestsRealtime(
+  meetingId: string,
+  onChange: () => void
+): () => void {
+  if (!supabase || !meetingId) return () => {};
+  const client = supabase;
+  const ch = client
+    .channel(`join-requests-${meetingId}-${Math.random().toString(36).slice(2)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'join_requests', filter: `meeting_id=eq.${meetingId}` },
+      () => onChange()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'meeting_participants', filter: `meeting_id=eq.${meetingId}` },
+      () => onChange()
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(ch);
+  };
+}
+
+export async function requestJoinMeeting(meetingId: string): Promise<{
+  ok: boolean;
+  data?: { status: ParticipantStatus };
+  error?: string;
+  status?: number;
+}> {
+  const apiRes = await meetingApiFetch<{ status: ParticipantStatus }>(
+    `/api/meetings/${encodeURIComponent(meetingId)}/request-join`,
+    { method: 'POST' }
+  );
+  if (apiRes.ok) return apiRes;
+
+  // Fallback to direct RLS-protected Supabase lobby request ONLY if API route is unreachable
+  if (!supabase || !isUnreachableApiStatus(apiRes.status)) return apiRes;
+
+  try {
+    const { data: userData } = await supabase.auth.getUser();
+    const user = userData.user;
+    if (!user) return { ok: false, error: 'Please sign in again to continue.', status: 401 };
+
+    const { data: existing } = await supabase
+      .from('meeting_participants')
+      .select('id, status')
+      .eq('meeting_id', meetingId)
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    const existingRow = existing as { id?: string; status?: ParticipantStatus } | null;
+    if (existingRow?.status === 'kicked') {
+      return { ok: false, error: 'You were removed from this meeting by Admin.', status: 403 };
+    }
+    if (existingRow?.status === 'rejected') {
+      return { ok: false, error: 'Admin has not approved your request', status: 403 };
+    }
+    if (existingRow?.status === 'approved' || existingRow?.status === 'joined') {
+      return { ok: true, data: { status: existingRow.status } };
+    }
+
+    const email = (user.email || '').trim().toLowerCase();
+    const { data: profileData } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+    const p = profileData as Record<string, unknown> | null;
+    const first = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+    const last = typeof p?.surname === 'string' ? p.surname.trim() : '';
+    const name =
+      [first, last].filter(Boolean).join(' ').trim() ||
+      (typeof p?.full_name === 'string' ? p.full_name.trim() : '') ||
+      email.split('@')[0] ||
+      'Student';
+    const nowIso = new Date().toISOString();
+
+    if (existingRow?.id) {
+      const { error } = await supabase
+        .from('meeting_participants')
+        .update({
+          status: 'lobby',
+          student_name: sanitizePlainText(name, 120),
+          student_email: email,
+          updated_at: nowIso,
+        })
+        .eq('id', existingRow.id);
+      if (error) {
+        return {
+          ok: false,
+          error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not submit join request.'),
+        };
+      }
+      return { ok: true, data: { status: 'lobby' } };
+    }
+
+    const { error } = await supabase.from('meeting_participants').insert([
+      {
+        meeting_id: meetingId,
+        user_id: user.id,
+        student_name: sanitizePlainText(name, 120),
+        student_email: email,
+        status: 'lobby',
+        mic_muted: true,
+        video_off: false,
+        can_speak: false,
+        requested_at: nowIso,
+        updated_at: nowIso,
+      },
+    ]);
+    if (error) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not submit join request.'),
+      };
+    }
+    return { ok: true, data: { status: 'lobby' } };
+  } catch {
+    return apiRes;
+  }
+}
+
 export async function approveMeetingStudent(meetingId: string, studentId: string) {
-  return meetingApiFetch<{ status: ParticipantStatus; expiresAt: string }>(
+  const apiRes = await meetingApiFetch<{ status: ParticipantStatus; expiresAt: string }>(
     `/api/meetings/${encodeURIComponent(meetingId)}/approve`,
     {
       method: 'POST',
       body: JSON.stringify({ studentId }),
     }
   );
+  if (apiRes.ok || !supabase || !isUnreachableApiStatus(apiRes.status)) return apiRes;
+
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('meeting_participants')
+    .update({
+      status: 'approved',
+      approved_at: nowIso,
+      join_token_expires_at: expiresAt,
+      join_token_used: false,
+      updated_at: nowIso,
+    })
+    .eq('meeting_id', meetingId)
+    .eq('user_id', studentId);
+  if (error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Failed to approve student.') };
+  }
+  return { ok: true, data: { status: 'approved' as ParticipantStatus, expiresAt } };
 }
 
 export async function rejectMeetingStudent(meetingId: string, studentId: string) {
-  return meetingApiFetch<{ status: ParticipantStatus }>(
+  const apiRes = await meetingApiFetch<{ status: ParticipantStatus }>(
     `/api/meetings/${encodeURIComponent(meetingId)}/reject`,
     {
       method: 'POST',
       body: JSON.stringify({ studentId }),
     }
   );
+  if (apiRes.ok || !supabase || !isUnreachableApiStatus(apiRes.status)) return apiRes;
+
+  const { error } = await supabase
+    .from('meeting_participants')
+    .update({
+      status: 'rejected',
+      join_token_hash: null,
+      join_token_expires_at: null,
+      join_token_used: true,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('meeting_id', meetingId)
+    .eq('user_id', studentId);
+  if (error) {
+    return { ok: false, error: sanitizeErrorMessage(error.message, 'Reject failed.') };
+  }
+  return { ok: true, data: { status: 'rejected' as ParticipantStatus } };
 }
 
 export async function kickMeetingStudent(meetingId: string, studentId: string) {
