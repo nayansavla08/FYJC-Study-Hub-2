@@ -114,6 +114,20 @@ export interface MeetingChatMessage {
   createdAt: string;
 }
 
+export interface PrivateMeetingMessage {
+  id: string;
+  meetingId: string;
+  senderId: string;
+  receiverId: string | null;
+  senderName: string;
+  senderRole: 'admin' | 'super_admin' | 'student';
+  isAnnouncement: boolean;
+  message: string;
+  timestamp: string;
+  localStatus?: 'sending' | 'retrying' | 'sent' | 'failed';
+  clientTempId?: string;
+}
+
 export interface RaiseHandRecord {
   id: string;
   meetingId: string;
@@ -327,7 +341,7 @@ async function meetingApiFetch<T = Record<string, unknown>>(
     if (!res.ok || json.ok === false) {
       return {
         ok: false,
-        error: json.error || 'Waiting for server connection...',
+        error: json.error || 'Connection interrupted. Retrying...',
         status: res.status,
       };
     }
@@ -335,9 +349,67 @@ async function meetingApiFetch<T = Record<string, unknown>>(
   } catch (err) {
     return {
       ok: false,
-      error: sanitizeErrorMessage(err instanceof Error ? err.message : undefined, 'Waiting for server connection...'),
+      error: sanitizeErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        'Connection interrupted. Retrying...'
+      ),
     };
   }
+}
+
+// =========================================================================
+// Fast In-Memory Cache + In-Flight Deduplication (Instant Tab Switches)
+// =========================================================================
+const SETTINGS_CACHE_TTL_MS = 60_000;
+const MEETINGS_CACHE_TTL_MS = 30_000;
+const INSTRUCTIONS_CACHE_TTL_MS = 60_000;
+const PROFILE_CACHE_TTL_MS = 120_000;
+
+let cachedSettingsEntry: { at: number; value: { ok: boolean; settings: MeetingSettings; schemaMissing?: boolean } } | null = null;
+let inflightSettingsPromise: Promise<{ ok: boolean; settings: MeetingSettings; schemaMissing?: boolean }> | null = null;
+
+let cachedMeetingsEntry: { at: number; value: { ok: boolean; meetings: MeetingRecord[]; schemaMissing?: boolean; error?: string } } | null = null;
+let inflightMeetingsPromise: Promise<{ ok: boolean; meetings: MeetingRecord[]; schemaMissing?: boolean; error?: string }> | null = null;
+
+const cachedInstructionsMap = new Map<string, { at: number; value: { ok: boolean; instructions: MeetingInstructionRecord[] } }>();
+const inflightInstructionsMap = new Map<string, Promise<{ ok: boolean; instructions: MeetingInstructionRecord[] }>>();
+
+type LockedProfileResult = {
+  firstName: string;
+  surname: string;
+  fullName: string;
+  email: string;
+  complete: boolean;
+};
+const cachedProfilesMap = new Map<string, { at: number; value: LockedProfileResult }>();
+const inflightProfilesMap = new Map<string, Promise<LockedProfileResult>>();
+const cachedHostIdByMeeting = new Map<string, string>();
+
+export function invalidateMeetingCaches(scope?: 'all' | 'settings' | 'meetings' | 'instructions' | 'profiles'): void {
+  if (!scope || scope === 'all' || scope === 'settings') {
+    cachedSettingsEntry = null;
+    inflightSettingsPromise = null;
+  }
+  if (!scope || scope === 'all' || scope === 'meetings') {
+    cachedMeetingsEntry = null;
+    inflightMeetingsPromise = null;
+  }
+  if (!scope || scope === 'all' || scope === 'instructions') {
+    cachedInstructionsMap.clear();
+    inflightInstructionsMap.clear();
+  }
+  if (!scope || scope === 'all' || scope === 'profiles') {
+    cachedProfilesMap.clear();
+    inflightProfilesMap.clear();
+  }
+}
+
+export function getCachedMeetingsSnapshot(): MeetingRecord[] | null {
+  return cachedMeetingsEntry ? cachedMeetingsEntry.value.meetings : null;
+}
+
+export function getCachedMeetingSettingsSnapshot(): MeetingSettings | null {
+  return cachedSettingsEntry ? cachedSettingsEntry.value.settings : null;
 }
 
 // =========================================================================
@@ -353,24 +425,42 @@ function mapSettingsRow(row: Record<string, unknown> | null): MeetingSettings {
   };
 }
 
-export async function fetchMeetingSettings(): Promise<{
+export async function fetchMeetingSettings(options?: { force?: boolean }): Promise<{
   ok: boolean;
   settings: MeetingSettings;
   schemaMissing?: boolean;
 }> {
   if (!supabase) return { ok: true, settings: { ...DEFAULT_SETTINGS } };
-  const { data, error } = await supabase
-    .from('meeting_settings')
-    .select('id, tab_name, is_published, updated_at')
-    .eq('id', 'default')
-    .maybeSingle();
-  if (error) {
-    if (isMeetingSchemaMissingError(error)) {
-      return { ok: true, settings: { ...DEFAULT_SETTINGS }, schemaMissing: true };
-    }
-    return { ok: false, settings: { ...DEFAULT_SETTINGS } };
+  const force = options?.force === true;
+  if (!force && cachedSettingsEntry && Date.now() - cachedSettingsEntry.at < SETTINGS_CACHE_TTL_MS) {
+    return cachedSettingsEntry.value;
   }
-  return { ok: true, settings: mapSettingsRow(data as Record<string, unknown> | null) };
+  if (!force && inflightSettingsPromise) {
+    return inflightSettingsPromise;
+  }
+  inflightSettingsPromise = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('meeting_settings')
+        .select('id, tab_name, is_published, updated_at')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (error) {
+        if (isMeetingSchemaMissingError(error)) {
+          const val = { ok: true, settings: { ...DEFAULT_SETTINGS }, schemaMissing: true };
+          cachedSettingsEntry = { at: Date.now(), value: val };
+          return val;
+        }
+        return { ok: false, settings: { ...DEFAULT_SETTINGS } };
+      }
+      const val = { ok: true, settings: mapSettingsRow(data as Record<string, unknown> | null) };
+      cachedSettingsEntry = { at: Date.now(), value: val };
+      return val;
+    } finally {
+      inflightSettingsPromise = null;
+    }
+  })();
+  return inflightSettingsPromise;
 }
 
 export async function saveMeetingSettings(patch: {
@@ -410,10 +500,12 @@ export async function saveMeetingSettings(patch: {
     };
   }
 
+  const mapped = mapSettingsRow(data as Record<string, unknown>);
+  cachedSettingsEntry = { at: Date.now(), value: { ok: true, settings: mapped } };
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(MEETING_SETTINGS_EVENT, { detail: mapSettingsRow(data) }));
+    window.dispatchEvent(new CustomEvent(MEETING_SETTINGS_EVENT, { detail: mapped }));
   }
-  return { ok: true, settings: mapSettingsRow(data as Record<string, unknown>) };
+  return { ok: true, settings: mapped };
 }
 
 export function subscribeMeetingSettings(onChange: (settings: MeetingSettings) => void): () => void {
@@ -432,7 +524,8 @@ export function subscribeMeetingSettings(onChange: (settings: MeetingSettings) =
         'postgres_changes',
         { event: '*', schema: 'public', table: 'meeting_settings' },
         () => {
-          void fetchMeetingSettings().then((res) => {
+          invalidateMeetingCaches('settings');
+          void fetchMeetingSettings({ force: true }).then((res) => {
             if (res.ok) onChange(res.settings);
           });
         }
@@ -473,33 +566,52 @@ function mapMeetingRow(row: Record<string, unknown>): MeetingRecord {
   };
 }
 
-export async function fetchMeetings(): Promise<{
+export async function fetchMeetings(options?: { force?: boolean }): Promise<{
   ok: boolean;
   meetings: MeetingRecord[];
   schemaMissing?: boolean;
   error?: string;
 }> {
   if (!supabase) return { ok: true, meetings: [] };
-  const { data, error } = await supabase
-    .from('meetings')
-    .select('*')
-    .order('meeting_date', { ascending: false })
-    .order('start_time', { ascending: false });
-
-  if (error) {
-    if (isMeetingSchemaMissingError(error)) {
-      return { ok: true, meetings: [], schemaMissing: true };
-    }
-    return {
-      ok: false,
-      meetings: [],
-      error: sanitizeErrorMessage(error.message, 'Unable to load meetings.'),
-    };
+  const force = options?.force === true;
+  if (!force && cachedMeetingsEntry && Date.now() - cachedMeetingsEntry.at < MEETINGS_CACHE_TTL_MS) {
+    return cachedMeetingsEntry.value;
   }
-  return {
-    ok: true,
-    meetings: (data || []).map((r) => mapMeetingRow(r as Record<string, unknown>)),
-  };
+  if (!force && inflightMeetingsPromise) {
+    return inflightMeetingsPromise;
+  }
+  inflightMeetingsPromise = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('meetings')
+        .select('*')
+        .order('meeting_date', { ascending: false })
+        .order('start_time', { ascending: false });
+
+      if (error) {
+        if (isMeetingSchemaMissingError(error)) {
+          const val = { ok: true, meetings: [], schemaMissing: true };
+          cachedMeetingsEntry = { at: Date.now(), value: val };
+          return val;
+        }
+        return {
+          ok: false,
+          meetings: [],
+          error: sanitizeErrorMessage(error.message, 'Unable to load meetings.'),
+        };
+      }
+      const mapped = (data || []).map((r) => mapMeetingRow(r as Record<string, unknown>));
+      for (const m of mapped) {
+        if (m.createdBy) cachedHostIdByMeeting.set(m.id, m.createdBy);
+      }
+      const val = { ok: true, meetings: mapped };
+      cachedMeetingsEntry = { at: Date.now(), value: val };
+      return val;
+    } finally {
+      inflightMeetingsPromise = null;
+    }
+  })();
+  return inflightMeetingsPromise;
 }
 
 export async function createMeeting(input: {
@@ -555,6 +667,7 @@ export async function createMeeting(input: {
         : sanitizeErrorMessage(error.message, 'Unable to create meeting.'),
     };
   }
+  invalidateMeetingCaches('meetings');
   return { ok: true, meeting: mapMeetingRow(data as Record<string, unknown>) };
 }
 
@@ -595,6 +708,7 @@ export async function updateMeeting(
   if (error) {
     return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to update meeting.') };
   }
+  invalidateMeetingCaches('meetings');
   return { ok: true, meeting: mapMeetingRow(data as Record<string, unknown>) };
 }
 
@@ -604,6 +718,7 @@ export async function deleteMeeting(id: string): Promise<{ ok: boolean; error?: 
   if (error) {
     return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to delete meeting.') };
   }
+  invalidateMeetingCaches('meetings');
   return { ok: true };
 }
 
@@ -622,25 +737,48 @@ function mapInstructionRow(row: Record<string, unknown>): MeetingInstructionReco
   };
 }
 
-export async function fetchMeetingInstructions(meetingId?: string | null): Promise<{
+export async function fetchMeetingInstructions(
+  meetingId?: string | null,
+  options?: { force?: boolean }
+): Promise<{
   ok: boolean;
   instructions: MeetingInstructionRecord[];
 }> {
   if (!supabase) return { ok: true, instructions: [] };
-  let query = supabase
-    .from('instructions')
-    .select('*')
-    .order('sort_order', { ascending: true })
-    .order('created_at', { ascending: true });
-  if (meetingId) {
-    query = query.or(`meeting_id.is.null,meeting_id.eq.${meetingId}`);
+  const key = meetingId || '__all__';
+  const force = options?.force === true;
+  const cached = cachedInstructionsMap.get(key);
+  if (!force && cached && Date.now() - cached.at < INSTRUCTIONS_CACHE_TTL_MS) {
+    return cached.value;
   }
-  const { data, error } = await query;
-  if (error) return { ok: false, instructions: [] };
-  return {
-    ok: true,
-    instructions: (data || []).map((r) => mapInstructionRow(r as Record<string, unknown>)),
-  };
+  const existingPromise = inflightInstructionsMap.get(key);
+  if (!force && existingPromise) {
+    return existingPromise;
+  }
+  const promise = (async () => {
+    try {
+      let query = supabase
+        .from('instructions')
+        .select('*')
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true });
+      if (meetingId) {
+        query = query.or(`meeting_id.is.null,meeting_id.eq.${meetingId}`);
+      }
+      const { data, error } = await query;
+      if (error) return { ok: false, instructions: [] };
+      const val = {
+        ok: true,
+        instructions: (data || []).map((r) => mapInstructionRow(r as Record<string, unknown>)),
+      };
+      cachedInstructionsMap.set(key, { at: Date.now(), value: val });
+      return val;
+    } finally {
+      inflightInstructionsMap.delete(key);
+    }
+  })();
+  inflightInstructionsMap.set(key, promise);
+  return promise;
 }
 
 export async function saveMeetingInstruction(input: {
@@ -675,6 +813,7 @@ export async function saveMeetingInstruction(input: {
       error: sanitizeErrorMessage(res.error.message, 'Unable to save instruction.'),
     };
   }
+  invalidateMeetingCaches('instructions');
   return { ok: true };
 }
 
@@ -684,6 +823,7 @@ export async function deleteMeetingInstruction(id: string): Promise<{ ok: boolea
   if (error) {
     return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to delete instruction.') };
   }
+  invalidateMeetingCaches('instructions');
   return { ok: true };
 }
 
@@ -810,37 +950,51 @@ function mapJoinRequestRow(row: Record<string, unknown>): JoinRequestRecord {
   };
 }
 
-export async function fetchLockedStudentProfile(userId: string): Promise<{
-  firstName: string;
-  surname: string;
-  fullName: string;
-  email: string;
-  complete: boolean;
-}> {
+export async function fetchLockedStudentProfile(
+  userId: string,
+  options?: { force?: boolean }
+): Promise<LockedProfileResult> {
   if (!supabase || !userId) {
     return { firstName: '', surname: '', fullName: '', email: '', complete: false };
   }
-  try {
-    const { data } = await supabase
-      .from('profiles')
-      .select('first_name, surname, email')
-      .eq('id', userId)
-      .maybeSingle();
-    const p = data as Record<string, unknown> | null;
-    const firstName = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
-    const surname = typeof p?.surname === 'string' ? p.surname.trim() : '';
-    const email = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
-    const formatted = formatLockedDisplayName(firstName, surname);
-    return {
-      firstName,
-      surname,
-      fullName: formatted.fullName,
-      email,
-      complete: formatted.complete,
-    };
-  } catch {
-    return { firstName: '', surname: '', fullName: '', email: '', complete: false };
+  const force = options?.force === true;
+  const cached = cachedProfilesMap.get(userId);
+  if (!force && cached && Date.now() - cached.at < PROFILE_CACHE_TTL_MS) {
+    return cached.value;
   }
+  const inflight = inflightProfilesMap.get(userId);
+  if (!force && inflight) {
+    return inflight;
+  }
+  const promise = (async (): Promise<LockedProfileResult> => {
+    try {
+      const { data } = await supabase
+        .from('profiles')
+        .select('first_name, surname, email')
+        .eq('id', userId)
+        .maybeSingle();
+      const p = data as Record<string, unknown> | null;
+      const firstName = typeof p?.first_name === 'string' ? p.first_name.trim() : '';
+      const surname = typeof p?.surname === 'string' ? p.surname.trim() : '';
+      const email = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
+      const formatted = formatLockedDisplayName(firstName, surname);
+      const value: LockedProfileResult = {
+        firstName,
+        surname,
+        fullName: formatted.fullName,
+        email,
+        complete: formatted.complete,
+      };
+      cachedProfilesMap.set(userId, { at: Date.now(), value });
+      return value;
+    } catch {
+      return { firstName: '', surname: '', fullName: '', email: '', complete: false };
+    } finally {
+      inflightProfilesMap.delete(userId);
+    }
+  })();
+  inflightProfilesMap.set(userId, promise);
+  return promise;
 }
 
 export async function sendStudentJoinRequest(
@@ -1763,7 +1917,10 @@ export async function startMeetingApi(meetingId: string) {
   const apiRes = await meetingApiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/start`, {
     method: 'POST',
   });
-  if (apiRes.ok) return apiRes;
+  if (apiRes.ok) {
+    invalidateMeetingCaches('meetings');
+    return apiRes;
+  }
 
   // Fallback to direct RLS-protected Supabase update when API route is unavailable (e.g. static Vercel)
   // or when caller is verified Admin / meeting creator in fresh Supabase profiles data
@@ -1782,6 +1939,7 @@ export async function startMeetingApi(meetingId: string) {
       error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not start meeting.'),
     };
   }
+  invalidateMeetingCaches('meetings');
   return { ok: true, data: { status: 'live' } };
 }
 
@@ -1790,6 +1948,7 @@ export async function endMeetingApi(meetingId: string) {
     method: 'POST',
   });
   if (apiRes.ok) {
+    invalidateMeetingCaches('meetings');
     void clearMeetingActiveSessions(meetingId);
     return apiRes;
   }
@@ -1809,6 +1968,7 @@ export async function endMeetingApi(meetingId: string) {
       error: sanitizeErrorMessage(error.message, apiRes.error || 'Could not end meeting.'),
     };
   }
+  invalidateMeetingCaches('meetings');
   await clearMeetingActiveSessions(meetingId);
   return { ok: true, data: { status: 'ended' } };
 }
@@ -1865,6 +2025,279 @@ export async function sendMeetingChatMessage(meetingId: string, content: string)
     method: 'POST',
     body: JSON.stringify({ content: clean }),
   });
+}
+
+// =========================================================================
+// Private Student-to-Admin Messages & Announcements (Supabase Realtime Direct)
+// NEVER shows "Waiting for server connection" and NEVER leaks student queries
+// =========================================================================
+function mapPrivateMessageRow(row: Record<string, unknown>, fallbackMeetingId: string): PrivateMeetingMessage {
+  const roleRaw = String(row.sender_role || 'student');
+  const senderRole: 'admin' | 'super_admin' | 'student' =
+    roleRaw === 'super_admin' || roleRaw === 'admin' ? roleRaw : 'student';
+  return {
+    id: String(row.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`),
+    meetingId: String(row.meeting_id || fallbackMeetingId),
+    senderId: String(row.sender_id || ''),
+    receiverId: typeof row.receiver_id === 'string' && row.receiver_id ? row.receiver_id : null,
+    senderName: String(row.sender_name || (senderRole === 'student' ? 'Student' : 'Admin')),
+    senderRole,
+    isAnnouncement: row.is_announcement === true,
+    message: String(row.message ?? row.content ?? ''),
+    timestamp: String(row.timestamp || row.created_at || new Date().toISOString()),
+    localStatus: 'sent',
+  };
+}
+
+export async function fetchMeetingHostId(meetingId: string, fallbackCreatedBy?: string | null): Promise<string | null> {
+  if (fallbackCreatedBy) {
+    cachedHostIdByMeeting.set(meetingId, fallbackCreatedBy);
+    return fallbackCreatedBy;
+  }
+  const cached = cachedHostIdByMeeting.get(meetingId);
+  if (cached) return cached;
+  if (!supabase) return null;
+  try {
+    const { data: rpcHost, error: rpcErr } = await supabase.rpc('get_meeting_host_id', {
+      p_meeting_id: meetingId,
+    });
+    if (!rpcErr && typeof rpcHost === 'string' && rpcHost) {
+      cachedHostIdByMeeting.set(meetingId, rpcHost);
+      return rpcHost;
+    }
+    const { data: mRow } = await supabase
+      .from('meetings')
+      .select('created_by')
+      .eq('id', meetingId)
+      .maybeSingle();
+    const createdBy = (mRow as { created_by?: string | null } | null)?.created_by || null;
+    if (createdBy) {
+      cachedHostIdByMeeting.set(meetingId, createdBy);
+      return createdBy;
+    }
+  } catch {
+    // Ignore lookup failures; trigger on private_messages also populates receiver_id
+  }
+  return null;
+}
+
+export async function fetchPrivateMessages(
+  meetingId: string,
+  userId: string,
+  isAdmin: boolean
+): Promise<{ ok: boolean; messages: PrivateMeetingMessage[]; schemaMissing?: boolean }> {
+  if (!supabase) return { ok: false, messages: [] };
+  try {
+    let query = supabase
+      .from('private_messages')
+      .select('id, meeting_id, sender_id, receiver_id, sender_name, sender_role, is_announcement, message, timestamp, is_deleted')
+      .eq('meeting_id', meetingId)
+      .eq('is_deleted', false)
+      .order('timestamp', { ascending: true })
+      .limit(300);
+
+    // Defense-in-depth client filter (RLS already enforces this server-side)
+    if (!isAdmin && userId) {
+      query = query.or(`is_announcement.eq.true,sender_id.eq.${userId},receiver_id.eq.${userId}`);
+    }
+
+    const { data, error } = await query;
+    if (!error && Array.isArray(data)) {
+      return {
+        ok: true,
+        messages: data.map((r) => mapPrivateMessageRow(r as Record<string, unknown>, meetingId)),
+      };
+    }
+
+    if (error && isMeetingSchemaMissingError(error)) {
+      return { ok: true, messages: [], schemaMissing: true };
+    }
+  } catch {
+    // Fall back softly to API route below
+  }
+
+  // Secondary API route fallback (never throws or shows stuck error)
+  const apiRes = await meetingApiFetch<{ messages: Array<Record<string, unknown>> }>(
+    `/api/meetings/${encodeURIComponent(meetingId)}/private-messages`
+  ).catch(() => null);
+  if (apiRes?.ok && apiRes.data) {
+    return {
+      ok: true,
+      messages: (apiRes.data.messages || []).map((r) => mapPrivateMessageRow(r, meetingId)),
+    };
+  }
+  return { ok: false, messages: [] };
+}
+
+export async function sendPrivateMessage(input: {
+  meetingId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'admin' | 'super_admin' | 'student';
+  receiverId: string | null;
+  isAnnouncement: boolean;
+  message: string;
+  meetingCreatedBy?: string | null;
+}): Promise<{ ok: boolean; saved?: PrivateMeetingMessage; error?: string; schemaMissing?: boolean }> {
+  const clean = sanitizePlainText(input.message, 1000);
+  if (!clean) return { ok: false, error: 'Message cannot be empty.' };
+
+  const isAdmin = input.senderRole === 'admin' || input.senderRole === 'super_admin';
+  const nowIso = new Date().toISOString();
+  const resolvedReceiverId = isAdmin
+    ? input.isAnnouncement
+      ? null
+      : input.receiverId
+    : input.receiverId || (await fetchMeetingHostId(input.meetingId, input.meetingCreatedBy));
+
+  // Primary path: direct RLS-protected Supabase insert (instant, works on static Vercel!)
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('private_messages')
+        .insert([
+          {
+            meeting_id: input.meetingId,
+            sender_id: input.senderId,
+            receiver_id: resolvedReceiverId,
+            sender_name: sanitizePlainText(input.senderName, 120) || (isAdmin ? 'Admin' : 'Student'),
+            sender_role: input.senderRole,
+            is_announcement: isAdmin ? input.isAnnouncement : false,
+            message: clean,
+            is_deleted: false,
+            timestamp: nowIso,
+          },
+        ])
+        .select('id, meeting_id, sender_id, receiver_id, sender_name, sender_role, is_announcement, message, timestamp')
+        .single();
+
+      if (!error && data) {
+        return {
+          ok: true,
+          saved: mapPrivateMessageRow(data as Record<string, unknown>, input.meetingId),
+        };
+      }
+      if (error && isMeetingSchemaMissingError(error)) {
+        return { ok: false, schemaMissing: true, error: 'Private chat migration pending.' };
+      }
+    } catch {
+      // Soft fallback to backend route below
+    }
+  }
+
+  // Secondary path: backend API route (also forwards over LiveKit Data Channel)
+  const apiRes = await meetingApiFetch<{ message?: Record<string, unknown> }>(
+    `/api/meetings/${encodeURIComponent(input.meetingId)}/private-messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        message: clean,
+        receiverId: resolvedReceiverId,
+        isAnnouncement: isAdmin ? input.isAnnouncement : false,
+      }),
+    }
+  ).catch(() => null);
+
+  if (apiRes?.ok && apiRes.data?.message) {
+    return {
+      ok: true,
+      saved: mapPrivateMessageRow(apiRes.data.message, input.meetingId),
+    };
+  }
+  return {
+    ok: false,
+    error: apiRes?.error || 'Failed to send',
+  };
+}
+
+export async function deletePrivateMessage(meetingId: string, messageId: string): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { error } = await supabase
+      .from('private_messages')
+      .update({ is_deleted: true })
+      .eq('id', messageId)
+      .eq('meeting_id', meetingId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribePrivateMessagesRealtime(
+  meetingId: string,
+  handlers: {
+    onUpsert: (msg: PrivateMeetingMessage) => void;
+    onDelete?: (messageId: string) => void;
+    onStatusChange?: (status: 'connected' | 'reconnecting') => void;
+  }
+): () => void {
+  if (!supabase || !meetingId) return () => {};
+  const client = supabase;
+  let active = true;
+  let reconnectTimer: number | null = null;
+  let currentChannel: ReturnType<typeof client.channel> | null = null;
+
+  const connect = () => {
+    if (!active) return;
+    if (currentChannel) {
+      void client.removeChannel(currentChannel);
+      currentChannel = null;
+    }
+    const ch = client
+      .channel(`private-messages-${meetingId}-${Math.random().toString(36).slice(2)}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'private_messages',
+          filter: `meeting_id=eq.${meetingId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'DELETE') {
+            const oldRow = payload.old as { id?: string } | null;
+            if (oldRow?.id) handlers.onDelete?.(String(oldRow.id));
+            return;
+          }
+          const newRow = (payload.new || {}) as Record<string, unknown>;
+          if (newRow.is_deleted === true) {
+            if (newRow.id) handlers.onDelete?.(String(newRow.id));
+            return;
+          }
+          handlers.onUpsert(mapPrivateMessageRow(newRow, meetingId));
+        }
+      )
+      .subscribe((status) => {
+        if (!active) return;
+        if (status === 'SUBSCRIBED') {
+          handlers.onStatusChange?.('connected');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          handlers.onStatusChange?.('reconnecting');
+          if (!reconnectTimer) {
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              connect();
+            }, 2000);
+          }
+        }
+      });
+    currentChannel = ch;
+  };
+
+  connect();
+
+  return () => {
+    active = false;
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (currentChannel) {
+      void client.removeChannel(currentChannel);
+      currentChannel = null;
+    }
+  };
 }
 
 export async function setStudentRaiseHand(

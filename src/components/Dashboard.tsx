@@ -12457,10 +12457,28 @@ export default function Dashboard(props: DashboardProps) {
       {viewingHubFile && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 text-white text-sm font-semibold">
-              <div className="px-5 py-3 rounded-xl bg-[#11183C] border border-white/15 flex items-center gap-2.5 shadow-xl">
-                <div className="w-5 h-5 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
-                <span>Loading PDF...</span>
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4">
+              <div className="w-full h-full max-w-[1280px] rounded-2xl overflow-hidden bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] flex flex-col shadow-2xl">
+                <div className="h-14 px-4 border-b border-[#E2E8F0] dark:border-[#232D61] flex items-center justify-between gap-3">
+                  <div className="h-4 w-48 rounded bg-slate-200 dark:bg-[#1E295A] animate-pulse" />
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#0F172A] dark:text-white">
+                    <div className="w-4 h-4 rounded-full border-2 border-[#7C3AED] border-t-transparent animate-spin" />
+                    <span>Opening PDF...</span>
+                  </div>
+                </div>
+                <div className="flex-1 bg-slate-100 dark:bg-[#0B102B] p-4 sm:p-8 flex justify-center overflow-hidden">
+                  <div className="w-full max-w-[790px] rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-6 sm:p-10 space-y-5 animate-pulse">
+                    <div className="h-5 w-2/3 rounded bg-slate-200 dark:bg-[#1E295A]" />
+                    <div className="h-3 w-1/3 rounded bg-slate-200/80 dark:bg-[#1A2452]" />
+                    <div className="h-px w-full bg-slate-200/80 dark:bg-[#232D61]" />
+                    <div className="space-y-2.5">
+                      <div className="h-3 w-full rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-11/12 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-4/5 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                    </div>
+                    <div className="h-48 w-full rounded-lg bg-slate-200/70 dark:bg-[#18224C]" />
+                  </div>
+                </div>
               </div>
             </div>
           }

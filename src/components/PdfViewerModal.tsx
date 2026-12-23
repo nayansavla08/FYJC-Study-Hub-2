@@ -1207,14 +1207,36 @@ export default function PdfViewerModal({
           ) : (
             <>
               {isLoading && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-white/95 dark:bg-[#11183C]/95 text-[#0F172A] dark:text-white p-4">
-                  <Loader2 className="w-7 h-7 animate-spin text-[#7C3AED]" />
-                  <div className="text-[13.5px] font-semibold">
-                    {isImageFile
-                      ? 'Loading Image...'
-                      : loadingStage === 'opening'
-                      ? 'Opening PDF...'
-                      : 'Loading PDF...'}
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-start overflow-hidden bg-slate-100 dark:bg-[#0B102B] p-4 sm:p-6 gap-4">
+                  <div className="inline-flex items-center gap-2 rounded-full bg-white dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#283470] px-3.5 py-1.5 shadow-sm text-[12.5px] font-semibold text-[#0F172A] dark:text-white">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7C3AED]" />
+                    <span>
+                      {isImageFile
+                        ? 'Loading Image...'
+                        : loadingStage === 'opening'
+                        ? 'Opening PDF...'
+                        : 'Loading PDF...'}
+                    </span>
+                  </div>
+                  <div className="w-full max-w-[790px] rounded-xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-sm p-6 sm:p-10 space-y-5 animate-pulse">
+                    <div className="space-y-2.5">
+                      <div className="h-5 w-2/3 rounded bg-slate-200 dark:bg-[#1E295A]" />
+                      <div className="h-3 w-1/3 rounded bg-slate-200/80 dark:bg-[#1A2452]" />
+                    </div>
+                    <div className="h-px w-full bg-slate-200/80 dark:bg-[#232D61]" />
+                    <div className="space-y-2.5">
+                      <div className="h-3 w-full rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-11/12 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-4/5 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-full rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-5/6 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                    </div>
+                    <div className="h-36 sm:h-48 w-full rounded-lg bg-slate-200/70 dark:bg-[#18224C]" />
+                    <div className="space-y-2.5">
+                      <div className="h-3 w-full rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-10/12 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                      <div className="h-3 w-3/4 rounded bg-slate-200/90 dark:bg-[#1D2856]" />
+                    </div>
                   </div>
                 </div>
               )}

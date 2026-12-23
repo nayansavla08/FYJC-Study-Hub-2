@@ -2152,6 +2152,26 @@ export function registerMeetingRoutes(app: Express): void {
           });
           break;
         }
+        case 'delete_private_message': {
+          if (!isValidUuid(body.messageId)) {
+            res.status(400).json({ ok: false, error: 'Invalid message ID.' });
+            return;
+          }
+          await fetch(
+            `${env.url}/rest/v1/private_messages?id=eq.${encodeURIComponent(
+              body.messageId
+            )}&meeting_id=eq.${encodeURIComponent(meetingId)}`,
+            {
+              method: 'PATCH',
+              headers: supabaseHeaders(env.anonKey, admin.bearerToken),
+              body: JSON.stringify({ is_deleted: true }),
+            }
+          );
+          await writeAuditLog(admin, meetingId, 'private_message_deleted', null, {
+            messageId: body.messageId,
+          });
+          break;
+        }
         default:
           res.status(400).json({ ok: false, error: 'Unknown control action.' });
           return;
@@ -2252,6 +2272,166 @@ export function registerMeetingRoutes(app: Express): void {
       }
       const rows = (await insRes.json()) as unknown[];
       res.json({ ok: true, message: rows[0] ?? null });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to send message.' });
+    }
+  });
+
+  // Private chat GET (Student sees ONLY own thread + Announcements; Admin sees ALL private queries + Announcements)
+  app.get('/api/meetings/:id/private-messages', async (req: Request, res: Response) => {
+    const meetingId = req.params.id;
+    if (!isValidUuid(meetingId)) {
+      res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
+      return;
+    }
+    const user = await verifyMeetingCaller(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+    const env = getSupabaseEnv();
+    const auth = restAuth(user.bearerToken);
+    try {
+      const isHost =
+        user.isAdmin || (await isMeetingCreator(env, user.bearerToken, meetingId, user.id));
+      const filter = isHost
+        ? `meeting_id=eq.${encodeURIComponent(meetingId)}&is_deleted=eq.false`
+        : `meeting_id=eq.${encodeURIComponent(
+            meetingId
+          )}&is_deleted=eq.false&or=(is_announcement.eq.true,sender_id.eq.${encodeURIComponent(
+            user.id
+          )},receiver_id.eq.${encodeURIComponent(user.id)})`;
+
+      const fetchRes = await fetch(
+        `${env.url}/rest/v1/private_messages?${filter}&order=timestamp.asc&limit=300`,
+        { headers: supabaseHeaders(auth.key, auth.bearer) }
+      );
+      if (!fetchRes.ok) {
+        res.status(200).json({ ok: true, messages: [] });
+        return;
+      }
+      const messages = await fetchRes.json();
+      res.json({ ok: true, messages: Array.isArray(messages) ? messages : [] });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to load messages.' });
+    }
+  });
+
+  // Private chat POST (Student -> Admin ONLY; Admin -> specific Student OR broadcast Announcement)
+  app.post('/api/meetings/:id/private-messages', async (req: Request, res: Response) => {
+    const meetingId = req.params.id;
+    if (!isValidUuid(meetingId)) {
+      res.status(400).json({ ok: false, error: 'Invalid meeting ID.' });
+      return;
+    }
+    const user = await verifyMeetingCaller(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+    const rateKey = `pchat:${meetingId}:${user.id}`;
+    if (!checkRateLimit(rateKey, 40, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Sending messages too fast.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      message?: unknown;
+      content?: unknown;
+      receiverId?: unknown;
+      isAnnouncement?: unknown;
+    };
+    const cleanText = sanitizePlainText(body.message ?? body.content, 1000);
+    if (!cleanText) {
+      res.status(400).json({ ok: false, error: 'Message cannot be empty.' });
+      return;
+    }
+
+    const env = getSupabaseEnv();
+    const auth = restAuth(user.bearerToken);
+    try {
+      const isHost =
+        user.isAdmin || (await isMeetingCreator(env, user.bearerToken, meetingId, user.id));
+
+      // Resolve target meeting host so Student queries go strictly to Host/Admin
+      const mRes = await fetch(
+        `${env.url}/rest/v1/meetings?id=eq.${encodeURIComponent(
+          meetingId
+        )}&select=id,created_by,room_name,status,chat_disabled&limit=1`,
+        { headers: supabaseHeaders(auth.key, auth.bearer) }
+      );
+      const mRows = (await mRes.json().catch(() => [])) as Array<{
+        created_by?: string | null;
+        room_name?: string;
+        status?: string;
+        chat_disabled?: boolean;
+      }>;
+      const meeting = mRows[0];
+      if (!isHost && meeting?.chat_disabled) {
+        res.status(403).json({ ok: false, error: 'Chat is currently disabled by Admin.' });
+        return;
+      }
+
+      const isAnnouncement = isHost ? Boolean(body.isAnnouncement) || !isValidUuid(body.receiverId) : false;
+      const receiverId = isHost
+        ? isAnnouncement
+          ? null
+          : String(body.receiverId)
+        : meeting?.created_by || null;
+
+      const nowIso = new Date().toISOString();
+      const insRes = await fetch(`${env.url}/rest/v1/private_messages`, {
+        method: 'POST',
+        headers: supabaseHeaders(auth.key, auth.bearer, {
+          Prefer: 'return=representation',
+        }),
+        body: JSON.stringify({
+          meeting_id: meetingId,
+          sender_id: user.id,
+          receiver_id: receiverId,
+          sender_name: sanitizePlainText(user.name, 120),
+          sender_role: isHost ? user.role : 'student',
+          is_announcement: isAnnouncement,
+          message: cleanText,
+          is_deleted: false,
+          timestamp: nowIso,
+        }),
+      });
+      if (!insRes.ok) {
+        res.status(403).json({ ok: false, error: 'Unable to send message right now.' });
+        return;
+      }
+      const rows = (await insRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      const saved = rows[0] ?? null;
+
+      // Also push over LiveKit Data Channel to ONLY intended recipients when configured
+      if (saved && meeting?.room_name) {
+        const rs = getLivekitRoomService();
+        if (rs) {
+          const payload = Buffer.from(
+            JSON.stringify({
+              type: isAnnouncement ? 'announcement' : 'private_message',
+              message: saved,
+            })
+          );
+          const destinationIdentities = isAnnouncement
+            ? undefined
+            : isHost && receiverId
+            ? [receiverId]
+            : receiverId
+            ? [receiverId]
+            : undefined;
+          // Only push targeted private message via server when destinationIdentities is known
+          if (isAnnouncement || destinationIdentities) {
+            await rs
+              .sendData(meeting.room_name, payload, 1, {
+                destinationIdentities,
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      res.json({ ok: true, message: saved });
     } catch {
       res.status(500).json({ ok: false, error: 'Failed to send message.' });
     }

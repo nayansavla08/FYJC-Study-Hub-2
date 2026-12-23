@@ -54,6 +54,7 @@ import {
   formatElapsedTimer,
   formatMeetingDate,
   formatMeetingTime,
+  getCachedMeetingsSnapshot,
   kickMeetingStudent,
   MAX_MEETING_DURATION_MINUTES,
   MAX_MEETING_PARTICIPANTS,
@@ -113,14 +114,28 @@ export default function MeetingSection({
   const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>('meetings');
   const [studentSubTab, setStudentSubTab] = useState<StudentSubTab>('meetings');
 
-  const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
+  const [meetings, setMeetings] = useState<MeetingRecord[]>(
+    () => getCachedMeetingsSnapshot() || []
+  );
   const [instructions, setInstructions] = useState<MeetingInstructionRecord[]>([]);
   const [recordings, setRecordings] = useState<RecordingRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<MeetingAuditLogRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(
+    () => !(getCachedMeetingsSnapshot()?.length)
+  );
   const [schemaMissing, setSchemaMissing] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Lazy pagination limits to keep DOM light and scrolling fast
+  const [visibleMeetingsCount, setVisibleMeetingsCount] = useState(12);
+  const [visibleInstructionsCount, setVisibleInstructionsCount] = useState(15);
+  const [visibleAttendanceCount, setVisibleAttendanceCount] = useState(25);
+  const [visibleAuditCount, setVisibleAuditCount] = useState(30);
+  const adminSubTabRef = useRef<AdminSubTab>(adminSubTab);
+  const hasCachedMeetingsRef = useRef<boolean>(Boolean(getCachedMeetingsSnapshot()?.length));
+  const auditLoadedRef = useRef(false);
+  const realtimeTimerRef = useRef<number | null>(null);
 
   // Admin Tab Name & Publish Controls
   const [editingTabName, setEditingTabName] = useState(false);
@@ -188,65 +203,132 @@ export default function MeetingSection({
     }, 4500);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    const [setRes, mRes, iRes, rRes] = await Promise.all([
-      fetchMeetingSettings(),
-      fetchMeetings(),
-      fetchMeetingInstructions(null),
-      fetchRecordings(),
-    ]);
-    if (setRes.schemaMissing || mRes.schemaMissing) {
-      setSchemaMissing(true);
-    } else {
-      setSchemaMissing(false);
+  useEffect(() => {
+    adminSubTabRef.current = adminSubTab;
+    if (isAdmin && (adminSubTab === 'audit' || adminSubTab === 'stats') && !auditLoadedRef.current) {
+      auditLoadedRef.current = true;
+      void fetchAuditLogs().then(setAuditLogs);
     }
-    if (setRes.ok) onSettingsChanged(setRes.settings);
-    if (mRes.ok) {
-      setMeetings(mRes.meetings);
-      setSelectedStatsMeetingId((prev) => prev || mRes.meetings[0]?.id || '');
-    }
-    if (iRes.ok) setInstructions(iRes.instructions);
-    setRecordings(rRes);
-
-    const attList = await fetchAttendanceRecords();
-    setAttendance(attList);
-    if (!isAdmin) {
-      setMyAttendedIds(new Set(attList.filter((a) => a.userId === userId).map((a) => a.meetingId)));
-    }
-    if (isAdmin) {
-      const logs = await fetchAuditLogs();
-      setAuditLogs(logs);
-    }
-    if (!isAdmin) {
-      const lp = await fetchLockedStudentProfile(userId);
-      setLockedProfile({ fullName: lp.fullName, complete: lp.complete, loaded: true });
-    }
-    setLoading(false);
-  }, [isAdmin, onSettingsChanged, userId]);
+  }, [adminSubTab, isAdmin]);
 
   useEffect(() => {
-    void loadAll();
+    setVisibleAttendanceCount(25);
+  }, [selectedStatsMeetingId]);
+
+  const loadAll = useCallback(
+    async (options?: { silent?: boolean; force?: boolean }) => {
+      const silent = options?.silent === true;
+      const force = options?.force === true;
+      if (!silent && !hasCachedMeetingsRef.current) {
+        setLoading(true);
+      }
+      const [setRes, mRes, iRes, rRes, attList] = await Promise.all([
+        fetchMeetingSettings({ force }),
+        fetchMeetings({ force }),
+        fetchMeetingInstructions(null, { force }),
+        fetchRecordings(),
+        fetchAttendanceRecords(),
+      ]);
+      if (setRes.schemaMissing || mRes.schemaMissing) {
+        setSchemaMissing(true);
+      } else {
+        setSchemaMissing(false);
+      }
+      if (setRes.ok) onSettingsChanged(setRes.settings);
+      if (mRes.ok) {
+        hasCachedMeetingsRef.current = true;
+        setMeetings(mRes.meetings);
+        setSelectedStatsMeetingId((prev) => prev || mRes.meetings[0]?.id || '');
+      }
+      if (iRes.ok) setInstructions(iRes.instructions);
+      setRecordings(rRes);
+
+      setAttendance(attList);
+      if (!isAdmin) {
+        setMyAttendedIds(new Set(attList.filter((a) => a.userId === userId).map((a) => a.meetingId)));
+      }
+      if (isAdmin && (adminSubTabRef.current === 'audit' || adminSubTabRef.current === 'stats')) {
+        auditLoadedRef.current = true;
+        const logs = await fetchAuditLogs();
+        setAuditLogs(logs);
+      }
+      if (!isAdmin) {
+        const lp = await fetchLockedStudentProfile(userId, { force });
+        setLockedProfile({ fullName: lp.fullName, complete: lp.complete, loaded: true });
+      }
+      setLoading(false);
+    },
+    [isAdmin, onSettingsChanged, userId]
+  );
+
+  useEffect(() => {
+    void loadAll({ silent: hasCachedMeetingsRef.current });
   }, [loadAll]);
 
-  // Realtime sync for meetings, instructions, recordings, security audit alerts
+  // Debounced Realtime sync for meetings, instructions, recordings, attendance, audit alerts
   useEffect(() => {
     if (!supabase) return;
     const client = supabase;
+    const scheduleRefresh = (kind: 'meetings' | 'instructions' | 'recordings' | 'attendance') => {
+      if (realtimeTimerRef.current !== null) {
+        window.clearTimeout(realtimeTimerRef.current);
+      }
+      realtimeTimerRef.current = window.setTimeout(() => {
+        realtimeTimerRef.current = null;
+        if (kind === 'meetings') {
+          void fetchMeetings({ force: true }).then((mRes) => {
+            if (mRes.ok) {
+              hasCachedMeetingsRef.current = true;
+              setMeetings(mRes.meetings);
+              setSelectedStatsMeetingId((prev) => prev || mRes.meetings[0]?.id || '');
+            }
+          });
+        } else if (kind === 'instructions') {
+          void fetchMeetingInstructions(null, { force: true }).then((iRes) => {
+            if (iRes.ok) setInstructions(iRes.instructions);
+          });
+        } else if (kind === 'recordings') {
+          void fetchRecordings().then(setRecordings);
+        } else {
+          void fetchAttendanceRecords().then((attList) => {
+            setAttendance(attList);
+            if (!isAdmin) {
+              setMyAttendedIds(
+                new Set(attList.filter((a) => a.userId === userId).map((a) => a.meetingId))
+              );
+            }
+          });
+        }
+      }, 350);
+    };
     const ch = client
       .channel(`meeting-section-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, () => void loadAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'instructions' }, () => void loadAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'recordings' }, () => void loadAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance' }, () => void loadAll())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, () =>
+        scheduleRefresh('meetings')
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'instructions' }, () =>
+        scheduleRefresh('instructions')
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'recordings' }, () =>
+        scheduleRefresh('recordings')
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance' }, () =>
+        scheduleRefresh('attendance')
+      )
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_audit_logs' }, () => {
-        if (isAdmin) void fetchAuditLogs().then(setAuditLogs);
+        if (isAdmin && (adminSubTabRef.current === 'audit' || adminSubTabRef.current === 'stats')) {
+          void fetchAuditLogs().then(setAuditLogs);
+        }
       })
       .subscribe();
     return () => {
+      if (realtimeTimerRef.current !== null) {
+        window.clearTimeout(realtimeTimerRef.current);
+        realtimeTimerRef.current = null;
+      }
       void client.removeChannel(ch);
     };
-  }, [isAdmin, loadAll]);
+  }, [isAdmin, userId]);
 
   // Admin: load live join requests & participants for selected stats meeting
   useEffect(() => {
@@ -440,7 +522,7 @@ export default function MeetingSection({
     setEditingMeetingId(null);
     setMeetingForm(EMPTY_MEETING_FORM);
     notify('ok', editingMeetingId ? 'Meeting updated.' : 'Meeting scheduled.');
-    void loadAll();
+    void loadAll({ silent: true, force: true });
   };
 
   const handleStartMeeting = async (m: MeetingRecord) => {
@@ -452,7 +534,7 @@ export default function MeetingSection({
     const updated = { ...m, status: 'live' as const, startedAt: new Date().toISOString() };
     setSelectedStatsMeetingId(m.id);
     setActiveRoomMeeting(updated);
-    void loadAll();
+    void loadAll({ silent: true, force: true });
   };
 
   const handleEndMeeting = async (m: MeetingRecord) => {
@@ -462,7 +544,7 @@ export default function MeetingSection({
       return;
     }
     notify('ok', `Meeting "${m.title}" ended for all participants.`);
-    void loadAll();
+    void loadAll({ silent: true, force: true });
   };
 
   const handleStudentRequestJoin = async (m: MeetingRecord) => {
@@ -558,7 +640,7 @@ export default function MeetingSection({
     setInstTitle('');
     setInstContent('');
     notify('ok', editingInstId ? 'Instruction updated.' : 'Instruction added.');
-    void loadAll();
+    void loadAll({ silent: true, force: true });
   };
 
   // Live Stats computation (Admin ONLY)
@@ -602,7 +684,7 @@ export default function MeetingSection({
         onExit={(reason) => {
           setActiveRoomMeeting(null);
           if (reason) notify('err', reason);
-          void loadAll();
+          void loadAll({ silent: true, force: true });
         }}
       />
     );
@@ -671,7 +753,7 @@ export default function MeetingSection({
   const visibleRecordings = isAdmin ? recordings : recordings.filter((r) => r.isPublished);
 
   return (
-    <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 sm:p-5 flex flex-col gap-4 overflow-y-auto">
+    <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 sm:p-5 flex flex-col gap-4 overflow-y-auto overscroll-contain touch-scroll-smooth">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -976,7 +1058,7 @@ export default function MeetingSection({
                 </div>
               ) : (
                 <div className="divide-y divide-[#E2E8F0] dark:divide-[#232D61] border border-[#E2E8F0] dark:border-[#232D61] rounded-xl overflow-hidden">
-                  {meetings.map((m) => {
+                  {meetings.slice(0, visibleMeetingsCount).map((m) => {
                     const effectiveStatus = computeEffectiveMeetingStatus(m);
                     const studentAttended = !isAdmin && myAttendedIds.has(m.id);
                     const meetingInst = instructions.filter(
@@ -986,7 +1068,7 @@ export default function MeetingSection({
                     return (
                       <div
                         key={m.id}
-                        className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-[#11183C]"
+                        className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-[#11183C] cv-auto"
                       >
                         <div className="min-w-0 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -1125,6 +1207,17 @@ export default function MeetingSection({
                   })}
                 </div>
               )}
+              {meetings.length > visibleMeetingsCount && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleMeetingsCount((c) => c + 12)}
+                    className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1A2458] dark:hover:bg-[#243273] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Load More Meetings ({meetings.length - visibleMeetingsCount} more)
+                  </button>
+                </div>
+              )}
 
               {/* Published Recordings preview section for Students */}
               {!isAdmin && visibleRecordings.length > 0 && (
@@ -1244,14 +1337,14 @@ export default function MeetingSection({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {instructions.map((ins) => {
+                  {instructions.slice(0, visibleInstructionsCount).map((ins) => {
                     const mName = ins.meetingId
                       ? meetings.find((m) => m.id === ins.meetingId)?.title || 'Meeting'
                       : 'General Instructions';
                     return (
                       <div
                         key={ins.id}
-                        className="rounded-xl border border-[#E2E8F0] dark:border-[#232D61] p-4 bg-white dark:bg-[#11183C] space-y-1.5"
+                        className="rounded-xl border border-[#E2E8F0] dark:border-[#232D61] p-4 bg-white dark:bg-[#11183C] space-y-1.5 cv-auto"
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -1291,6 +1384,17 @@ export default function MeetingSection({
                       </div>
                     );
                   })}
+                </div>
+              )}
+              {instructions.length > visibleInstructionsCount && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleInstructionsCount((c) => c + 15)}
+                    className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1A2458] dark:hover:bg-[#243273] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Load More ({instructions.length - visibleInstructionsCount} more)
+                  </button>
                 </div>
               )}
             </div>
@@ -1564,7 +1668,7 @@ export default function MeetingSection({
                         </td>
                       </tr>
                     ) : (
-                      stats.rows.map((row) => (
+                      stats.rows.slice(0, visibleAttendanceCount).map((row) => (
                         <tr key={row.id} className="text-[#0F172A] dark:text-slate-200">
                           <td className="px-3.5 py-2.5">
                             <div className="font-medium">{row.studentName}</div>
@@ -1592,6 +1696,17 @@ export default function MeetingSection({
                   </tbody>
                 </table>
               </div>
+              {stats.rows.length > visibleAttendanceCount && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleAttendanceCount((c) => c + 25)}
+                    className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1A2458] dark:hover:bg-[#243273] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Show More ({stats.rows.length - visibleAttendanceCount} more)
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1632,7 +1747,7 @@ export default function MeetingSection({
                           type="button"
                           onClick={() =>
                             void toggleRecordingPublished(rec, !rec.isPublished).then(() =>
-                              void loadAll()
+                              void loadAll({ silent: true, force: true })
                             )
                           }
                           className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
@@ -1660,37 +1775,50 @@ export default function MeetingSection({
 
           {/* ADMIN ONLY: AUDIT LOG */}
           {isAdmin && activeSubTab === 'audit' && (
-            <div className="overflow-x-auto border border-[#E2E8F0] dark:border-[#232D61] rounded-xl">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#F8FAFC] dark:bg-[#161F4D] text-slate-600 dark:text-slate-300">
-                  <tr>
-                    <th className="px-3.5 py-2.5 font-semibold">Time</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Actor</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Role</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
-                  {auditLogs.length === 0 ? (
+            <div className="space-y-3">
+              <div className="overflow-x-auto border border-[#E2E8F0] dark:border-[#232D61] rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F8FAFC] dark:bg-[#161F4D] text-slate-600 dark:text-slate-300">
                     <tr>
-                      <td colSpan={4} className="px-3.5 py-8 text-center text-slate-500">
-                        No audit events recorded yet.
-                      </td>
+                      <th className="px-3.5 py-2.5 font-semibold">Time</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Actor</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Role</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Action</th>
                     </tr>
-                  ) : (
-                    auditLogs.map((log) => (
-                      <tr key={log.id} className="text-[#0F172A] dark:text-slate-200">
-                        <td className="px-3.5 py-2 tabular-nums whitespace-nowrap">
-                          {new Date(log.createdAt).toLocaleString('en-IN')}
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#232D61]">
+                    {auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-3.5 py-8 text-center text-slate-500">
+                          No audit events recorded yet.
                         </td>
-                        <td className="px-3.5 py-2">{log.actorName || 'User'}</td>
-                        <td className="px-3.5 py-2 capitalize">{log.actorRole}</td>
-                        <td className="px-3.5 py-2 font-mono">{log.action}</td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      auditLogs.slice(0, visibleAuditCount).map((log) => (
+                        <tr key={log.id} className="text-[#0F172A] dark:text-slate-200">
+                          <td className="px-3.5 py-2 tabular-nums whitespace-nowrap">
+                            {new Date(log.createdAt).toLocaleString('en-IN')}
+                          </td>
+                          <td className="px-3.5 py-2">{log.actorName || 'User'}</td>
+                          <td className="px-3.5 py-2 capitalize">{log.actorRole}</td>
+                          <td className="px-3.5 py-2 font-mono">{log.action}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {auditLogs.length > visibleAuditCount && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleAuditCount((c) => c + 30)}
+                    className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1A2458] dark:hover:bg-[#243273] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Show More ({auditLogs.length - visibleAuditCount} more)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -1716,7 +1844,7 @@ export default function MeetingSection({
           onConfirm={() => {
             const target = confirmDeleteMeeting;
             setConfirmDeleteMeeting(null);
-            void deleteMeeting(target.id).then(() => void loadAll());
+            void deleteMeeting(target.id).then(() => void loadAll({ silent: true, force: true }));
           }}
         />
       )}
@@ -1729,7 +1857,9 @@ export default function MeetingSection({
           onConfirm={() => {
             const target = confirmDeleteInst;
             setConfirmDeleteInst(null);
-            void deleteMeetingInstruction(target.id).then(() => void loadAll());
+            void deleteMeetingInstruction(target.id).then(() =>
+              void loadAll({ silent: true, force: true })
+            );
           }}
         />
       )}
@@ -1742,7 +1872,7 @@ export default function MeetingSection({
           onConfirm={() => {
             const target = confirmDeleteRec;
             setConfirmDeleteRec(null);
-            void deleteRecording(target).then(() => void loadAll());
+            void deleteRecording(target).then(() => void loadAll({ silent: true, force: true }));
           }}
         />
       )}

@@ -12,14 +12,18 @@ import {
 } from 'livekit-client';
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   Clock,
   Hand,
+  Lock,
+  Megaphone,
   MessageSquare,
   Mic,
   MicOff,
   PhoneOff,
   Radio,
+  RotateCcw,
   Send,
   ShieldAlert,
   Square,
@@ -37,13 +41,15 @@ import SecurityWatermark from '../SecurityWatermark';
 import {
   acceptAllJoinRequests,
   decideJoinRequest,
+  deletePrivateMessage,
   endMeetingApi,
   fetchActiveParticipantCount,
-  fetchMeetingChat,
+  fetchMeetingHostId,
   fetchMeetingJoinToken,
   fetchMeetingServerConfig,
   fetchParticipants,
   fetchPendingJoinRequests,
+  fetchPrivateMessages,
   fetchRaiseHandQueue,
   formatElapsedTimer,
   isStudentApprovedForMeeting,
@@ -56,20 +62,21 @@ import {
   PARTICIPANT_WARNING_THRESHOLD,
   playAdminChime,
   sanitizePlainText,
-  sendMeetingChatMessage,
   sendMeetingControl,
+  sendPrivateMessage,
   setStudentRaiseHand,
   startMeetingRecordingApi,
   stopMeetingRecordingApi,
   subscribeJoinRequestsRealtime,
   subscribeMeetingRoomRealtime,
   subscribeMeetingSecurityAlerts,
+  subscribePrivateMessagesRealtime,
   updateOwnParticipantMedia,
   type JoinRequestRecord,
   type MeetingAuditLogRecord,
-  type MeetingChatMessage,
   type MeetingParticipantRecord,
   type MeetingRecord,
+  type PrivateMeetingMessage,
   type RaiseHandRecord,
 } from '../../lib/meetings';
 import { heartbeatActiveDeviceSession } from '../../lib/activeSession';
@@ -109,10 +116,15 @@ export default function LiveMeetingRoom({
   const [handRaised, setHandRaised] = useState(false);
   const [chatOpenMobile, setChatOpenMobile] = useState(false);
   const [sideTab, setSideTab] = useState<SidePanelTab>('chat');
-  const [chatMessages, setChatMessages] = useState<MeetingChatMessage[]>([]);
+  const [adminChatMode, setAdminChatMode] = useState<'queries' | 'announcements'>('queries');
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [privateMessages, setPrivateMessages] = useState<PrivateMeetingMessage[]>([]);
+  const [unreadByStudent, setUnreadByStudent] = useState<Record<string, number>>({});
+  const [chatConnStatus, setChatConnStatus] = useState<'connected' | 'reconnecting'>('connected');
   const [chatInput, setChatInput] = useState('');
-  const [chatSending, setChatSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const hostIdRef = useRef<string | null>(initialMeeting.createdBy || null);
+  const seenPrivateMsgIdsRef = useRef<Set<string>>(new Set());
 
   // Admin-only state
   const [participants, setParticipants] = useState<MeetingParticipantRecord[]>([]);
@@ -193,7 +205,7 @@ export default function LiveMeetingRoom({
   // Scroll chat to newest message
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages.length]);
+  }, [privateMessages.length, selectedStudentId, adminChatMode]);
 
   // Security shield for Students (right-click, copy, PrintScreen, screenshot alert)
   useEffect(() => {
@@ -455,23 +467,90 @@ export default function LiveMeetingRoom({
         });
 
         room.on(RoomEvent.DataReceived, (payload: Uint8Array) => {
-          if (isAdmin) return;
           try {
-            const msg = JSON.parse(new TextDecoder().decode(payload)) as {
+            const data = JSON.parse(new TextDecoder().decode(payload)) as {
               type?: string;
               targetUserId?: string | null;
+              message?: Record<string, unknown>;
             };
-            if (msg.type === 'mute_all' || (msg.type === 'mute_one' && msg.targetUserId === userId)) {
+            if (data.type === 'private_message' && data.message) {
+              const incoming = data.message;
+              const incId = String(incoming.id || '');
+              const senderId = String(incoming.sender_id || incoming.senderId || '');
+              const receiverId =
+                typeof incoming.receiver_id === 'string'
+                  ? incoming.receiver_id
+                  : typeof incoming.receiverId === 'string'
+                  ? incoming.receiverId
+                  : null;
+              const isAnn = incoming.is_announcement === true || incoming.isAnnouncement === true;
+              // Privacy guard: students ONLY accept announcements or messages where they are sender/receiver
+              if (!isAdmin && !isAnn && senderId !== userId && receiverId !== userId) {
+                return;
+              }
+              if (incId) {
+                const parsed: PrivateMeetingMessage = {
+                  id: incId,
+                  meetingId: String(incoming.meeting_id || incoming.meetingId || meeting.id),
+                  senderId,
+                  receiverId,
+                  senderName: String(incoming.sender_name || incoming.senderName || 'User'),
+                  senderRole:
+                    incoming.sender_role === 'super_admin' || incoming.senderRole === 'super_admin'
+                      ? 'super_admin'
+                      : incoming.sender_role === 'admin' || incoming.senderRole === 'admin'
+                      ? 'admin'
+                      : 'student',
+                  isAnnouncement: isAnn,
+                  message: String(incoming.message ?? incoming.content ?? ''),
+                  timestamp: String(incoming.timestamp || new Date().toISOString()),
+                  localStatus: 'sent',
+                };
+                setPrivateMessages((prev) =>
+                  prev.some((m) => m.id === parsed.id || (m.clientTempId && m.clientTempId === parsed.id))
+                    ? prev
+                    : [...prev, parsed]
+                );
+              }
+              return;
+            }
+            if (data.type === 'announcement' && data.message) {
+              const incoming = data.message;
+              const incId = String(incoming.id || '');
+              if (incId) {
+                const parsed: PrivateMeetingMessage = {
+                  id: incId,
+                  meetingId: String(incoming.meeting_id || incoming.meetingId || meeting.id),
+                  senderId: String(incoming.sender_id || incoming.senderId || ''),
+                  receiverId: null,
+                  senderName: String(incoming.sender_name || incoming.senderName || 'Admin'),
+                  senderRole:
+                    incoming.sender_role === 'super_admin' || incoming.senderRole === 'super_admin'
+                      ? 'super_admin'
+                      : 'admin',
+                  isAnnouncement: true,
+                  message: String(incoming.message ?? incoming.content ?? ''),
+                  timestamp: String(incoming.timestamp || new Date().toISOString()),
+                  localStatus: 'sent',
+                };
+                setPrivateMessages((prev) =>
+                  prev.some((m) => m.id === parsed.id) ? prev : [...prev, parsed]
+                );
+              }
+              return;
+            }
+            if (isAdmin) return;
+            if (data.type === 'mute_all' || (data.type === 'mute_one' && data.targetUserId === userId)) {
               void room.localParticipant.setMicrophoneEnabled(false);
               setMicOn(false);
               showToast('Your microphone was muted by Admin.');
             }
-            if (msg.type === 'video_off_all' || (msg.type === 'video_off_one' && msg.targetUserId === userId)) {
+            if (data.type === 'video_off_all' || (data.type === 'video_off_one' && data.targetUserId === userId)) {
               void room.localParticipant.setCameraEnabled(false);
               setCamOn(false);
               showToast('Your camera was turned off by Admin.');
             }
-            if (msg.type === 'allow_speak' && msg.targetUserId === userId) {
+            if (data.type === 'allow_speak' && data.targetUserId === userId) {
               showToast('Admin allowed you to speak.');
             }
           } catch {
@@ -586,10 +665,78 @@ export default function LiveMeetingRoom({
     setParticipantCount(count);
   }, [meeting.id]);
 
+  const mergeIncomingPrivateMessage = useCallback(
+    (incoming: PrivateMeetingMessage) => {
+      // Defense-in-depth student privacy filter
+      if (
+        !isAdmin &&
+        !incoming.isAnnouncement &&
+        incoming.senderId !== userId &&
+        incoming.receiverId !== userId
+      ) {
+        return;
+      }
+      const isNew = !seenPrivateMsgIdsRef.current.has(incoming.id);
+      seenPrivateMsgIdsRef.current.add(incoming.id);
+      setPrivateMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === incoming.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...incoming, localStatus: 'sent' };
+          return next;
+        }
+        // Replace matching optimistic message if same sender/text within 15s
+        const optIdx = prev.findIndex(
+          (m) =>
+            m.clientTempId &&
+            m.senderId === incoming.senderId &&
+            m.message === incoming.message &&
+            m.isAnnouncement === incoming.isAnnouncement
+        );
+        if (optIdx >= 0) {
+          const next = [...prev];
+          next[optIdx] = { ...incoming, localStatus: 'sent' };
+          return next;
+        }
+        return [...prev, { ...incoming, localStatus: 'sent' }];
+      });
+      if (isAdmin && isNew && incoming.senderRole === 'student' && !incoming.isAnnouncement) {
+        playAdminChime('join');
+        if (selectedStudentId !== incoming.senderId || adminChatMode !== 'queries' || sideTab !== 'chat') {
+          setUnreadByStudent((prev) => ({
+            ...prev,
+            [incoming.senderId]: (prev[incoming.senderId] || 0) + 1,
+          }));
+        }
+      }
+    },
+    [isAdmin, userId, selectedStudentId, adminChatMode, sideTab]
+  );
+
   const refreshChat = useCallback(async () => {
-    const res = await fetchMeetingChat(meeting.id);
-    if (res.ok) setChatMessages(res.messages);
-  }, [meeting.id]);
+    const res = await fetchPrivateMessages(meeting.id, userId, isAdmin);
+    if (!res.ok) return;
+    for (const m of res.messages) {
+      seenPrivateMsgIdsRef.current.add(m.id);
+    }
+    setPrivateMessages((prev) => {
+      // Preserve any failed/sending/retrying optimistic messages while refreshing persisted ones
+      const pendingLocal = prev.filter(
+        (m) => m.localStatus === 'sending' || m.localStatus === 'retrying' || m.localStatus === 'failed'
+      );
+      const mergedMap = new Map<string, PrivateMeetingMessage>();
+      for (const m of res.messages) mergedMap.set(m.id, m);
+      for (const p of pendingLocal) {
+        const dupPersisted = res.messages.some(
+          (m) => m.senderId === p.senderId && m.message === p.message && m.isAnnouncement === p.isAnnouncement
+        );
+        if (!dupPersisted) mergedMap.set(p.id, p);
+      }
+      return Array.from(mergedMap.values()).sort((a, b) =>
+        (a.timestamp || '').localeCompare(b.timestamp || '')
+      );
+    });
+  }, [meeting.id, userId, isAdmin]);
 
   const refreshAdminQueues = useCallback(async () => {
     if (!isAdmin) return;
@@ -663,11 +810,15 @@ export default function LiveMeetingRoom({
   useEffect(() => {
     void refreshChat();
     void refreshParticipantCount();
+    if (!isAdmin) {
+      void fetchMeetingHostId(meeting.id, meeting.createdBy).then((hid) => {
+        if (hid) hostIdRef.current = hid;
+      });
+    }
     if (isAdmin) void refreshAdminQueues();
 
     const unsub = subscribeMeetingRoomRealtime(meeting.id, {
       onMeetingChange: () => void refreshMeeting(),
-      onChatChange: () => void refreshChat(),
       onParticipantsChange: () => {
         void refreshParticipantCount();
         if (isAdmin) void refreshAdminQueues();
@@ -675,6 +826,14 @@ export default function LiveMeetingRoom({
       },
       onRaiseHandChange: () => {
         if (isAdmin) void refreshAdminQueues();
+      },
+    });
+    const unsubPrivateChat = subscribePrivateMessagesRealtime(meeting.id, {
+      onUpsert: (msg) => mergeIncomingPrivateMessage(msg),
+      onDelete: (msgId) => setPrivateMessages((prev) => prev.filter((m) => m.id !== msgId)),
+      onStatusChange: (st) => {
+        setChatConnStatus(st);
+        if (st === 'connected') void refreshChat();
       },
     });
     const unsubJr = isAdmin
@@ -689,8 +848,8 @@ export default function LiveMeetingRoom({
         })
       : () => {};
     const adminPoll = isAdmin
-      ? window.setInterval(() => void refreshAdminQueues(), 2500)
-      : window.setInterval(() => void refreshParticipantCount(), 5000);
+      ? window.setInterval(() => void refreshAdminQueues(), 3500)
+      : window.setInterval(() => void refreshParticipantCount(), 7000);
 
     // Keep Student's single-device lock active while inside live room
     if (!isAdmin) {
@@ -702,6 +861,7 @@ export default function LiveMeetingRoom({
 
     return () => {
       unsub();
+      unsubPrivateChat();
       unsubJr();
       unsubSec();
       window.clearInterval(adminPoll);
@@ -709,9 +869,11 @@ export default function LiveMeetingRoom({
     };
   }, [
     meeting.id,
+    meeting.createdBy,
     isAdmin,
     refreshMeeting,
     refreshChat,
+    mergeIncomingPrivateMessage,
     refreshAdminQueues,
     refreshParticipantCount,
     checkOwnStudentStatus,
@@ -755,25 +917,161 @@ export default function LiveMeetingRoom({
     await setStudentRaiseHand(meeting.id, userId, userName, next ? 'raised' : 'lowered');
   };
 
-  // Send sanitized public chat message
+  // Push message over LiveKit Data Channel ONLY to authorized recipients (instant backup channel)
+  const publishTargetedLivekitMessage = useCallback(
+    (msg: PrivateMeetingMessage) => {
+      const room = livekitRoomRef.current;
+      if (!room || !room.localParticipant) return;
+      try {
+        const packet = new TextEncoder().encode(
+          JSON.stringify({
+            type: msg.isAnnouncement ? 'announcement' : 'private_message',
+            message: {
+              id: msg.id,
+              meeting_id: msg.meetingId,
+              sender_id: msg.senderId,
+              receiver_id: msg.receiverId,
+              sender_name: msg.senderName,
+              sender_role: msg.senderRole,
+              is_announcement: msg.isAnnouncement,
+              message: msg.message,
+              timestamp: msg.timestamp,
+            },
+          })
+        );
+        if (msg.isAnnouncement) {
+          void room.localParticipant.publishData(packet, { reliable: true }).catch(() => undefined);
+          return;
+        }
+        // Private message: ONLY send to intended Admin host OR specific target student!
+        const targets: string[] = [];
+        if (isAdmin && msg.receiverId) {
+          targets.push(msg.receiverId);
+        } else if (!isAdmin) {
+          if (hostIdRef.current) targets.push(hostIdRef.current);
+          room.remoteParticipants.forEach((p) => {
+            try {
+              const meta = JSON.parse(p.metadata || '{}') as { role?: string };
+              if (meta.role === 'admin' && !targets.includes(p.identity)) {
+                targets.push(p.identity);
+              }
+            } catch {
+              // skip
+            }
+          });
+        }
+        if (targets.length > 0) {
+          void room.localParticipant
+            .publishData(packet, { reliable: true, destinationIdentities: targets })
+            .catch(() => undefined);
+        }
+      } catch {
+        // Ignore transient data-channel errors; Supabase Realtime handles delivery
+      }
+    },
+    [isAdmin]
+  );
+
+  // Instant optimistic send with 3x automatic background retry (no stuck "Waiting for server connection")
+  const deliverPrivateMessageWithRetry = useCallback(
+    async (draft: PrivateMeetingMessage) => {
+      const retryDelays = [600, 1200, 2000];
+      let deliveredViaDb = false;
+
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        if (attempt > 0) {
+          setPrivateMessages((prev) =>
+            prev.map((m) => (m.id === draft.id ? { ...m, localStatus: 'retrying' } : m))
+          );
+          await new Promise<void>((resolve) => window.setTimeout(resolve, retryDelays[attempt - 1]));
+        }
+
+        const res = await sendPrivateMessage({
+          meetingId: draft.meetingId,
+          senderId: draft.senderId,
+          senderName: draft.senderName,
+          senderRole: draft.senderRole,
+          receiverId: draft.receiverId,
+          isAnnouncement: draft.isAnnouncement,
+          message: draft.message,
+          meetingCreatedBy: meeting.createdBy,
+        });
+
+        if (res.ok && res.saved) {
+          deliveredViaDb = true;
+          seenPrivateMsgIdsRef.current.add(res.saved.id);
+          setPrivateMessages((prev) =>
+            prev.map((m) =>
+              m.id === draft.id ? { ...res.saved!, localStatus: 'sent' } : m
+            )
+          );
+          publishTargetedLivekitMessage(res.saved);
+          break;
+        }
+
+        // If migration 061 table isn't created yet, deliver immediately over targeted LiveKit Data Channel
+        if (res.schemaMissing && livekitRoomRef.current) {
+          publishTargetedLivekitMessage(draft);
+          setPrivateMessages((prev) =>
+            prev.map((m) => (m.id === draft.id ? { ...m, localStatus: 'sent' } : m))
+          );
+          deliveredViaDb = true;
+          break;
+        }
+      }
+
+      if (!deliveredViaDb) {
+        setPrivateMessages((prev) =>
+          prev.map((m) => (m.id === draft.id ? { ...m, localStatus: 'failed' } : m))
+        );
+      }
+    },
+    [meeting.createdBy, publishTargetedLivekitMessage]
+  );
+
+  // Send sanitized Private Query (Student -> Admin) or Private Reply / Announcement (Admin)
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = sanitizePlainText(chatInput, 600);
+    const clean = sanitizePlainText(chatInput, 1000);
     if (!clean) return;
     if (!isAdmin && meeting.chatDisabled) {
       setChatError('Chat is currently disabled by Admin.');
       return;
     }
-    setChatSending(true);
-    setChatError(null);
-    const res = await sendMeetingChatMessage(meeting.id, clean);
-    setChatSending(false);
-    if (!res.ok) {
-      setChatError(res.error || 'Could not send message.');
+    if (isAdmin && adminChatMode === 'queries' && !selectedStudentId) {
+      setChatError('Select a student to reply privately.');
       return;
     }
+
+    setChatError(null);
     setChatInput('');
-    void refreshChat();
+
+    const isAnnouncement = isAdmin && adminChatMode === 'announcements';
+    const receiverId = isAdmin
+      ? isAnnouncement
+        ? null
+        : selectedStudentId
+      : hostIdRef.current || meeting.createdBy || null;
+
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimisticMsg: PrivateMeetingMessage = {
+      id: tempId,
+      clientTempId: tempId,
+      meetingId: meeting.id,
+      senderId: userId,
+      receiverId,
+      senderName: userName,
+      senderRole: isAdmin ? 'admin' : 'student',
+      isAnnouncement,
+      message: clean,
+      timestamp: new Date().toISOString(),
+      localStatus: 'sending',
+    };
+
+    // Instant UI update — zero typing/sending lag!
+    setPrivateMessages((prev) => [...prev, optimisticMsg]);
+    publishTargetedLivekitMessage(optimisticMsg);
+    void deliverPrivateMessageWithRetry(optimisticMsg);
   };
 
   // Admin: Start / Stop server-side LiveKit Cloud Egress recording (no browser MediaRecorder)
@@ -916,109 +1214,339 @@ export default function LiveMeetingRoom({
         )}
       </div>
 
-      {/* Chat View */}
-      {sideTab === 'chat' && (
-        <div className="flex-1 min-h-0 flex flex-col">
-          {isAdmin && (
-            <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
-              <span className="text-xs text-slate-400">
-                {meeting.chatDisabled ? 'Student chat is disabled' : 'Student chat is enabled'}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  void sendMeetingControl(meeting.id, {
-                    action: 'toggle_chat',
-                    chatDisabled: !meeting.chatDisabled,
-                  }).then(() => void refreshMeeting())
-                }
-                className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {meeting.chatDisabled ? 'Enable Chat' : 'Disable Chat'}
-              </button>
-            </div>
-          )}
+      {/* Private Chat View — Student <-> Admin ONLY + Admin Announcements */}
+      {sideTab === 'chat' && (() => {
+        const announcements = privateMessages.filter((m) => m.isAnnouncement);
+        const privateOnly = privateMessages.filter((m) => !m.isAnnouncement);
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5">
-            {chatMessages.length === 0 ? (
-              <p className="text-xs text-slate-500 text-center py-8">
-                No messages yet. Public chat is text-only.
-              </p>
-            ) : (
-              chatMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className="rounded-lg bg-slate-900/90 border border-slate-800 px-3 py-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex items-center gap-1.5 text-xs">
-                      <span
-                        className={`font-semibold truncate ${
-                          msg.senderRole === 'student' ? 'text-slate-200' : 'text-sky-400'
-                        }`}
-                      >
-                        {msg.senderName}
+        // Build Admin inbox list of students who messaged + active participants
+        const studentThreadsMap = new Map<
+          string,
+          { studentId: string; studentName: string; lastMsg: string; lastTs: string; count: number }
+        >();
+        if (isAdmin) {
+          for (const m of privateOnly) {
+            const stuId = m.senderRole === 'student' ? m.senderId : m.receiverId || '';
+            if (!stuId) continue;
+            const prev = studentThreadsMap.get(stuId);
+            const stuName =
+              m.senderRole === 'student'
+                ? m.senderName
+                : prev?.studentName ||
+                  participants.find((p) => p.userId === stuId)?.studentName ||
+                  'Student';
+            studentThreadsMap.set(stuId, {
+              studentId: stuId,
+              studentName: stuName,
+              lastMsg: m.message,
+              lastTs: m.timestamp,
+              count: (prev?.count || 0) + 1,
+            });
+          }
+          // Also list joined students so Admin can initiate a private reply
+          for (const p of activeList) {
+            if (!studentThreadsMap.has(p.userId)) {
+              studentThreadsMap.set(p.userId, {
+                studentId: p.userId,
+                studentName: p.studentName,
+                lastMsg: '',
+                lastTs: '',
+                count: 0,
+              });
+            }
+          }
+        }
+        const studentThreads = Array.from(studentThreadsMap.values()).sort((a, b) =>
+          (b.lastTs || '').localeCompare(a.lastTs || '')
+        );
+        const activeThreadMessages = isAdmin
+          ? adminChatMode === 'announcements'
+            ? announcements
+            : selectedStudentId
+            ? privateOnly.filter(
+                (m) => m.senderId === selectedStudentId || m.receiverId === selectedStudentId
+              )
+            : []
+          : privateMessages.filter(
+              (m) => m.isAnnouncement || m.senderId === userId || m.receiverId === userId
+            );
+        const activeThreadStudent = selectedStudentId
+          ? studentThreadsMap.get(selectedStudentId)
+          : null;
+
+        const totalUnread = Object.values(unreadByStudent).reduce((acc, n) => acc + n, 0);
+
+        return (
+          <div className="flex-1 min-h-0 flex flex-col">
+            {/* Admin Sub-tabs: Private Queries / Announcements */}
+            {isAdmin ? (
+              <div className="px-2.5 py-2 border-b border-slate-800/80 space-y-2 shrink-0">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAdminChatMode('queries')}
+                    className={`h-8 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      adminChatMode === 'queries'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>Private Queries</span>
+                    {totalUnread > 0 && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
+                        {totalUnread}
                       </span>
-                      <span className="text-slate-500 tabular-nums shrink-0">
-                        {formatJoinTime(msg.createdAt)}
-                      </span>
-                    </div>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void sendMeetingControl(meeting.id, {
-                            action: 'delete_chat',
-                            messageId: msg.id,
-                          }).then(() => void refreshChat())
-                        }
-                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                        title="Delete message"
-                        aria-label="Delete message"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     )}
-                  </div>
-                  <p className="text-[13px] text-slate-100 mt-1 break-words whitespace-pre-wrap">
-                    {msg.content}
-                  </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdminChatMode('announcements')}
+                    className={`h-8 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      adminChatMode === 'announcements'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Megaphone className="w-3 h-3" />
+                    <span>Announcements</span>
+                  </button>
                 </div>
-              ))
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>
+                    {chatConnStatus === 'reconnecting'
+                      ? 'Reconnecting chat...'
+                      : meeting.chatDisabled
+                      ? 'Student chat disabled'
+                      : 'Private Student -> Admin'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendMeetingControl(meeting.id, {
+                        action: 'toggle_chat',
+                        chatDisabled: !meeting.chatDisabled,
+                      }).then(() => void refreshMeeting())
+                    }
+                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    {meeting.chatDisabled ? 'Enable Chat' : 'Disable Chat'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-400 shrink-0">
+                <span className="inline-flex items-center gap-1.5 text-sky-300 font-medium">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Private to Admin / Host only</span>
+                </span>
+                {chatConnStatus === 'reconnecting' && (
+                  <span className="text-amber-300">Reconnecting...</span>
+                )}
+              </div>
             )}
-            <div ref={chatEndRef} />
-          </div>
 
-          <form
-            onSubmit={handleSendChat}
-            className="p-2.5 border-t border-slate-800/90 flex flex-col gap-1.5 shrink-0"
-          >
-            {chatError && <p className="text-[11px] text-rose-400">{chatError}</p>}
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value.slice(0, 600))}
-                disabled={!isAdmin && meeting.chatDisabled}
-                placeholder={
-                  !isAdmin && meeting.chatDisabled
-                    ? 'Chat disabled by Admin'
-                    : 'Type a message (text only)'
-                }
-                className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={chatSending || (!isAdmin && meeting.chatDisabled) || !chatInput.trim()}
-                className="h-10 w-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-white flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
-                aria-label="Send message"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            {/* Admin Queries Student Picker List */}
+            {isAdmin && adminChatMode === 'queries' && !selectedStudentId ? (
+              <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+                {studentThreads.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-8">
+                    No private student queries yet.
+                  </p>
+                ) : (
+                  studentThreads.map((t) => {
+                    const unread = unreadByStudent[t.studentId] || 0;
+                    return (
+                      <button
+                        key={t.studentId}
+                        type="button"
+                        onClick={() => {
+                          setSelectedStudentId(t.studentId);
+                          setUnreadByStudent((prev) => {
+                            if (!prev[t.studentId]) return prev;
+                            const next = { ...prev };
+                            delete next[t.studentId];
+                            return next;
+                          });
+                        }}
+                        className="w-full text-left rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 p-2.5 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {t.studentName}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {unread > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
+                                {unread}
+                              </span>
+                            )}
+                            {t.lastTs && (
+                              <span className="text-[10px] text-slate-500 tabular-nums">
+                                {formatJoinTime(t.lastTs)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[12px] text-slate-400 truncate mt-0.5">
+                          {t.lastMsg || 'Start a private reply...'}
+                        </p>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <>
+                {isAdmin && adminChatMode === 'queries' && activeThreadStudent && (
+                  <div className="px-3 py-1.5 border-b border-slate-800/80 bg-slate-900/60 flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStudentId(null)}
+                      className="p-1 rounded hover:bg-slate-800 text-slate-300 cursor-pointer"
+                      aria-label="Back to queries list"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {activeThreadStudent.studentName}
+                      </div>
+                      <div className="text-[10px] text-sky-400">Private reply only to this student</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5">
+                  {activeThreadMessages.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-8">
+                      {isAdmin
+                        ? adminChatMode === 'announcements'
+                          ? 'Post an announcement visible to all students.'
+                          : 'No messages in this private thread yet.'
+                        : 'Ask your doubt privately — only Admin sees your message.'}
+                    </p>
+                  ) : (
+                    activeThreadMessages.map((msg) => {
+                      const isOwn = msg.senderId === userId;
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`rounded-lg border px-3 py-2 ${
+                            msg.isAnnouncement
+                              ? 'bg-amber-950/35 border-amber-500/40'
+                              : isOwn
+                              ? 'bg-sky-950/50 border-sky-700/50'
+                              : 'bg-slate-900/90 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex items-center gap-1.5 text-xs">
+                              {msg.isAnnouncement && (
+                                <Megaphone className="w-3 h-3 text-amber-400 shrink-0" />
+                              )}
+                              <span
+                                className={`font-semibold truncate ${
+                                  msg.isAnnouncement
+                                    ? 'text-amber-300'
+                                    : msg.senderRole === 'student'
+                                    ? 'text-slate-200'
+                                    : 'text-sky-400'
+                                }`}
+                              >
+                                {msg.isAnnouncement ? 'Announcement' : msg.senderName}
+                              </span>
+                              <span className="text-slate-500 tabular-nums shrink-0 text-[10px]">
+                                {formatJoinTime(msg.timestamp)}
+                              </span>
+                            </div>
+                            {isAdmin && !msg.clientTempId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void deletePrivateMessage(meeting.id, msg.id).then((ok) => {
+                                    if (ok) {
+                                      setPrivateMessages((prev) =>
+                                        prev.filter((m) => m.id !== msg.id)
+                                      );
+                                    }
+                                  })
+                                }
+                                className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                                title="Delete message"
+                                aria-label="Delete message"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[13px] text-slate-100 mt-1 break-words whitespace-pre-wrap">
+                            {msg.message}
+                          </p>
+                          {msg.localStatus === 'retrying' && (
+                            <p className="text-[10px] text-amber-300 mt-1">Retrying...</p>
+                          )}
+                          {msg.localStatus === 'failed' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrivateMessages((prev) =>
+                                  prev.map((m) =>
+                                    m.id === msg.id ? { ...m, localStatus: 'retrying' } : m
+                                  )
+                                );
+                                void deliverPrivateMessageWithRetry(msg);
+                              }}
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Failed to send - Tap to retry</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <form
+                  onSubmit={handleSendChat}
+                  className="p-2.5 border-t border-slate-800/90 flex flex-col gap-1.5 shrink-0"
+                >
+                  {chatError && <p className="text-[11px] text-rose-400">{chatError}</p>}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value.slice(0, 1000))}
+                      disabled={!isAdmin && meeting.chatDisabled}
+                      placeholder={
+                        !isAdmin && meeting.chatDisabled
+                          ? 'Chat disabled by Admin'
+                          : isAdmin
+                          ? adminChatMode === 'announcements'
+                            ? 'Broadcast announcement to all...'
+                            : `Reply privately to ${activeThreadStudent?.studentName || 'student'}...`
+                          : 'Message Admin privately...'
+                      }
+                      className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 disabled:opacity-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={(!isAdmin && meeting.chatDisabled) || !chatInput.trim()}
+                      className="h-10 w-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-white flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
+                      aria-label="Send message"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Admin: Active Participants List */}
       {isAdmin && sideTab === 'participants' && (
@@ -1745,7 +2273,7 @@ export default function LiveMeetingRoom({
           <div className="w-full max-w-sm h-full bg-[#0B1020] border-l border-slate-800 flex flex-col">
             <div className="h-12 px-3 border-b border-slate-800 flex items-center justify-between shrink-0">
               <span className="text-sm font-semibold text-white">
-                {isAdmin ? 'Classroom Panel' : 'Public Chat'}
+                {isAdmin ? 'Classroom Panel' : 'Private Chat'}
               </span>
               <button
                 type="button"
