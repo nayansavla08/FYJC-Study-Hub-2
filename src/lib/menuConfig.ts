@@ -6,6 +6,7 @@ import { cachedFetch, invalidateCache } from './queryCache';
 export type BuiltInMenuTabId =
   | 'dashboard'
   | 'subjects'
+  | 'meeting'
   | 'examination'
   | 'my_result'
   | 'holidays'
@@ -35,6 +36,7 @@ export interface SidebarMenuConfig {
 export const DEFAULT_MENU_ORDER: BuiltInMenuTabId[] = [
   'dashboard',
   'subjects',
+  'meeting',
   'examination',
   'my_result',
   'holidays',
@@ -48,6 +50,7 @@ export const DEFAULT_MENU_ORDER: BuiltInMenuTabId[] = [
 export const DEFAULT_MENU_LABELS: Record<BuiltInMenuTabId, string> = {
   dashboard: 'Dashboard',
   subjects: 'My Subjects / Notes',
+  meeting: 'Meeting',
   examination: 'Exam Schedule',
   my_result: 'My Result',
   holidays: 'Holiday List',

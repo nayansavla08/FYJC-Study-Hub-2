@@ -1,0 +1,1345 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ConnectionQuality,
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+  type LocalTrackPublication,
+  type RemoteParticipant,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+} from 'livekit-client';
+import {
+  Check,
+  Hand,
+  MessageSquare,
+  Mic,
+  MicOff,
+  PhoneOff,
+  Radio,
+  Send,
+  ShieldAlert,
+  Square,
+  Trash2,
+  UserCheck,
+  UserMinus,
+  Users,
+  Video,
+  VideoOff,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import SecurityWatermark from '../SecurityWatermark';
+import {
+  endMeetingApi,
+  fetchMeetingChat,
+  fetchMeetingJoinToken,
+  fetchParticipants,
+  fetchRaiseHandQueue,
+  formatElapsedTimer,
+  kickMeetingStudent,
+  leaveMeetingApi,
+  logMeetingAudit,
+  playAdminChime,
+  rejectMeetingStudent,
+  approveMeetingStudent,
+  sanitizePlainText,
+  sendMeetingChatMessage,
+  sendMeetingControl,
+  setStudentRaiseHand,
+  subscribeMeetingRoomRealtime,
+  updateOwnParticipantMedia,
+  uploadMeetingRecording,
+  type MeetingChatMessage,
+  type MeetingParticipantRecord,
+  type MeetingRecord,
+  type RaiseHandRecord,
+} from '../../lib/meetings';
+import { supabase } from '../../lib/supabase';
+
+interface LiveMeetingRoomProps {
+  meeting: MeetingRecord;
+  role: 'admin' | 'student';
+  userId: string;
+  userName: string;
+  userEmail: string;
+  onExit: (reason?: string) => void;
+}
+
+type SidePanelTab = 'chat' | 'participants' | 'lobby' | 'hands';
+
+function formatJoinTime(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+export default function LiveMeetingRoom({
+  meeting: initialMeeting,
+  role,
+  userId,
+  userName,
+  userEmail,
+  onExit,
+}: LiveMeetingRoomProps) {
+  const isAdmin = role === 'admin';
+
+  const [meeting, setMeeting] = useState<MeetingRecord>(initialMeeting);
+  const [micOn, setMicOn] = useState(isAdmin);
+  const [camOn, setCamOn] = useState(true);
+  const [handRaised, setHandRaised] = useState(false);
+  const [chatOpenMobile, setChatOpenMobile] = useState(false);
+  const [sideTab, setSideTab] = useState<SidePanelTab>('chat');
+  const [chatMessages, setChatMessages] = useState<MeetingChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  // Admin-only state
+  const [participants, setParticipants] = useState<MeetingParticipantRecord[]>([]);
+  const [raiseHands, setRaiseHands] = useState<RaiseHandRecord[]>([]);
+  const [adminToast, setAdminToast] = useState<string | null>(null);
+  const [recordingActive, setRecordingActive] = useState(false);
+  const [recordingSecs, setRecordingSecs] = useState(0);
+  const [recordingSaving, setRecordingSaving] = useState(false);
+  const [networkQuality, setNetworkQuality] = useState<'good' | 'low' | 'offline'>('good');
+  const [connectionLabel, setConnectionLabel] = useState<string>('Connecting...');
+  const [livekitActive, setLivekitActive] = useState(false);
+
+  // Live timer
+  const [elapsedSecs, setElapsedSecs] = useState(0);
+  const startedAtMs = useMemo(() => {
+    const t = meeting.startedAt ? Date.parse(meeting.startedAt) : Date.now();
+    return Number.isFinite(t) ? t : Date.now();
+  }, [meeting.startedAt]);
+
+  // Media refs
+  const mainStageVideoRef = useRef<HTMLVideoElement | null>(null);
+  const selfVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const livekitRoomRef = useRef<Room | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const prevLobbyIdsRef = useRef<Set<string>>(new Set());
+  const prevHandIdsRef = useRef<Set<string>>(new Set());
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const exitGuardRef = useRef(false);
+  const [hasMainStageStream, setHasMainStageStream] = useState(false);
+  const [remoteStageName, setRemoteStageName] = useState<string>('');
+  const [remoteMicStates, setRemoteMicStates] = useState<Record<string, boolean>>({});
+  const [remoteCamStates, setRemoteCamStates] = useState<Record<string, boolean>>({});
+
+  const showToast = useCallback((msg: string) => {
+    setAdminToast(msg);
+    window.setTimeout(() => {
+      setAdminToast((prev) => (prev === msg ? null : prev));
+    }, 4000);
+  }, []);
+
+  // Tick live timer
+  useEffect(() => {
+    const update = () => {
+      setElapsedSecs(Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAtMs]);
+
+  // Scroll chat to newest message
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMessages.length]);
+
+  // Security shield for Students (right-click, copy, PrintScreen, screenshot alert)
+  useEffect(() => {
+    if (isAdmin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'PrintScreen' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['s', '3', '4', '5'].includes(e.key.toLowerCase())) ||
+        ((e.ctrlKey || e.metaKey) && ['p', 's'].includes(e.key.toLowerCase()))
+      ) {
+        e.preventDefault();
+        void logMeetingAudit(meeting.id, 'security_print_screen', { key: e.key });
+      }
+    };
+    const onBlur = () => {
+      void logMeetingAudit(meeting.id, 'security_tab_blur');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [isAdmin, meeting.id]);
+
+  // Helper to attach remote tracks onto main stage or audio container
+  const attachRemoteTrack = useCallback(
+    (track: RemoteTrack, participant: RemoteParticipant) => {
+      if (track.kind === Track.Kind.Audio) {
+        const el = track.attach();
+        el.autoplay = true;
+        el.dataset.participant = participant.identity;
+        remoteAudioContainerRef.current?.appendChild(el);
+        return;
+      }
+
+      if (track.kind === Track.Kind.Video) {
+        let pRole = 'student';
+        try {
+          const meta = JSON.parse(participant.metadata || '{}') as { role?: string };
+          if (meta.role === 'admin') pRole = 'admin';
+        } catch {
+          // ignore
+        }
+
+        // Student main TV stage ALWAYS prioritizes Teacher/Admin (never shows other students!)
+        if (!isAdmin && pRole !== 'admin') {
+          return;
+        }
+        if (mainStageVideoRef.current) {
+          track.attach(mainStageVideoRef.current);
+          setHasMainStageStream(true);
+          setRemoteStageName(participant.name || (pRole === 'admin' ? 'Teacher / Admin' : 'Speaker'));
+        }
+      }
+    },
+    [isAdmin]
+  );
+
+  // Acquire local 1080p HD stream fallback (used when LiveKit keys are not yet configured)
+  const startLocalPreviewFallback = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1920, min: 640 },
+          height: { ideal: 1080, min: 360 },
+          frameRate: { ideal: 30, max: 30 },
+          facingMode: 'user',
+        },
+        audio: {
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+        },
+      });
+      localStreamRef.current = stream;
+      // Apply initial mic state
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = isAdmin;
+      });
+      if (isAdmin && mainStageVideoRef.current) {
+        mainStageVideoRef.current.srcObject = stream;
+        setHasMainStageStream(true);
+        setRemoteStageName(userName);
+      }
+      if (selfVideoRef.current) {
+        selfVideoRef.current.srcObject = stream;
+      }
+      setConnectionLabel(isAdmin ? 'Live (HD Preview)' : 'Connected (HD Preview)');
+      setNetworkQuality('good');
+    } catch {
+      setConnectionLabel('Camera/Mic Permission Needed');
+      setNetworkQuality('low');
+    }
+  }, [isAdmin, userName]);
+
+  // Connect to LiveKit Cloud 1080p HD WebRTC (with adaptive 1080p -> 720p -> 480p)
+  useEffect(() => {
+    let active = true;
+
+    async function initConnection() {
+      const tokenRes = await fetchMeetingJoinToken(meeting.id);
+      if (!active) return;
+      if (!tokenRes.ok || !tokenRes.data) {
+        if (!isAdmin) {
+          onExit(tokenRes.error || 'Unable to join meeting.');
+          return;
+        }
+        await startLocalPreviewFallback();
+        return;
+      }
+
+      if (!tokenRes.data.livekitConfigured || !tokenRes.data.livekitUrl || !tokenRes.data.token) {
+        setLivekitActive(false);
+        await startLocalPreviewFallback();
+        return;
+      }
+
+      try {
+        const room = new Room({
+          adaptiveStream: true,
+          dynacast: true,
+          videoCaptureDefaults: {
+            resolution: VideoPresets.h1080.resolution,
+          },
+          audioCaptureDefaults: {
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          },
+          publishDefaults: {
+            videoCodec: 'vp9',
+            simulcast: true,
+            videoEncoding: {
+              maxBitrate: 3_000_000,
+              maxFramerate: 30,
+            },
+            videoSimulcastLayers: [VideoPresets.h720, VideoPresets.h540],
+          },
+        });
+
+        livekitRoomRef.current = room;
+
+        room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+          attachRemoteTrack(track, participant);
+        });
+
+        room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+          track.detach();
+        });
+
+        room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+          if (participant.isLocal) {
+            if (quality === ConnectionQuality.Lost || quality === ConnectionQuality.Poor) {
+              setNetworkQuality('low');
+            } else {
+              setNetworkQuality('good');
+            }
+          }
+        });
+
+        room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+          setRemoteMicStates((prev) => {
+            const next = { ...prev };
+            delete next[participant.identity];
+            return next;
+          });
+          setRemoteCamStates((prev) => {
+            const next = { ...prev };
+            delete next[participant.identity];
+            return next;
+          });
+        });
+
+        room.on(RoomEvent.TrackMuted, (pub, participant) => {
+          if (pub.kind === Track.Kind.Audio) {
+            setRemoteMicStates((prev) => ({ ...prev, [participant.identity]: true }));
+          } else if (pub.kind === Track.Kind.Video) {
+            setRemoteCamStates((prev) => ({ ...prev, [participant.identity]: true }));
+          }
+        });
+
+        room.on(RoomEvent.TrackUnmuted, (pub, participant) => {
+          if (pub.kind === Track.Kind.Audio) {
+            setRemoteMicStates((prev) => ({ ...prev, [participant.identity]: false }));
+          } else if (pub.kind === Track.Kind.Video) {
+            setRemoteCamStates((prev) => ({ ...prev, [participant.identity]: false }));
+          }
+        });
+
+        room.on(RoomEvent.DataReceived, (payload: Uint8Array) => {
+          if (isAdmin) return;
+          try {
+            const msg = JSON.parse(new TextDecoder().decode(payload)) as {
+              type?: string;
+              targetUserId?: string | null;
+            };
+            if (msg.type === 'mute_all' || (msg.type === 'mute_one' && msg.targetUserId === userId)) {
+              void room.localParticipant.setMicrophoneEnabled(false);
+              setMicOn(false);
+              showToast('Your microphone was muted by Admin.');
+            }
+            if (msg.type === 'video_off_all' || (msg.type === 'video_off_one' && msg.targetUserId === userId)) {
+              void room.localParticipant.setCameraEnabled(false);
+              setCamOn(false);
+              showToast('Your camera was turned off by Admin.');
+            }
+            if (msg.type === 'allow_speak' && msg.targetUserId === userId) {
+              showToast('Admin allowed you to speak.');
+            }
+          } catch {
+            // ignore invalid data packet
+          }
+        });
+
+        room.on(RoomEvent.Disconnected, () => {
+          if (!exitGuardRef.current) {
+            setNetworkQuality('offline');
+            setConnectionLabel('Disconnected');
+          }
+        });
+
+        await room.connect(tokenRes.data.livekitUrl, tokenRes.data.token);
+        if (!active) {
+          await room.disconnect();
+          return;
+        }
+
+        // Publish local 1080p HD video & noise-cancelled audio
+        await room.localParticipant.setCameraEnabled(true);
+        await room.localParticipant.setMicrophoneEnabled(isAdmin);
+
+        const localCamPub = room.localParticipant.getTrackPublication(
+          Track.Source.Camera
+        ) as LocalTrackPublication | undefined;
+        if (localCamPub?.track) {
+          if (isAdmin && mainStageVideoRef.current) {
+            localCamPub.track.attach(mainStageVideoRef.current);
+            setHasMainStageStream(true);
+            setRemoteStageName(userName);
+          }
+          if (selfVideoRef.current) {
+            localCamPub.track.attach(selfVideoRef.current);
+          }
+        }
+
+        // Attach already-published remote tracks
+        room.remoteParticipants.forEach((participant) => {
+          participant.trackPublications.forEach((pub) => {
+            if (pub.track) {
+              attachRemoteTrack(pub.track as RemoteTrack, participant);
+            }
+          });
+        });
+
+        setLivekitActive(true);
+        setConnectionLabel('1080p HD Live');
+        setNetworkQuality('good');
+      } catch {
+        setLivekitActive(false);
+        await startLocalPreviewFallback();
+      }
+    }
+
+    void initConnection();
+
+    return () => {
+      active = false;
+      exitGuardRef.current = true;
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+      if (livekitRoomRef.current) {
+        void livekitRoomRef.current.disconnect();
+        livekitRoomRef.current = null;
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meeting.id]);
+
+  // Refresh Realtime data for Meeting, Chat, Participants (Admin only), Raise Hand (Admin only)
+  const refreshMeeting = useCallback(async () => {
+    if (!supabase) return;
+    const { data } = await supabase
+      .from('meetings')
+      .select('status, chat_disabled, is_recording, ended_at')
+      .eq('id', meeting.id)
+      .maybeSingle();
+    if (!data) return;
+    const row = data as { status?: string; chat_disabled?: boolean; is_recording?: boolean };
+    if (row.status === 'ended' && !exitGuardRef.current) {
+      exitGuardRef.current = true;
+      onExit('Meeting has been ended by Admin.');
+      return;
+    }
+    setMeeting((prev) => ({
+      ...prev,
+      status: (row.status as MeetingRecord['status']) || prev.status,
+      chatDisabled: Boolean(row.chat_disabled),
+      isRecording: Boolean(row.is_recording),
+    }));
+  }, [meeting.id, onExit]);
+
+  const refreshChat = useCallback(async () => {
+    const res = await fetchMeetingChat(meeting.id);
+    if (res.ok) setChatMessages(res.messages);
+  }, [meeting.id]);
+
+  const refreshAdminQueues = useCallback(async () => {
+    if (!isAdmin) return;
+    const [pList, hList] = await Promise.all([
+      fetchParticipants(meeting.id),
+      fetchRaiseHandQueue(meeting.id),
+    ]);
+    setParticipants(pList);
+    setRaiseHands(hList);
+
+    // Chime & toast for new Lobby join requests
+    const lobbyNow = pList.filter((p) => p.status === 'lobby');
+    for (const req of lobbyNow) {
+      if (!prevLobbyIdsRef.current.has(req.userId)) {
+        playAdminChime('join');
+        showToast(`${req.studentName} is waiting in the lobby.`);
+      }
+    }
+    prevLobbyIdsRef.current = new Set(lobbyNow.map((p) => p.userId));
+
+    // Chime & toast for new Raise Hand requests
+    const raisedNow = hList.filter((h) => h.status === 'raised');
+    for (const h of raisedNow) {
+      if (!prevHandIdsRef.current.has(h.userId)) {
+        playAdminChime('hand');
+        showToast(`${h.studentName} raised hand`);
+      }
+    }
+    prevHandIdsRef.current = new Set(raisedNow.map((h) => h.userId));
+  }, [isAdmin, meeting.id, showToast]);
+
+  const checkOwnStudentStatus = useCallback(async () => {
+    if (isAdmin || !supabase) return;
+    const { data } = await supabase
+      .from('meeting_participants')
+      .select('status, mic_muted, video_off, can_speak')
+      .eq('meeting_id', meeting.id)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!data) return;
+    const row = data as {
+      status?: string;
+      mic_muted?: boolean;
+      video_off?: boolean;
+      can_speak?: boolean;
+    };
+    if (row.status === 'kicked' && !exitGuardRef.current) {
+      exitGuardRef.current = true;
+      onExit('You were removed from the meeting by Admin.');
+      return;
+    }
+    if (row.mic_muted === true && micOn && !row.can_speak) {
+      setMicOn(false);
+      if (livekitRoomRef.current) void livekitRoomRef.current.localParticipant.setMicrophoneEnabled(false);
+      localStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = false));
+    }
+    if (row.video_off === true && camOn) {
+      setCamOn(false);
+      if (livekitRoomRef.current) void livekitRoomRef.current.localParticipant.setCameraEnabled(false);
+      localStreamRef.current?.getVideoTracks().forEach((t) => (t.enabled = false));
+    }
+  }, [isAdmin, meeting.id, userId, micOn, camOn, onExit]);
+
+  useEffect(() => {
+    void refreshChat();
+    if (isAdmin) void refreshAdminQueues();
+
+    const unsub = subscribeMeetingRoomRealtime(meeting.id, {
+      onMeetingChange: () => void refreshMeeting(),
+      onChatChange: () => void refreshChat(),
+      onParticipantsChange: () => {
+        if (isAdmin) void refreshAdminQueues();
+        else void checkOwnStudentStatus();
+      },
+      onRaiseHandChange: () => {
+        if (isAdmin) void refreshAdminQueues();
+      },
+    });
+    return unsub;
+  }, [meeting.id, isAdmin, refreshMeeting, refreshChat, refreshAdminQueues, checkOwnStudentStatus]);
+
+  // Toggle Own Mic
+  const handleToggleMic = async () => {
+    const next = !micOn;
+    setMicOn(next);
+    if (livekitRoomRef.current) {
+      await livekitRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => undefined);
+    }
+    localStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = next;
+    });
+    if (!isAdmin) {
+      void updateOwnParticipantMedia(meeting.id, userId, { micMuted: !next });
+    }
+  };
+
+  // Toggle Own Camera
+  const handleToggleCam = async () => {
+    const next = !camOn;
+    setCamOn(next);
+    if (livekitRoomRef.current) {
+      await livekitRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => undefined);
+    }
+    localStreamRef.current?.getVideoTracks().forEach((t) => {
+      t.enabled = next;
+    });
+    if (!isAdmin) {
+      void updateOwnParticipantMedia(meeting.id, userId, { videoOff: !next });
+    }
+  };
+
+  // Student Raise / Lower Hand
+  const handleToggleHand = async () => {
+    if (isAdmin) return;
+    const next = !handRaised;
+    setHandRaised(next);
+    await setStudentRaiseHand(meeting.id, userId, userName, next ? 'raised' : 'lowered');
+  };
+
+  // Send sanitized public chat message
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = sanitizePlainText(chatInput, 600);
+    if (!clean) return;
+    if (!isAdmin && meeting.chatDisabled) {
+      setChatError('Chat is currently disabled by Admin.');
+      return;
+    }
+    setChatSending(true);
+    setChatError(null);
+    const res = await sendMeetingChatMessage(meeting.id, clean);
+    setChatSending(false);
+    if (!res.ok) {
+      setChatError(res.error || 'Could not send message.');
+      return;
+    }
+    setChatInput('');
+    void refreshChat();
+  };
+
+  // Admin: Start / Stop Recording (saves to Private Supabase Storage bucket)
+  const handleToggleRecording = async () => {
+    if (!isAdmin) return;
+    if (recordingActive) {
+      mediaRecorderRef.current?.stop();
+      setRecordingActive(false);
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      if (supabase) {
+        void supabase.from('meetings').update({ is_recording: false }).eq('id', meeting.id);
+      }
+      void logMeetingAudit(meeting.id, 'recording_stopped', { durationSeconds: recordingSecs });
+      return;
+    }
+
+    // Grab the best available active MediaStream (stage video or local stream)
+    let streamToRecord: MediaStream | null = localStreamRef.current;
+    if (!streamToRecord && mainStageVideoRef.current && 'captureStream' in mainStageVideoRef.current) {
+      const cap = (mainStageVideoRef.current as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream;
+      if (typeof cap === 'function') streamToRecord = cap.call(mainStageVideoRef.current);
+    }
+    if (!streamToRecord) {
+      showToast('Turn on camera or microphone to start recording.');
+      return;
+    }
+
+    try {
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
+        : 'video/webm';
+      const recorder = new MediaRecorder(streamToRecord, { mimeType });
+      recordedChunksRef.current = [];
+      const startedSecRef = Date.now();
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const duration = Math.max(1, Math.floor((Date.now() - startedSecRef) / 1000));
+        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        if (blob.size > 0) {
+          setRecordingSaving(true);
+          const title = `${meeting.title} - ${new Date().toLocaleDateString('en-IN')}`;
+          const res = await uploadMeetingRecording(meeting.id, title, blob, duration);
+          setRecordingSaving(false);
+          if (res.ok) showToast('Recording saved privately to Supabase Storage.');
+          else showToast(res.error || 'Could not save recording.');
+        }
+      };
+
+      recorder.start(1000);
+      mediaRecorderRef.current = recorder;
+      setRecordingActive(true);
+      setRecordingSecs(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSecs((s) => s + 1);
+      }, 1000);
+      if (supabase) {
+        void supabase.from('meetings').update({ is_recording: true }).eq('id', meeting.id);
+      }
+      void logMeetingAudit(meeting.id, 'recording_started');
+      showToast('Recording started (Admin only).');
+    } catch {
+      showToast('Recording is not supported in this browser.');
+    }
+  };
+
+  // Leave Meeting
+  const handleLeave = async () => {
+    if (exitGuardRef.current) return;
+    exitGuardRef.current = true;
+    await leaveMeetingApi(meeting.id);
+    onExit();
+  };
+
+  // Admin: End Meeting for All
+  const handleEndForAll = async () => {
+    if (!isAdmin) return;
+    if (recordingActive && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+    }
+    exitGuardRef.current = true;
+    await endMeetingApi(meeting.id);
+    onExit('Meeting ended for all participants.');
+  };
+
+  const blockStudentEvent = (e: React.SyntheticEvent) => {
+    if (isAdmin) return;
+    e.preventDefault();
+    void logMeetingAudit(meeting.id, 'security_right_click', { source: 'live_meeting_room' });
+  };
+
+  const lobbyList = participants.filter((p) => p.status === 'lobby');
+  const activeList = participants.filter((p) => p.status === 'approved' || p.status === 'joined');
+  const raisedList = raiseHands.filter((h) => h.status === 'raised');
+
+  const renderSidePanelContent = () => (
+    <div className="flex flex-col h-full min-h-0">
+      {/* Side Panel Tabs — Admin gets Chat / People / Lobby / Hands; Student gets Chat ONLY */}
+      <div className="flex items-center gap-1 p-1.5 border-b border-slate-800/90 shrink-0 overflow-x-auto">
+        <button
+          type="button"
+          onClick={() => setSideTab('chat')}
+          className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            sideTab === 'chat' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+          <span>Chat</span>
+        </button>
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setSideTab('participants')}
+              className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                sideTab === 'participants'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{activeList.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSideTab('lobby')}
+              className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                sideTab === 'lobby' ? 'bg-amber-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{lobbyList.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSideTab('hands')}
+              className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                sideTab === 'hands' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{raisedList.length}</span>
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Chat View */}
+      {sideTab === 'chat' && (
+        <div className="flex-1 min-h-0 flex flex-col">
+          {isAdmin && (
+            <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-xs text-slate-400">
+                {meeting.chatDisabled ? 'Student chat is disabled' : 'Student chat is enabled'}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void sendMeetingControl(meeting.id, {
+                    action: 'toggle_chat',
+                    chatDisabled: !meeting.chatDisabled,
+                  }).then(() => void refreshMeeting())
+                }
+                className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {meeting.chatDisabled ? 'Enable Chat' : 'Disable Chat'}
+              </button>
+            </div>
+          )}
+
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5">
+            {chatMessages.length === 0 ? (
+              <p className="text-xs text-slate-500 text-center py-8">
+                No messages yet. Public chat is text-only.
+              </p>
+            ) : (
+              chatMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className="rounded-lg bg-slate-900/90 border border-slate-800 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-1.5 text-xs">
+                      <span
+                        className={`font-semibold truncate ${
+                          msg.senderRole === 'student' ? 'text-slate-200' : 'text-sky-400'
+                        }`}
+                      >
+                        {msg.senderName}
+                      </span>
+                      <span className="text-slate-500 tabular-nums shrink-0">
+                        {formatJoinTime(msg.createdAt)}
+                      </span>
+                    </div>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void sendMeetingControl(meeting.id, {
+                            action: 'delete_chat',
+                            messageId: msg.id,
+                          }).then(() => void refreshChat())
+                        }
+                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                        title="Delete message"
+                        aria-label="Delete message"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[13px] text-slate-100 mt-1 break-words whitespace-pre-wrap">
+                    {msg.content}
+                  </p>
+                </div>
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          <form
+            onSubmit={handleSendChat}
+            className="p-2.5 border-t border-slate-800/90 flex flex-col gap-1.5 shrink-0"
+          >
+            {chatError && <p className="text-[11px] text-rose-400">{chatError}</p>}
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value.slice(0, 600))}
+                disabled={!isAdmin && meeting.chatDisabled}
+                placeholder={
+                  !isAdmin && meeting.chatDisabled
+                    ? 'Chat disabled by Admin'
+                    : 'Type a message (text only)'
+                }
+                className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={chatSending || (!isAdmin && meeting.chatDisabled) || !chatInput.trim()}
+                className="h-10 w-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-white flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
+                aria-label="Send message"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin: Active Participants List */}
+      {isAdmin && sideTab === 'participants' && (
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => void sendMeetingControl(meeting.id, { action: 'mute_all' })}
+              className="py-2 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap"
+            >
+              Mute All
+            </button>
+            <button
+              type="button"
+              onClick={() => void sendMeetingControl(meeting.id, { action: 'video_off_all' })}
+              className="py-2 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap"
+            >
+              All Video Off
+            </button>
+          </div>
+          {activeList.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-8">No students joined yet.</p>
+          ) : (
+            activeList.map((p) => {
+              const isMuted = remoteMicStates[p.userId] ?? p.micMuted;
+              const isCamOff = remoteCamStates[p.userId] ?? p.videoOff;
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {p.studentName}
+                      </div>
+                      <div className="text-[11px] text-slate-400 tabular-nums">
+                        Joined {formatJoinTime(p.joinedAt || p.approvedAt)} ·{' '}
+                        {isMuted ? 'Muted' : 'Mic On'} · {isCamOff ? 'Cam Off' : 'Cam On'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendMeetingControl(meeting.id, {
+                          action: p.canSpeak ? 'disallow_speak' : 'allow_speak',
+                          targetUserId: p.userId,
+                        }).then(() => void refreshAdminQueues())
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      {p.canSpeak ? 'Revoke Speak' : 'Allow Speak'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendMeetingControl(meeting.id, {
+                          action: 'mute_one',
+                          targetUserId: p.userId,
+                        }).then(() => void refreshAdminQueues())
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      Mute
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendMeetingControl(meeting.id, {
+                          action: 'video_off_one',
+                          targetUserId: p.userId,
+                        }).then(() => void refreshAdminQueues())
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      Video Off
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void kickMeetingStudent(meeting.id, p.userId).then(() =>
+                          void refreshAdminQueues()
+                        )
+                      }
+                      className="px-2 py-1 rounded bg-rose-900/70 hover:bg-rose-800 text-[11px] text-rose-100 cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <UserMinus className="w-3 h-3" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Admin: Lobby Waiting Queue */}
+      {isAdmin && sideTab === 'lobby' && (
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
+          {lobbyList.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-8">
+              No students waiting in the lobby.
+            </p>
+          ) : (
+            lobbyList.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-lg bg-slate-900 border border-amber-500/40 p-3 space-y-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white truncate">{p.studentName}</div>
+                  <div className="text-xs text-slate-400 truncate">{p.studentEmail}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void approveMeetingStudent(meeting.id, p.userId).then(() =>
+                        void refreshAdminQueues()
+                      )
+                    }
+                    className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Accept</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void rejectMeetingStudent(meeting.id, p.userId).then(() =>
+                        void refreshAdminQueues()
+                      )
+                    }
+                    className="flex-1 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-xs font-semibold text-white cursor-pointer inline-flex items-center justify-center gap-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Reject</span>
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Admin: Raise Hand Queue */}
+      {isAdmin && sideTab === 'hands' && (
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
+          {raisedList.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-8">No raised hands right now.</p>
+          ) : (
+            raisedList.map((h) => (
+              <div
+                key={h.id}
+                className="rounded-lg bg-slate-900 border border-emerald-500/40 p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-white truncate">{h.studentName}</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    {formatJoinTime(h.raisedAt)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendMeetingControl(meeting.id, {
+                        action: 'allow_speak',
+                        targetUserId: h.userId,
+                      }).then(() => void refreshAdminQueues())
+                    }
+                    className="flex-1 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Allow to Speak
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendMeetingControl(meeting.id, {
+                        action: 'lower_hand',
+                        targetUserId: h.userId,
+                      }).then(() => void refreshAdminQueues())
+                    }
+                    className="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Lower Hand
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-[90] h-[100dvh] w-[100vw] overflow-hidden bg-[#060912] text-slate-100 flex flex-col select-none"
+      onContextMenu={blockStudentEvent}
+      onCopy={blockStudentEvent}
+      onDragStart={blockStudentEvent}
+    >
+      {/* Hidden container for WebRTC remote audio elements */}
+      <div ref={remoteAudioContainerRef} className="hidden" aria-hidden="true" />
+
+      {/* TOP BAR — Single row, non-wrapping, no scroll */}
+      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-800/90 bg-[#0A0F1E] flex items-center justify-between gap-3">
+        <div className="min-w-0 flex items-center gap-2.5 sm:gap-3">
+          <Radio className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 flex items-center gap-2 text-xs sm:text-sm">
+            <h1 className="font-semibold text-white truncate max-w-[140px] sm:max-w-[260px] lg:max-w-[380px]">
+              {meeting.title}
+            </h1>
+            <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
+            <span className="hidden sm:inline text-slate-300 truncate max-w-[160px]">
+              {meeting.subject}
+            </span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="font-mono text-sky-400 tabular-nums whitespace-nowrap shrink-0">
+              {formatElapsedTimer(elapsedSecs)}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Network Quality Indicator — ADMIN ONLY */}
+          {isAdmin && (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 px-2 py-1 rounded-md ${
+                networkQuality === 'good'
+                  ? 'text-emerald-400 bg-emerald-950/50'
+                  : networkQuality === 'low'
+                  ? 'text-amber-300 bg-amber-950/50'
+                  : 'text-rose-300 bg-rose-950/50'
+              }`}
+              title={connectionLabel}
+            >
+              {networkQuality === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5" />
+              ) : (
+                <Wifi className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {networkQuality === 'good'
+                  ? 'Good'
+                  : networkQuality === 'low'
+                  ? 'Low'
+                  : 'Offline'}
+              </span>
+            </span>
+          )}
+
+          {isAdmin && recordingActive && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-400 tabular-nums whitespace-nowrap shrink-0">
+              <Square className="w-3 h-3 fill-rose-500 text-rose-500" />
+              <span>REC {formatElapsedTimer(recordingSecs)}</span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={isAdmin ? handleEndForAll : handleLeave}
+            className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <PhoneOff className="w-4 h-4" />
+            <span>{isAdmin ? 'End for All' : 'Leave'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Admin Notification Toast (Lobby join / Raise hand / Recording status) */}
+      {isAdmin && adminToast && (
+        <div
+          role="status"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[95] px-4 py-2 rounded-lg bg-slate-900 border border-sky-500/60 text-xs sm:text-sm font-medium text-white shadow-xl flex items-center gap-2"
+        >
+          <ShieldAlert className="w-4 h-4 text-sky-400 shrink-0" />
+          <span>{adminToast}</span>
+        </div>
+      )}
+
+      {/* MAIN WORKSPACE — Zero scroll flex grid: 100% mobile / tablet / desktop (75% TV + 25% Side Panel) */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* LEFT / TOP: TV / LED Stage + Bottom Controls */}
+        <div className="flex-1 min-h-0 lg:w-3/4 flex flex-col overflow-hidden">
+          {/* TV Stage Container */}
+          <div className="relative flex-1 min-h-0 bg-black flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+            <div className="relative w-full h-full max-w-full max-h-full aspect-video mx-auto bg-[#0D1321] rounded-xl overflow-hidden border border-slate-800/80 shadow-2xl flex items-center justify-center">
+              <video
+                ref={mainStageVideoRef}
+                autoPlay
+                playsInline
+                muted={isAdmin}
+                disablePictureInPicture
+                controlsList="nodownload noplaybackrate noremoteplayback"
+                onContextMenu={blockStudentEvent}
+                className={`w-full h-full object-contain ${isAdmin ? 'scale-x-[-1]' : ''} ${
+                  hasMainStageStream ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+
+              {!hasMainStageStream && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                  <div className="w-16 h-16 rounded-2xl bg-slate-800/90 flex items-center justify-center text-sky-400">
+                    <Video className="w-8 h-8" />
+                  </div>
+                  <p className="text-sm sm:text-base font-medium text-slate-200">
+                    {isAdmin
+                      ? 'Your classroom TV stage is ready'
+                      : 'Waiting for Teacher / Admin video stream'}
+                  </p>
+                  <p className="text-xs text-slate-400 max-w-md">
+                    {livekitActive
+                      ? 'Connected in 1080p Full HD with adaptive quality.'
+                      : 'Classroom running in local HD preview mode until LiveKit Cloud keys are added.'}
+                  </p>
+                </div>
+              )}
+
+              {/* Teacher / Active Speaker subtle bottom-left label */}
+              {remoteStageName && (
+                <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-black/70 text-xs font-medium text-white backdrop-blur-sm">
+                  {remoteStageName}
+                </div>
+              )}
+
+              {/* Watermark overlay STRICTLY for Students */}
+              {!isAdmin && (
+                <SecurityWatermark
+                  isAdmin={false}
+                  tone="dark"
+                  studentLabel={`${userName} · ${userEmail}`}
+                />
+              )}
+
+              {/* Small floating mirrored Self-View (bottom-right) */}
+              <div className="absolute bottom-3 right-3 w-24 sm:w-36 lg:w-44 aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-600/80 shadow-lg">
+                <video
+                  ref={selfVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  disablePictureInPicture
+                  controlsList="nodownload noplaybackrate noremoteplayback"
+                  className={`w-full h-full object-cover scale-x-[-1] ${
+                    camOn ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+                {!camOn && (
+                  <div className="absolute inset-0 flex items-center justify-center text-slate-400">
+                    <VideoOff className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="absolute bottom-1 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-medium text-white">
+                  You
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* FIXED BOTTOM CONTROLS BAR */}
+          <div className="h-[72px] shrink-0 px-3 sm:px-6 bg-[#0A0F1E] border-t border-slate-800/90 flex items-center justify-center gap-2 sm:gap-3 overflow-x-auto">
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              className={`h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                micOn
+                  ? 'bg-slate-800 hover:bg-slate-700 text-white'
+                  : 'bg-rose-600 hover:bg-rose-500 text-white'
+              }`}
+              title={micOn ? 'Mute microphone' : 'Unmute microphone'}
+            >
+              {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              <span className="hidden sm:inline">{micOn ? 'Mute' : 'Unmute'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleCam}
+              className={`h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                camOn
+                  ? 'bg-slate-800 hover:bg-slate-700 text-white'
+                  : 'bg-rose-600 hover:bg-rose-500 text-white'
+              }`}
+              title={camOn ? 'Turn off camera' : 'Turn on camera'}
+            >
+              {camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+              <span className="hidden sm:inline">{camOn ? 'Video Off' : 'Video On'}</span>
+            </button>
+
+            {!isAdmin && (
+              <button
+                type="button"
+                onClick={handleToggleHand}
+                className={`h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  handRaised
+                    ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    : 'bg-slate-800 hover:bg-slate-700 text-white'
+                }`}
+              >
+                <Hand className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {handRaised ? 'Lower Hand' : 'Raise Hand'}
+                </span>
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleToggleRecording}
+                disabled={recordingSaving}
+                className={`h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
+                  recordingActive
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 text-white'
+                }`}
+              >
+                <Radio className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {recordingSaving ? 'Saving...' : recordingActive ? 'Stop Rec' : 'Record'}
+                </span>
+              </button>
+            )}
+
+            {/* Mobile / Tablet Drawer Toggle */}
+            <button
+              type="button"
+              onClick={() => setChatOpenMobile(true)}
+              className="lg:hidden h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold bg-slate-800 hover:bg-slate-700 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>Chat</span>
+              {isAdmin && lobbyList.length + raisedList.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold tabular-nums">
+                  {lobbyList.length + raisedList.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLeave}
+              className="h-11 px-3.5 sm:px-5 rounded-xl inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold bg-slate-800 hover:bg-rose-700 text-rose-300 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <PhoneOff className="w-4 h-4" />
+              <span className="hidden sm:inline">Leave</span>
+            </button>
+          </div>
+        </div>
+
+        {/* RIGHT SIDE PANEL — Desktop (25% width, zero outer scroll) */}
+        <aside className="hidden lg:flex lg:w-1/4 lg:min-w-[300px] lg:max-w-[380px] h-full min-h-0 flex-col bg-[#0B1020] border-l border-slate-800/90 overflow-hidden">
+          {renderSidePanelContent()}
+        </aside>
+      </div>
+
+      {/* MOBILE / TABLET SLIDE-OVER DRAWER */}
+      {chatOpenMobile && (
+        <div className="lg:hidden fixed inset-0 z-[96] bg-black/60 flex justify-end">
+          <div className="w-full max-w-sm h-full bg-[#0B1020] border-l border-slate-800 flex flex-col">
+            <div className="h-12 px-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <span className="text-sm font-semibold text-white">
+                {isAdmin ? 'Classroom Panel' : 'Public Chat'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setChatOpenMobile(false)}
+                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer"
+                aria-label="Close panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">{renderSidePanelContent()}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

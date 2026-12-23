@@ -58,6 +58,7 @@ import {
   Music,
   Activity,
   ShieldAlert,
+  Video,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 import { EditableButtonControl } from './EditableButtonLabel';
@@ -75,6 +76,12 @@ const AdminMcqInstructionsSection = lazyWithRetry(() => import('./AdminMcqInstru
 const AdminAccountTrackingSection = lazyWithRetry(() => import('./AdminAccountTrackingSection'));
 const AdminSecurityAlertsSection = lazyWithRetry(() => import('./AdminSecurityAlertsSection'));
 const FoundersSignatureSection = lazyWithRetry(() => import('./FoundersSignatureSection'));
+const MeetingSection = lazyWithRetry(() => import('./meetings/MeetingSection'));
+import {
+  fetchMeetingSettings,
+  subscribeMeetingSettings,
+  type MeetingSettings,
+} from '../lib/meetings';
 import StudentDashboardAudioButton, {
   DASHBOARD_CLIP_TRACK_KEY,
 } from './StudentDashboardAudioButton';
@@ -639,6 +646,25 @@ export default function Dashboard(props: DashboardProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [unreviewedSecurityAlertsCount, setUnreviewedSecurityAlertsCount] = useState(0);
+  const [meetingSettings, setMeetingSettings] = useState<MeetingSettings>({
+    id: 'default',
+    tabName: 'Meeting',
+    isPublished: false,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void fetchMeetingSettings().then((res) => {
+      if (active && res.ok) setMeetingSettings(res.settings);
+    });
+    const unsub = subscribeMeetingSettings((next) => {
+      if (active) setMeetingSettings(next);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'subjects' || !selectedSubjectId) {
@@ -5133,6 +5159,7 @@ export default function Dashboard(props: DashboardProps) {
     }> = [
       { id: 'dashboard', label: resolveSidebarTabLabel(menuConfig, 'dashboard'), icon: Home },
       { id: 'subjects', label: resolveSidebarTabLabel(menuConfig, 'subjects'), icon: BookOpen },
+      { id: 'meeting', label: meetingSettings.tabName || resolveSidebarTabLabel(menuConfig, 'meeting'), icon: Video },
       { id: 'examination', label: resolveSidebarTabLabel(menuConfig, 'examination'), icon: ClipboardCheck },
       { id: 'my_result', label: resolveSidebarTabLabel(menuConfig, 'my_result'), icon: Award },
       { id: 'holidays', label: resolveSidebarTabLabel(menuConfig, 'holidays'), icon: Calendar },
@@ -5192,7 +5219,13 @@ export default function Dashboard(props: DashboardProps) {
     }> = menuConfig.order
       .map((id) => baseNavItemMap.get(id))
       .filter((item): item is (typeof baseNavItems)[number] => Boolean(item))
-      .filter((item) => !menuConfig.hiddenIds.includes(item.id));
+      .filter((item) => {
+        if (item.id === 'meeting') {
+          // Meeting tab is ALWAYS visible to Admin, hidden from Student by default until Admin publishes
+          return isAdmin ? true : meetingSettings.isPublished;
+        }
+        return !menuConfig.hiddenIds.includes(item.id);
+      });
 
     if (isAdmin) {
       const dashboardIdx = orderedItems.findIndex((item) => item.id === 'dashboard');
@@ -5271,6 +5304,8 @@ export default function Dashboard(props: DashboardProps) {
     unrepliedQueriesCount,
     unseenRepliesCount,
     unreviewedSecurityAlertsCount,
+    meetingSettings.tabName,
+    meetingSettings.isPublished,
   ]);
 
   useEffect(() => {
@@ -5301,10 +5336,15 @@ export default function Dashboard(props: DashboardProps) {
       return;
     }
     if (isAdmin) return;
+    if (activeTab === 'meeting' && !meetingSettings.isPublished) {
+      setActiveTab('dashboard');
+      return;
+    }
     if (
       activeTab !== 'rules' &&
       activeTab !== 'evs_project' &&
       activeTab !== 'license' &&
+      activeTab !== 'meeting' &&
       menuConfig.hiddenIds.includes(activeTab as SidebarMenuTabId)
     ) {
       const fallback = navItems[0]?.id ?? 'dashboard';
@@ -5312,7 +5352,7 @@ export default function Dashboard(props: DashboardProps) {
         setActiveTab(fallback);
       }
     }
-  }, [isAdmin, isBlockedStudent, activeTab, menuConfig.hiddenIds, menuConfig.customTabs, navItems]);
+  }, [isAdmin, isBlockedStudent, activeTab, menuConfig.hiddenIds, menuConfig.customTabs, navItems, meetingSettings.isPublished]);
 
   const handleOpenMenuEditor = () => {
     if (!isAdmin) return;
@@ -5336,6 +5376,8 @@ export default function Dashboard(props: DashboardProps) {
         return Home;
       case 'subjects':
         return BookOpen;
+      case 'meeting':
+        return Video;
       case 'examination':
         return ClipboardCheck;
       case 'my_result':
@@ -11284,6 +11326,28 @@ export default function Dashboard(props: DashboardProps) {
               </section>
                 );
               })()
+            ) : activeTab === 'meeting' ? (
+              <Suspense
+                fallback={
+                  <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-6 flex items-center justify-center text-sm text-slate-500">
+                    Loading {meetingSettings.tabName}...
+                  </section>
+                }
+              >
+                <MeetingSection
+                  isAdmin={isAdmin}
+                  userId={String(isAdmin ? admin?.id || '' : student?.id || '')}
+                  userName={
+                    isAdmin
+                      ? admin?.name || 'Teacher / Admin'
+                      : student?.full_name || student?.email || 'Student'
+                  }
+                  userEmail={isAdmin ? admin?.email || '' : student?.email || ''}
+                  settings={meetingSettings}
+                  onSettingsChanged={setMeetingSettings}
+                  onBack={() => handleSelectNav('dashboard')}
+                />
+              </Suspense>
             ) : activeTab === 'holidays' ? (
               <section className="flex-1 min-h-0 rounded-2xl bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] p-4 xl:p-5 flex flex-col gap-3 overflow-y-auto">
                 <div className="flex items-center gap-2.5">

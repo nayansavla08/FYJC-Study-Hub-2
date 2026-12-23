@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import dotenv from 'dotenv';
 import { FYJC_PAPERS } from './src/constants/fyjcPapers.ts';
 import { evaluateExamSubmission } from './src/utils/examEvaluator.ts';
+import { registerMeetingRoutes } from './src/server/meetingRoutes.ts';
 import type {
   AdminNotification,
   ExamAnswersMap,
@@ -6650,6 +6651,9 @@ async function startServer(): Promise<void> {
       }
     }
   );
+
+  // Secure Live Meeting / Conference API routes
+  registerMeetingRoutes(app);
 
   // Mount Vite middleware in dev or serve production build from dist/
   if (process.env.NODE_ENV !== 'production') {
