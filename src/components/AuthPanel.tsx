@@ -288,6 +288,7 @@ export default function AuthPanel({
     }
 
     setIsSubmitting(true);
+    let holdLoading = false;
     try {
       const result = await loginAccount(normalizedEmail, loginPassword);
       if (result.ok) {
@@ -295,13 +296,17 @@ export default function AuthPanel({
         if (onLoginSuccess) {
           onLoginSuccess(result);
         }
+      } else if (result.silentHold) {
+        holdLoading = true;
       } else {
         setLoginError(result.message || 'Invalid Login Details');
       }
     } catch {
       setLoginError('Invalid Login Details');
     } finally {
-      setIsSubmitting(false);
+      if (!holdLoading) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -994,11 +999,12 @@ export default function AuthPanel({
                           id="login-email"
                           type="email"
                           required
+                          disabled={isSubmitting}
                           autoComplete="email"
                           value={loginEmail}
                           onChange={(e) => setLoginEmail(e.target.value)}
                           placeholder="Enter your email ID"
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none disabled:opacity-70"
                         />
                       </div>
                     </div>
@@ -1013,11 +1019,12 @@ export default function AuthPanel({
                           id="login-password"
                           type={showLoginPassword ? 'text' : 'password'}
                           required
+                          disabled={isSubmitting}
                           autoComplete="current-password"
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
                           placeholder="Enter your password"
-                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none"
+                          className="w-full bg-transparent py-1 text-xs sm:text-sm text-white placeholder:text-slate-400/80 focus:outline-none disabled:opacity-70"
                         />
                         <button
                           type="button"
@@ -1049,10 +1056,11 @@ export default function AuthPanel({
                     <button
                       type="submit"
                       disabled={isSubmitting}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-65 whitespace-nowrap"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white btn-3d-glow transition-all hover:brightness-110 cursor-pointer disabled:opacity-80 whitespace-nowrap"
                     >
+                      {isSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                       <span>{isSubmitting ? 'Logging in...' : 'Login'}</span>
-                      <ArrowRight className="w-4 h-4" />
+                      {!isSubmitting && <ArrowRight className="w-4 h-4" />}
                     </button>
 
                     {/* Admin Login & Register Now Links */}

@@ -182,6 +182,7 @@ export interface StudentProfile {
   license_status?: 'awaiting' | 'activated' | 'deactivated';
   license_key?: string;
   license_validity?: string | null;
+  login_restricted?: boolean;
 }
 
 export type AdminRole = 'admin' | 'super_admin';
@@ -217,6 +218,7 @@ export type AuthActionResult =
   | {
       ok: false;
       message: string;
+      silentHold?: boolean;
     };
 
 export interface StoredSessionDescriptor {
@@ -410,6 +412,8 @@ function normalizeStudentRow(row: Record<string, unknown>): StudentProfile {
     license_status: resolvedLicenseStatus,
     license_key: rawLicenseKey,
     license_validity: rawLicenseValidity,
+    login_restricted:
+      typeof row.login_restricted === 'boolean' ? row.login_restricted : undefined,
   };
 }
 
@@ -1379,6 +1383,25 @@ export async function loginAccount(
     }
 
     const studentProfile = normalizeStudentRow(profileRow);
+
+    // Silent Admin-controlled Login Restriction check (ONLY affects students with restriction ON).
+    // Keeps approval_status/license_status untouched as Approved/Active, signs out immediately,
+    // clears caches, and returns silentHold so UI stays on continuous "Logging in..." spinner.
+    const { checkCurrentStudentLoginRestricted } = await import('./loginRestrictions');
+    const isLoginRestricted = await checkCurrentStudentLoginRestricted(
+      studentProfile.email,
+      studentProfile.login_restricted
+    );
+    if (isLoginRestricted) {
+      await client.auth.signOut().catch(() => undefined);
+      clearSession();
+      clearAllPortalCaches();
+      return {
+        ok: false,
+        message: '',
+        silentHold: true,
+      };
+    }
 
     // Always clear stale local/portal caches before evaluating authoritative DB license status
     clearAllPortalCaches();

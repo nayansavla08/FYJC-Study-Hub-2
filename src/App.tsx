@@ -41,6 +41,7 @@ import {
   heartbeatActiveDeviceSession,
 } from './lib/activeSession';
 import { setSecurityAlertStudent } from './lib/securityAlerts';
+import { checkCurrentStudentLoginRestricted } from './lib/loginRestrictions';
 
 const Dashboard = lazyWithRetry(() => import('./components/Dashboard'));
 const AdminAuthGate = lazyWithRetry(() =>
@@ -704,6 +705,20 @@ function MainPortalApp() {
           !isRejectedOnly &&
           !isDeactivated
         ) {
+          const isLoginRestricted = await checkCurrentStudentLoginRestricted(
+            studentProfile.email,
+            studentProfile.login_restricted
+          );
+          if (!mounted) return;
+          if (isLoginRestricted) {
+            clearSession();
+            await supabase.auth.signOut().catch(() => undefined);
+            setStudent(null);
+            setAdmin(null);
+            setMode('login');
+            if (mounted) setCheckingSession(false);
+            return;
+          }
           const lockRes = await claimActiveDeviceSession();
           if (!mounted) return;
           if (lockRes.blocked) {
@@ -777,6 +792,20 @@ function MainPortalApp() {
           !isRejectedOnly &&
           !isDeactivated
         ) {
+          const isLoginRestricted = await checkCurrentStudentLoginRestricted(
+            studentProfile.email,
+            studentProfile.login_restricted
+          );
+          if (!mounted) return;
+          if (isLoginRestricted) {
+            clearSession();
+            await supabase.auth.signOut().catch(() => undefined);
+            setStudent(null);
+            setAdmin(null);
+            setMode('login');
+            if (mounted) setCheckingSession(false);
+            return;
+          }
           saveSession({
             role: 'student',
             email: studentProfile.email,
@@ -852,6 +881,20 @@ function MainPortalApp() {
         }
         setMode('login');
       } else {
+        const isLoginRestricted = await checkCurrentStudentLoginRestricted(
+          latest.email,
+          latest.login_restricted
+        );
+        if (!active) return;
+        if (isLoginRestricted) {
+          clearSession();
+          if (supabase) {
+            await supabase.auth.signOut().catch(() => undefined);
+          }
+          setStudent(null);
+          setMode('login');
+          return;
+        }
         const synced = { ...latest, is_blocked: false };
         setStudent((prev) => (JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced));
       }

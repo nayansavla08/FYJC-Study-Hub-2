@@ -280,6 +280,15 @@ import {
   type BlockedStudentsStore,
   type AdminAuditLogEntry,
 } from '../lib/blockedStudents';
+import {
+  fetchLoginRestrictions,
+  readLocalLoginRestrictions,
+  isEmailRestrictedInMap,
+  setStudentLoginRestriction,
+  removeStudentLoginRestriction,
+  subscribeLoginRestrictions,
+  type LoginRestrictionsMap,
+} from '../lib/loginRestrictions';
 import { sanitizePdfViewUrl, validatePdfFile } from '../lib/pdfUtils';
 import {
   type SubjectItem,
@@ -1214,6 +1223,15 @@ export default function Dashboard(props: DashboardProps) {
   const [blockedStudentsStore, setBlockedStudentsStore] = useState<BlockedStudentsStore>(() =>
     readLocalBlockedStudents()
   );
+  const [loginRestrictionsMap, setLoginRestrictionsMap] = useState<LoginRestrictionsMap>(() =>
+    readLocalLoginRestrictions()
+  );
+  const [loginRestrictionSchemaMissing, setLoginRestrictionSchemaMissing] = useState(false);
+  const [togglingRestrictionEmail, setTogglingRestrictionEmail] = useState<string | null>(null);
+  const [restrictionPanelOpen, setRestrictionPanelOpen] = useState(false);
+  const [newRestrictionEmail, setNewRestrictionEmail] = useState('');
+  const [newRestrictionName, setNewRestrictionName] = useState('');
+  const [restrictionSaving, setRestrictionSaving] = useState(false);
   const [confirmDeleteStudent, setConfirmDeleteStudent] = useState<StudentProfile | null>(null);
   const [studentsFeedback, setStudentsFeedback] = useState<string | null>(null);
 
@@ -1739,6 +1757,28 @@ export default function Dashboard(props: DashboardProps) {
       unsubscribe();
     };
   }, []);
+
+  // Live subscription for Admin-controlled student login restrictions
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    const syncRestrictions = async () => {
+      const res = await fetchLoginRestrictions();
+      if (!active) return;
+      setLoginRestrictionSchemaMissing(Boolean(res.schemaMissing));
+      setLoginRestrictionsMap((prev) =>
+        JSON.stringify(prev) === JSON.stringify(res.map) ? prev : res.map
+      );
+    };
+    void syncRestrictions();
+    const unsubscribe = subscribeLoginRestrictions(() => {
+      void syncRestrictions();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isAdmin]);
 
   // Live subscription for Holidays table
   useEffect(() => {
@@ -4376,6 +4416,76 @@ export default function Dashboard(props: DashboardProps) {
     }
   };
 
+  const handleToggleStudentLoginRestriction = async (
+    email: string,
+    studentName: string,
+    nextRestricted: boolean
+  ) => {
+    if (!isAdmin) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) return;
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    setTogglingRestrictionEmail(cleanEmail);
+    const res = await setStudentLoginRestriction(cleanEmail, studentName, nextRestricted);
+    setTogglingRestrictionEmail(null);
+    if (res.ok) {
+      setLoginRestrictionsMap(res.map);
+      if (res.schemaMissing) setLoginRestrictionSchemaMissing(true);
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          (s.email || '').trim().toLowerCase() === cleanEmail
+            ? { ...s, login_restricted: nextRestricted }
+            : s
+        )
+      );
+      setStudentsFeedback(
+        `Login Restriction turned ${nextRestricted ? 'ON' : 'OFF'} for ${studentName || cleanEmail}.`
+      );
+    } else {
+      setStudentsError(res.error || 'Unable to update login restriction.');
+    }
+  };
+
+  const handleAddStudentToRestrictionList = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const cleanEmail = newRestrictionEmail.trim().toLowerCase();
+    const cleanName = newRestrictionName.trim() || cleanEmail;
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setStudentsError('Enter a valid student email ID.');
+      return;
+    }
+    setRestrictionSaving(true);
+    await handleToggleStudentLoginRestriction(cleanEmail, cleanName, true);
+    setRestrictionSaving(false);
+    setNewRestrictionEmail('');
+    setNewRestrictionName('');
+  };
+
+  const handleRemoveFromRestrictionList = async (email: string) => {
+    if (!isAdmin) return;
+    const cleanEmail = email.trim().toLowerCase();
+    setStudentsError(null);
+    setStudentsFeedback(null);
+    setTogglingRestrictionEmail(cleanEmail);
+    const res = await removeStudentLoginRestriction(cleanEmail);
+    setTogglingRestrictionEmail(null);
+    if (res.ok) {
+      setLoginRestrictionsMap(res.map);
+      setAllStudents((prev) =>
+        prev.map((s) =>
+          (s.email || '').trim().toLowerCase() === cleanEmail
+            ? { ...s, login_restricted: false }
+            : s
+        )
+      );
+      setStudentsFeedback(`Removed ${cleanEmail} from Login Restriction list.`);
+    } else {
+      setStudentsError(res.error || 'Unable to remove student from restriction list.');
+    }
+  };
+
   const handleChangeStudentLicenseStatus = async (
     target: StudentProfile,
     nextStatus: 'awaiting' | 'activated' | 'deactivated'
@@ -6278,6 +6388,26 @@ export default function Dashboard(props: DashboardProps) {
                         )}
                       </EditableButtonControl>
 
+                      <button
+                        type="button"
+                        onClick={() => setRestrictionPanelOpen((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold border cursor-pointer transition-colors ${
+                          restrictionPanelOpen
+                            ? 'bg-amber-600 border-amber-600 text-white'
+                            : 'bg-[#F5F7FA] dark:bg-[#161F4D] border-[#E2E8F0] dark:border-[#253066] text-[#0F172A] dark:text-white hover:border-amber-500/60'
+                        }`}
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-500" />
+                        <span>
+                          Login Restriction (
+                          {
+                            Object.values(loginRestrictionsMap).filter((x) => x.isRestricted)
+                              .length
+                          }
+                          )
+                        </span>
+                      </button>
+
                       <EditableButtonControl
                         buttonId="admin_students_download_excel"
                         section="Manage Students"
@@ -6313,6 +6443,112 @@ export default function Dashboard(props: DashboardProps) {
                   {studentsFeedback && (
                     <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
                       {studentsFeedback}
+                    </div>
+                  )}
+
+                  {restrictionPanelOpen && (
+                    <div className="rounded-xl bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#253066] p-3 space-y-2.5 max-h-60 overflow-y-auto shrink-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12px] font-bold text-[#0F172A] dark:text-white">
+                          Silent Login Restriction List (Status stays Approved / Active)
+                        </span>
+                        {loginRestrictionSchemaMissing && (
+                          <span className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                            Run migration 063 in Supabase SQL Editor for cross-device sync.
+                          </span>
+                        )}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => void handleAddStudentToRestrictionList(e)}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={newRestrictionName}
+                          onChange={(e) => setNewRestrictionName(e.target.value)}
+                          placeholder="Student Name"
+                          className="h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white w-44"
+                        />
+                        <input
+                          type="email"
+                          required
+                          value={newRestrictionEmail}
+                          onChange={(e) => setNewRestrictionEmail(e.target.value)}
+                          placeholder="Student Email ID *"
+                          className="h-8 px-2.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] text-[#0F172A] dark:text-white w-60"
+                        />
+                        <button
+                          type="submit"
+                          disabled={restrictionSaving}
+                          className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {restrictionSaving ? 'Adding...' : 'Add & Turn ON'}
+                        </button>
+                      </form>
+
+                      {Object.values(loginRestrictionsMap).length === 0 ? (
+                        <div className="text-[11.5px] text-[#64748B] dark:text-slate-300">
+                          No students in login restriction list.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {Object.values(loginRestrictionsMap)
+                            .sort((a, b) => Number(b.isRestricted) - Number(a.isRestricted))
+                            .map((entry) => {
+                              const busy = togglingRestrictionEmail === entry.email;
+                              return (
+                                <div
+                                  key={entry.email}
+                                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[11.5px]"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-bold text-[#0F172A] dark:text-white">
+                                      {entry.studentName || entry.email}
+                                    </span>
+                                    <span className="text-[#64748B] dark:text-slate-300 ml-2 break-all">
+                                      {entry.email}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleToggleStudentLoginRestriction(
+                                          entry.email,
+                                          entry.studentName || entry.email,
+                                          !entry.isRestricted
+                                        )
+                                      }
+                                      className={`h-7 px-2.5 rounded-md text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                                        entry.isRestricted
+                                          ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                      }`}
+                                    >
+                                      {busy
+                                        ? 'Saving...'
+                                        : entry.isRestricted
+                                        ? 'ON (Turn OFF)'
+                                        : 'OFF (Turn ON)'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleRemoveFromRestrictionList(entry.email)
+                                      }
+                                      className="h-7 px-2 rounded-md bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -6481,6 +6717,45 @@ export default function Dashboard(props: DashboardProps) {
                                           Profile Completed
                                         </span>
                                       )}
+                                      {isAdmin &&
+                                        (() => {
+                                          const rowEmailNorm = (item.email || '')
+                                            .trim()
+                                            .toLowerCase();
+                                          const restrictedNow = isEmailRestrictedInMap(
+                                            loginRestrictionsMap,
+                                            rowEmailNorm,
+                                            item.login_restricted
+                                          );
+                                          const togglingNow =
+                                            togglingRestrictionEmail === rowEmailNorm;
+                                          return (
+                                            <button
+                                              type="button"
+                                              disabled={togglingNow || !rowEmailNorm}
+                                              onClick={() =>
+                                                void handleToggleStudentLoginRestriction(
+                                                  rowEmailNorm,
+                                                  studentDisplayFullName,
+                                                  !restrictedNow
+                                                )
+                                              }
+                                              title="Toggle silent login restriction (keeps student status Approved / Active)"
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold cursor-pointer disabled:opacity-50 transition-colors ${
+                                                restrictedNow
+                                                  ? 'bg-amber-100 dark:bg-amber-950/70 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900/70'
+                                                  : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-amber-400'
+                                              }`}
+                                            >
+                                              <Lock className="w-2.5 h-2.5 shrink-0" />
+                                              <span>
+                                                {togglingNow
+                                                  ? 'Saving...'
+                                                  : `Login Restriction: ${restrictedNow ? 'ON' : 'OFF'}`}
+                                              </span>
+                                            </button>
+                                          );
+                                        })()}
                                     </div>
                                     <div className="text-[11px] text-[#64748B] dark:text-slate-400">
                                       {[
