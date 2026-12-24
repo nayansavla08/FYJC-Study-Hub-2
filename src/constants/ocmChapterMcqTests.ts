@@ -14,14 +14,212 @@ export interface OcmSeedMcqTest {
   chapterNumber: number;
   chapterName: string;
   testTitle: string;
-  timeLimitMinutes: 10;
-  totalMarks: 10;
+  timeLimitMinutes: number;
+  totalMarks: number;
   negativeMarking: false;
   maxAttempts: 1;
   questions: OcmSeedMcqQuestion[];
 }
 
 export const OCM_CHAPTER_MCQ_TESTS: readonly OcmSeedMcqTest[] = [
+  {
+    testGroupId: 'ocm-ch4-mcq',
+    subjectId: 'ocm',
+    chapterNumber: 4,
+    chapterName: 'Forms of Business Organisation - 1',
+    testTitle: 'OCM - Chapter 4: Forms of Business Organisation - 1 (MCQ Test)',
+    timeLimitMinutes: 15,
+    totalMarks: 15,
+    negativeMarking: false,
+    maxAttempts: 1,
+    questions: [
+      {
+        uuid: '50000000-0004-4000-8000-000000000001',
+        question:
+          'According to Prof. J. Hansen, a sole proprietorship is a type of business unit where one person is solely responsible for providing capital, for bearing the risk of the enterprise, and for the risk of ___.',
+        options: ['management', 'ownership', 'distribution', 'registration'],
+        correctAnswer: 'B',
+        correctIndex: 1,
+        difficulty: 'Medium',
+        explanation:
+          'Prof. J. Hansen defines a sole proprietorship as a business unit where one person is solely responsible for providing capital, bearing the risk of the enterprise, and bearing the risk of ownership.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000002',
+        question:
+          'Under the ___ school of Hindu law, popular throughout India except Assam, Bengal, and parts of Odisha, a son gets equal rights along with his father in ancestral property by birth.',
+        options: ['Mitakshara', 'Dayabhaga', 'Succession', 'Coparcenary'],
+        correctAnswer: 'A',
+        correctIndex: 0,
+        difficulty: 'Medium',
+        explanation:
+          'Under the Mitakshara school of Hindu law, only male family members inherit ancestral property and a son gets equal rights along with his father by birth. In contrast, Dayabhaga applies in Assam, Bengal, and parts of Odisha where both male and female members can be coparceners.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000003',
+        question:
+          'A partner who contributes capital and shares in profits and losses of the business, but does not take part in the day-to-day working of the partnership firm, is known as a ___ partner.',
+        options: ['Nominal', 'Secret', 'Active', 'Dormant'],
+        correctAnswer: 'D',
+        correctIndex: 3,
+        difficulty: 'Medium',
+        explanation:
+          'A dormant (or sleeping) partner contributes capital and shares profits and losses, but does not actively participate in the conduct or management of the business.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000004',
+        question:
+          "The management of a co-operative society is governed by democracy, where every shareholder member has voting rights based on the rule of '___', regardless of the number of shares held.",
+        options: [
+          'One Share One Vote',
+          'One Family One Vote',
+          'One Member One Vote',
+          'One Capital One Vote',
+        ],
+        correctAnswer: 'C',
+        correctIndex: 2,
+        difficulty: 'Medium',
+        explanation:
+          "Co-operative societies operate strictly on democratic principles where voting power is equal for all members on the basis of 'One Member One Vote', regardless of their capital contribution or number of shares held.",
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000005',
+        question:
+          'As per the Companies Act 2013, a Private Limited Company must have a minimum of ___ members and its maximum number of members is limited to 200.',
+        options: ['2', '7', '10', '50'],
+        correctAnswer: 'A',
+        correctIndex: 0,
+        difficulty: 'Medium',
+        explanation:
+          'According to the Companies Act 2013, a private limited company requires a minimum of 2 members and restricts its maximum membership count to 200 members.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000006',
+        question:
+          'In a Sole Trading Concern, the sole trader has unlimited liability, which implies that the law makes no distinction between personal property and ___ property of the sole trader.',
+        options: ['joint', 'ancestral', 'public', 'personal'],
+        correctAnswer: 'D',
+        correctIndex: 3,
+        difficulty: 'Medium',
+        explanation:
+          "Unlimited liability means that business property and personal property of the sole trader are treated as one and the same. If business assets are insufficient to settle liabilities, the sole trader's personal property can be attached to pay off business debts.",
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000007',
+        question:
+          'In India, registration of a partnership firm is optional under the Indian Partnership Act, 1932, except in the state of ___, where registration is compulsory.',
+        options: ['Gujarat', 'Maharashtra', 'West Bengal', 'Tamil Nadu'],
+        correctAnswer: 'B',
+        correctIndex: 1,
+        difficulty: 'Medium',
+        explanation:
+          'Registration of a partnership firm is not mandatory across India under the Indian Partnership Act 1932, but it has been made compulsory specifically in the state of Maharashtra.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000008',
+        question:
+          "In a Joint Hindu Family Business, the senior-most family member who manages and controls the business is called 'Karta', while all other family members who acquire joint ownership by birth are called ___.",
+        options: ['Proprietors', 'Directors', 'Coparceners', 'Trustees'],
+        correctAnswer: 'C',
+        correctIndex: 2,
+        difficulty: 'Medium',
+        explanation:
+          'The senior-most member who manages the Joint Hindu Family business is known as Karta, while the remaining members of the family who get membership rights by birth are called coparceners.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000009',
+        question:
+          'A Consumer Co-operative Society protects consumers from exploitation and distributes its net profits among its members in the ratio of ___ made by them during the year.',
+        options: ['purchases', 'shares held', 'capital contributed', 'votes cast'],
+        correctAnswer: 'A',
+        correctIndex: 0,
+        difficulty: 'Medium',
+        explanation:
+          'Consumer co-operative societies distribute their net profits among members based on the proportion or ratio of purchases made by each member during the financial year.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000010',
+        question:
+          'A Joint Stock Company enjoys perpetual succession because it has a separate legal entity, meaning the death, insolvency, or insanity of any member does not affect its ___.',
+        options: [
+          'registration fee',
+          'statutory meeting',
+          'minimum capital',
+          'existence',
+        ],
+        correctAnswer: 'D',
+        correctIndex: 3,
+        difficulty: 'Medium',
+        explanation:
+          'Perpetual succession means that a joint stock company has an independent legal existence separate from its owners. Consequently, changes in membership due to death, retirement, or insolvency do not affect the continuous existence of the company.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000011',
+        question:
+          'A partner whose membership in the partnership firm is kept unknown to the general public, but who contributes capital, shares profits, and bears unlimited liability, is known as a ___ partner.',
+        options: ['Nominal', 'Quasi', 'Secret', 'Sub-partner'],
+        correctAnswer: 'C',
+        correctIndex: 2,
+        difficulty: 'Hard',
+        explanation:
+          'A secret partner is one whose association with the firm is not disclosed to the public. However, like active partners, a secret partner contributes capital, shares in profits and losses, and bears unlimited liability for the debts of the firm.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000012',
+        question:
+          "Under Producer's Co-operatives, the specific type of society that undertakes to supply raw materials, tools, and machinery to member artisans while allowing them to work independently is called an ___ Co-operative.",
+        options: [
+          'Industrial Service',
+          'Agricultural Processing',
+          'Consumers Service',
+          'Industrial Manufacturing',
+        ],
+        correctAnswer: 'A',
+        correctIndex: 0,
+        difficulty: 'Hard',
+        explanation:
+          "Industrial Service Co-operatives are a category of Producer's Co-operatives in which the society supplies raw materials, equipment, and machinery to member artisans who produce goods independently and market their output through the society.",
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000013',
+        question:
+          'A Public Limited Company can start its actual business activities only after getting the Certificate of Commencement of Business, whereas a Private Limited Company can start business immediately after receiving the ___.',
+        options: [
+          'Statement in Lieu of Prospectus',
+          'Certificate of Incorporation',
+          'Articles of Association',
+          'Statutory Clearance Certificate',
+        ],
+        correctAnswer: 'B',
+        correctIndex: 1,
+        difficulty: 'Hard',
+        explanation:
+          'A private company is authorized to commence its business activities immediately upon obtaining its Certificate of Incorporation, whereas a public limited company must complete additional statutory formalities and obtain a Certificate of Commencement of Business.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000014',
+        question:
+          'The Indian Partnership Act limits the maximum number of partners in a partnership firm to ___, restricting its capital-raising and expansion capacity compared to a Joint Stock Company.',
+        options: ['20', '100', '200', '50'],
+        correctAnswer: 'D',
+        correctIndex: 3,
+        difficulty: 'Hard',
+        explanation:
+          'According to statutory provisions under company/partnership regulations, a partnership firm cannot exceed the maximum prescribed limit of 50 partners, which restricts its capital contribution and growth.',
+      },
+      {
+        uuid: '50000000-0004-4000-8000-000000000015',
+        question:
+          "In a Joint Stock Company, decision-making can be delayed because statutory procedures require that the notice of a shareholders' meeting, along with the agenda and proxy forms, must be sent a minimum of ___ days prior to the meeting.",
+        options: ['7', '14', '21', '30'],
+        correctAnswer: 'C',
+        correctIndex: 2,
+        difficulty: 'Hard',
+        explanation:
+          'Company law regulations specify that a minimum notice of 21 days must be served to all shareholders before conducting a meeting, which contributes to procedural delays in decision-making.',
+      },
+    ],
+  },
   {
     testGroupId: 'ocm-ch5-mcq',
     subjectId: 'ocm',
