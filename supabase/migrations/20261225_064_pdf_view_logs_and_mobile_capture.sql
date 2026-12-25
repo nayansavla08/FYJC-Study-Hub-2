@@ -1,6 +1,8 @@
--- Migration 064: PDF View Logging + Student Division + Possible Mobile Capture Alerts
--- Safe & Idempotent: Extends public.security_alerts and creates public.pdf_view_logs
--- Strictly Admin-only read/manage via RLS. Students can NEVER read logs or alerts.
+-- Migration 064 (Fixed & Idempotent): PDF View Logging + Student Division + Possible Mobile Capture Alerts
+-- Fixes critical bug where public.profiles column lookups (p.name / p.full_name / p.class_name)
+-- threw SQL 42703 ("column does not exist") and were silently swallowed by exception handlers.
+-- Uses to_jsonb(p) so profile reads NEVER fail regardless of column variations.
+-- Table name: public.pdf_view_logs (strictly Admin-readable; students can insert their own log only).
 
 begin;
 
@@ -8,27 +10,43 @@ begin;
 alter table if exists public.security_alerts
   add column if not exists student_division text;
 
--- 2. PDF View Logs table (strictly Admin-readable only)
+-- 2. PDF View Logs table (Admin reads/deletes; authenticated non-admin students can insert)
 create table if not exists public.pdf_view_logs (
   id uuid primary key default gen_random_uuid(),
   student_id text not null,
   student_name text,
   student_email text,
   student_division text,
+  pdf_id text,
   pdf_name text not null,
   page_context text,
   device_type text not null default 'Desktop' check (device_type in ('Mobile', 'Tablet', 'Desktop')),
   browser_name text,
   user_agent text,
   opened_at timestamptz not null default now(),
+  opened_at_ms bigint not null default (floor(extract(epoch from now()) * 1000))::bigint,
   closed_at timestamptz,
   duration_seconds integer not null default 0,
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
 
+-- Safe column upgrades if table already existed from earlier run of 064
+alter table public.pdf_view_logs
+  add column if not exists pdf_id text;
+
+alter table public.pdf_view_logs
+  add column if not exists opened_at_ms bigint default (floor(extract(epoch from now()) * 1000))::bigint;
+
+update public.pdf_view_logs
+  set opened_at_ms = (floor(extract(epoch from coalesce(opened_at, created_at, now())) * 1000))::bigint
+  where opened_at_ms is null;
+
 create index if not exists idx_pdf_view_logs_opened_at
   on public.pdf_view_logs (opened_at desc);
+
+create index if not exists idx_pdf_view_logs_opened_at_ms
+  on public.pdf_view_logs (opened_at_ms desc);
 
 create index if not exists idx_pdf_view_logs_pdf_name
   on public.pdf_view_logs (pdf_name, opened_at desc);
@@ -50,10 +68,18 @@ create policy "Admins delete pdf view logs"
   for delete
   using (public.is_admin());
 
--- No direct INSERT/UPDATE policy for students or anon;
--- all writes go through verified SECURITY DEFINER RPCs below.
+-- Allow authenticated non-admin students to create their own PDF view log row
+-- (secondary fallback path if RPC is ever skipped; students still can NEVER read/delete logs)
+drop policy if exists "Students insert own pdf view logs" on public.pdf_view_logs;
+create policy "Students insert own pdf view logs"
+  on public.pdf_view_logs
+  for insert
+  with check (
+    auth.uid() is not null
+    and not coalesce(public.is_admin(), false)
+  );
 
--- 3. Update log_student_security_alert to allow 'possible_mobile_capture' and capture student_division
+-- 3. Update log_student_security_alert safely using to_jsonb(p)
 create or replace function public.log_student_security_alert(
   p_event_type text,
   p_page_context text default null,
@@ -72,6 +98,9 @@ declare
   v_name text;
   v_division text;
   v_student_id text;
+  v_prof jsonb;
+  v_first text;
+  v_surname text;
   v_clean_event text;
   v_clean_severity text;
   v_alerts_enabled boolean := true;
@@ -83,8 +112,8 @@ begin
     return jsonb_build_object('ok', false, 'skipped', 'unauthenticated');
   end if;
 
-  -- Never log Admin actions
-  if public.is_admin() then
+  -- Never log explicit Admin actions
+  if coalesce(public.is_admin(), false) then
     return jsonb_build_object('ok', true, 'skipped', 'admin');
   end if;
 
@@ -99,7 +128,7 @@ begin
     return jsonb_build_object('ok', true, 'skipped', 'disabled');
   end if;
 
-  -- Strict allowlist of event types (now includes possible_mobile_capture)
+  -- Strict allowlist of event types (includes possible_mobile_capture)
   v_clean_event := lower(trim(coalesce(p_event_type, '')));
   if v_clean_event not in (
     'print_screen',
@@ -124,27 +153,38 @@ begin
     v_clean_severity := 'low';
   end if;
 
-  -- Resolve verified student identity + division from auth/profiles (cannot be spoofed)
+  -- Resolve student identity safely using to_jsonb(p) (never fails on missing columns)
   v_student_id := v_uid::text;
-  select
-    p.id::text,
-    nullif(trim(coalesce(p.full_name, p.name, '')), ''),
-    nullif(trim(coalesce(p.email, '')), ''),
-    nullif(trim(coalesce(p.division, p.class_name, '')), '')
-  into v_student_id, v_name, v_email, v_division
+  select to_jsonb(p)
+    into v_prof
   from public.profiles p
   where p.id::text = v_uid::text
-     or lower(p.email) = lower(coalesce((auth.jwt() ->> 'email'), ''))
+     or lower(coalesce(p.email, '')) = lower(coalesce((auth.jwt() ->> 'email'), ''))
   limit 1;
 
-  if v_student_id is null then
-    v_student_id := v_uid::text;
+  if v_prof is not null then
+    v_student_id := coalesce(nullif(trim(coalesce(v_prof->>'id', '')), ''), v_uid::text);
+    v_first := trim(coalesce(v_prof->>'first_name', ''));
+    v_surname := trim(coalesce(v_prof->>'surname', ''));
+    v_name := coalesce(
+      nullif(trim(concat_ws(' ', nullif(v_first, ''), nullif(v_surname, ''))), ''),
+      nullif(trim(coalesce(v_prof->>'full_name', '')), ''),
+      nullif(trim(coalesce(v_prof->>'name', '')), '')
+    );
+    v_email := nullif(trim(coalesce(v_prof->>'email', '')), '');
+    v_division := coalesce(
+      nullif(trim(coalesce(v_prof->>'division', '')), ''),
+      nullif(trim(coalesce(v_prof->>'class_name', '')), '')
+    );
   end if;
+
   if v_email is null then
     v_email := nullif(trim(coalesce((auth.jwt() ->> 'email'), '')), '');
   end if;
+  if v_name is null then
+    v_name := coalesce(nullif(split_part(coalesce(v_email, ''), '@', 1), ''), 'Student');
+  end if;
 
-  -- Slightly shorter cooldown for possible_mobile_capture so rapid app-switching logs clearly
   if v_clean_event = 'possible_mobile_capture' then
     v_cooldown := interval '6 seconds';
   end if;
@@ -173,7 +213,7 @@ begin
     user_agent
   ) values (
     v_student_id,
-    left(coalesce(v_name, 'Student'), 120),
+    left(v_name, 120),
     left(v_email, 160),
     left(v_division, 40),
     v_clean_event,
@@ -185,20 +225,25 @@ begin
 
   return jsonb_build_object('ok', true);
 exception when others then
-  return jsonb_build_object('ok', false, 'skipped', 'error');
+  return jsonb_build_object('ok', false, 'error', SQLERRM, 'code', SQLSTATE);
 end;
 $$;
 
 revoke all on function public.log_student_security_alert(text, text, text, text, text) from public, anon;
 grant execute on function public.log_student_security_alert(text, text, text, text, text) to authenticated;
 
--- 4. Silent RPC: Log when a student opens a PDF
+-- 4. Drop old 5-arg overload cleanly before defining unified 7-arg signature
+drop function if exists public.log_student_pdf_view_open(text, text, text, text, text);
+
+-- Silent RPC: Log when ANY non-admin student opens a PDF
 create or replace function public.log_student_pdf_view_open(
   p_pdf_name text,
   p_page_context text default null,
   p_device_type text default 'Desktop',
   p_browser_name text default null,
-  p_user_agent text default null
+  p_user_agent text default null,
+  p_pdf_id text default null,
+  p_opened_at_ms bigint default null
 )
 returns jsonb
 language plpgsql
@@ -211,16 +256,20 @@ declare
   v_name text;
   v_email text;
   v_division text;
+  v_prof jsonb;
+  v_first text;
+  v_surname text;
   v_device text;
+  v_opened_ms bigint;
   v_log_id uuid;
 begin
   v_uid := auth.uid();
   if v_uid is null then
-    return jsonb_build_object('ok', false, 'skipped', 'unauthenticated');
+    return jsonb_build_object('ok', false, 'error', 'unauthenticated');
   end if;
 
-  -- Never log Admin PDF opens
-  if public.is_admin() then
+  -- Skip explicit Admin accounts only (log for every non-admin / undefined role)
+  if coalesce(public.is_admin(), false) then
     return jsonb_build_object('ok', true, 'skipped', 'admin');
   end if;
 
@@ -229,23 +278,38 @@ begin
     v_device := 'Desktop';
   end if;
 
+  v_opened_ms := coalesce(p_opened_at_ms, (floor(extract(epoch from now()) * 1000))::bigint);
+
+  -- Resolve student identity safely via to_jsonb(p) (never fails on missing columns)
   v_student_id := v_uid::text;
-  select
-    p.id::text,
-    nullif(trim(coalesce(p.full_name, p.name, '')), ''),
-    nullif(trim(coalesce(p.email, '')), ''),
-    nullif(trim(coalesce(p.division, p.class_name, '')), '')
-  into v_student_id, v_name, v_email, v_division
+  select to_jsonb(p)
+    into v_prof
   from public.profiles p
   where p.id::text = v_uid::text
-     or lower(p.email) = lower(coalesce((auth.jwt() ->> 'email'), ''))
+     or lower(coalesce(p.email, '')) = lower(coalesce((auth.jwt() ->> 'email'), ''))
   limit 1;
 
-  if v_student_id is null then
-    v_student_id := v_uid::text;
+  if v_prof is not null then
+    v_student_id := coalesce(nullif(trim(coalesce(v_prof->>'id', '')), ''), v_uid::text);
+    v_first := trim(coalesce(v_prof->>'first_name', ''));
+    v_surname := trim(coalesce(v_prof->>'surname', ''));
+    v_name := coalesce(
+      nullif(trim(concat_ws(' ', nullif(v_first, ''), nullif(v_surname, ''))), ''),
+      nullif(trim(coalesce(v_prof->>'full_name', '')), ''),
+      nullif(trim(coalesce(v_prof->>'name', '')), '')
+    );
+    v_email := nullif(trim(coalesce(v_prof->>'email', '')), '');
+    v_division := coalesce(
+      nullif(trim(coalesce(v_prof->>'division', '')), ''),
+      nullif(trim(coalesce(v_prof->>'class_name', '')), '')
+    );
   end if;
+
   if v_email is null then
     v_email := nullif(trim(coalesce((auth.jwt() ->> 'email'), '')), '');
+  end if;
+  if v_name is null then
+    v_name := coalesce(nullif(split_part(coalesce(v_email, ''), '@', 1), ''), 'Student');
   end if;
 
   insert into public.pdf_view_logs (
@@ -253,38 +317,42 @@ begin
     student_name,
     student_email,
     student_division,
+    pdf_id,
     pdf_name,
     page_context,
     device_type,
     browser_name,
     user_agent,
     opened_at,
+    opened_at_ms,
     duration_seconds,
     is_active
   ) values (
     v_student_id,
-    left(coalesce(v_name, 'Student'), 120),
+    left(v_name, 120),
     left(v_email, 160),
     left(v_division, 40),
+    left(nullif(trim(coalesce(p_pdf_id, '')), ''), 240),
     left(coalesce(nullif(trim(p_pdf_name), ''), 'Document'), 240),
     left(nullif(trim(coalesce(p_page_context, '')), ''), 200),
     v_device,
     left(nullif(trim(coalesce(p_browser_name, '')), ''), 60),
     left(nullif(trim(coalesce(p_user_agent, '')), ''), 260),
     now(),
+    v_opened_ms,
     0,
     true
   )
   returning id into v_log_id;
 
-  return jsonb_build_object('ok', true, 'logId', v_log_id);
+  return jsonb_build_object('ok', true, 'logId', v_log_id, 'openedAtMs', v_opened_ms);
 exception when others then
-  return jsonb_build_object('ok', false, 'skipped', 'error');
+  return jsonb_build_object('ok', false, 'error', SQLERRM, 'code', SQLSTATE);
 end;
 $$;
 
-revoke all on function public.log_student_pdf_view_open(text, text, text, text, text) from public, anon;
-grant execute on function public.log_student_pdf_view_open(text, text, text, text, text) to authenticated;
+revoke all on function public.log_student_pdf_view_open(text, text, text, text, text, text, bigint) from public, anon;
+grant execute on function public.log_student_pdf_view_open(text, text, text, text, text, text, bigint) to authenticated;
 
 -- 5. Silent RPC: Update how long a student kept a PDF open (owner-verified only)
 create or replace function public.log_student_pdf_view_update(
@@ -300,20 +368,25 @@ as $$
 declare
   v_uid uuid;
   v_student_id text;
+  v_prof jsonb;
   v_safe_duration integer;
 begin
   v_uid := auth.uid();
   if v_uid is null or p_log_id is null then
-    return jsonb_build_object('ok', false);
+    return jsonb_build_object('ok', false, 'error', 'invalid_args');
   end if;
 
   v_student_id := v_uid::text;
-  select p.id::text
-    into v_student_id
+  select to_jsonb(p)
+    into v_prof
   from public.profiles p
   where p.id::text = v_uid::text
-     or lower(p.email) = lower(coalesce((auth.jwt() ->> 'email'), ''))
+     or lower(coalesce(p.email, '')) = lower(coalesce((auth.jwt() ->> 'email'), ''))
   limit 1;
+
+  if v_prof is not null then
+    v_student_id := coalesce(nullif(trim(coalesce(v_prof->>'id', '')), ''), v_uid::text);
+  end if;
 
   v_safe_duration := greatest(0, least(86400, coalesce(p_duration_seconds, 0)));
 
@@ -326,7 +399,7 @@ begin
 
   return jsonb_build_object('ok', true);
 exception when others then
-  return jsonb_build_object('ok', false);
+  return jsonb_build_object('ok', false, 'error', SQLERRM, 'code', SQLSTATE);
 end;
 $$;
 
@@ -343,7 +416,7 @@ as $$
 declare
   v_deleted integer := 0;
 begin
-  if not public.is_admin() then
+  if not coalesce(public.is_admin(), false) then
     raise exception 'Only Admin can clear PDF view logs.';
   end if;
   delete from public.pdf_view_logs;

@@ -40,12 +40,14 @@ export interface PdfViewLogRecord {
   student_name: string | null;
   student_email: string | null;
   student_division: string | null;
+  pdf_id?: string | null;
   pdf_name: string;
   page_context: string | null;
   device_type: 'Mobile' | 'Tablet' | 'Desktop';
   browser_name: string | null;
   user_agent: string | null;
   opened_at: string;
+  opened_at_ms?: number | null;
   closed_at: string | null;
   duration_seconds: number;
   is_active: boolean;
@@ -278,26 +280,36 @@ export function reportSecurityAlert(params: {
 // ---------- Silent Student PDF View Logging ----------
 
 export interface ActivePdfViewSession {
+  ready: Promise<void>;
   updateDuration: (durationSeconds: number, closed?: boolean) => void;
   close: () => void;
 }
 
 /**
- * Silently logs when a student opens a PDF and tracks how long it stayed open.
- * Strictly no-op for Admins and signed-out users; never throws or alerts the student.
+ * Logs when ANY non-admin student opens a PDF into public.pdf_view_logs
+ * and tracks how long it stayed open. Never blocks on missing role/activeStudent.
  */
 export function startStudentPdfViewLog(
   pdfName: string,
-  pageContext?: string
+  pageContext?: string,
+  options?: { pdfId?: string; isAdmin?: boolean }
 ): ActivePdfViewSession {
   const noopSession: ActivePdfViewSession = {
+    ready: Promise.resolve(),
     updateDuration: () => {},
     close: () => {},
   };
-  if (!supabase || !activeStudent) return noopSession;
+  if (!supabase) {
+    console.error('[PDF View Log] Supabase client unavailable');
+    return noopSession;
+  }
+  if (options?.isAdmin === true) {
+    return noopSession;
+  }
 
   const client = supabase;
-  const startedAtMs = Date.now();
+  const openedAtMs = Date.now();
+  const openedAtIso = new Date(openedAtMs).toISOString();
   let logId: string | null = null;
   let closed = false;
   let pendingClose = false;
@@ -308,49 +320,205 @@ export function startStudentPdfViewLog(
     const safeSec = Math.max(0, Math.floor(durationSec));
     void (async () => {
       try {
-        await client.rpc('log_student_pdf_view_update', {
+        const { error } = await client.rpc('log_student_pdf_view_update', {
           p_log_id: logId,
           p_duration_seconds: safeSec,
           p_closed: isClosed,
         });
-      } catch {
-        // Strictly silent
+        if (error) {
+          console.error('[PDF View Log] Failed to update duration:', error.message || error);
+        }
+      } catch (err) {
+        console.error('[PDF View Log] Duration update exception:', err);
       }
     })();
   };
 
   const { deviceType, browserName, userAgent } = detectClientDeviceAndBrowser();
   const cleanPdfName = (pdfName || 'Document').trim().slice(0, 240);
+  const cleanPdfId = (options?.pdfId || cleanPdfName).trim().slice(0, 240);
   const cleanContext = (pageContext || currentPageContext || 'PDF Viewer').trim().slice(0, 200);
 
-  void (async () => {
+  const ready = (async () => {
     try {
-      const { data, error } = await client.rpc('log_student_pdf_view_open', {
+      // Resolve identity from activeStudent OR fallback to authenticated Supabase user
+      let resolvedId = activeStudent?.id ? String(activeStudent.id).trim() : '';
+      let resolvedEmail = activeStudent?.email ? String(activeStudent.email).trim() : '';
+      let resolvedName = activeStudent?.name ? String(activeStudent.name).trim() : '';
+      let resolvedDivision = activeStudent?.division ? String(activeStudent.division).trim() : '';
+
+      if (!resolvedId || !resolvedEmail) {
+        const { data: userData, error: userErr } = await client.auth.getUser();
+        if (userErr) {
+          console.error('[PDF View Log] Could not read auth user:', userErr.message);
+        }
+        const u = userData?.user;
+        if (!u) {
+          console.error('[PDF View Log] Skipped: no authenticated user session found');
+          return;
+        }
+        if (!resolvedId) resolvedId = u.id;
+        if (!resolvedEmail) resolvedEmail = (u.email || '').trim();
+        if (!resolvedName) {
+          const metaName =
+            typeof u.user_metadata?.full_name === 'string'
+              ? u.user_metadata.full_name.trim()
+              : typeof u.user_metadata?.name === 'string'
+              ? u.user_metadata.name.trim()
+              : '';
+          resolvedName = metaName || resolvedEmail.split('@')[0] || 'Student';
+        }
+      }
+
+      // 1. Primary path: 7-arg SECURITY DEFINER RPC (migration 064 fixed)
+      let rpcRes = await client.rpc('log_student_pdf_view_open', {
         p_pdf_name: cleanPdfName,
         p_page_context: cleanContext,
         p_device_type: deviceType,
         p_browser_name: browserName,
         p_user_agent: userAgent,
+        p_pdf_id: cleanPdfId,
+        p_opened_at_ms: openedAtMs,
       });
-      if (error || !data || typeof data !== 'object') return;
-      const newId = (data as { logId?: unknown }).logId;
-      if (typeof newId === 'string' && newId.trim()) {
-        logId = newId.trim();
-        if (pendingClose || closed) {
-          sendUpdate(
-            Math.max(pendingDuration, Math.round((Date.now() - startedAtMs) / 1000)),
-            true
-          );
-        } else if (pendingDuration > 0) {
-          sendUpdate(pendingDuration, false);
+
+      // 2. Backwards-compatible fallback: older 5-arg RPC signature if migration wasn't re-run yet
+      if (
+        rpcRes.error &&
+        isMissingSecurityTableError(
+          rpcRes.error.message,
+          (rpcRes.error as { code?: string }).code
+        )
+      ) {
+        rpcRes = await client.rpc('log_student_pdf_view_open', {
+          p_pdf_name: cleanPdfName,
+          p_page_context: cleanContext,
+          p_device_type: deviceType,
+          p_browser_name: browserName,
+          p_user_agent: userAgent,
+        });
+      }
+
+      const rpcPayload =
+        rpcRes.data && typeof rpcRes.data === 'object'
+          ? (rpcRes.data as { ok?: boolean; logId?: unknown; skipped?: unknown; error?: unknown })
+          : null;
+
+      if (!rpcRes.error && rpcPayload?.ok === true) {
+        if (rpcPayload.skipped === 'admin') {
+          return;
+        }
+        const newId = rpcPayload.logId;
+        if (typeof newId === 'string' && newId.trim()) {
+          logId = newId.trim();
+          console.log('PDF log saved', {
+            collection: 'pdf_view_logs',
+            logId,
+            pdfId: cleanPdfId,
+            pdfTitle: cleanPdfName,
+            studentEmail: resolvedEmail,
+            deviceType,
+            openedAtMs,
+          });
+          if (pendingClose || closed) {
+            sendUpdate(
+              Math.max(pendingDuration, Math.round((Date.now() - openedAtMs) / 1000)),
+              true
+            );
+          } else if (pendingDuration > 0) {
+            sendUpdate(pendingDuration, false);
+          }
+          return;
         }
       }
-    } catch {
-      // Strictly silent
+
+      console.error('[PDF View Log] RPC log_student_pdf_view_open failed, trying direct insert:', {
+        rpcError: rpcRes.error?.message || rpcRes.error || null,
+        rpcPayload,
+      });
+
+      // 3. Direct INSERT fallback into public.pdf_view_logs (exact same table name!)
+      const insertFull = await client
+        .from('pdf_view_logs')
+        .insert({
+          student_id: resolvedId,
+          student_name: (resolvedName || 'Student').slice(0, 120),
+          student_email: resolvedEmail.slice(0, 160) || null,
+          student_division: resolvedDivision.slice(0, 40) || null,
+          pdf_id: cleanPdfId,
+          pdf_name: cleanPdfName,
+          page_context: cleanContext,
+          device_type: deviceType,
+          browser_name: browserName,
+          user_agent: userAgent,
+          opened_at: openedAtIso,
+          opened_at_ms: openedAtMs,
+          duration_seconds: 0,
+          is_active: true,
+        })
+        .select('id')
+        .maybeSingle();
+
+      if (!insertFull.error && insertFull.data?.id) {
+        logId = String(insertFull.data.id);
+        console.log('PDF log saved', {
+          collection: 'pdf_view_logs',
+          via: 'direct_insert',
+          logId,
+          pdfId: cleanPdfId,
+          pdfTitle: cleanPdfName,
+          studentEmail: resolvedEmail,
+          deviceType,
+          openedAtMs,
+        });
+        return;
+      }
+
+      // Legacy table shape fallback without pdf_id / opened_at_ms
+      if (insertFull.error) {
+        const msg = (insertFull.error.message || '').toLowerCase();
+        if (msg.includes('pdf_id') || msg.includes('opened_at_ms')) {
+          const insertLegacy = await client
+            .from('pdf_view_logs')
+            .insert({
+              student_id: resolvedId,
+              student_name: (resolvedName || 'Student').slice(0, 120),
+              student_email: resolvedEmail.slice(0, 160) || null,
+              student_division: resolvedDivision.slice(0, 40) || null,
+              pdf_name: cleanPdfName,
+              page_context: cleanContext,
+              device_type: deviceType,
+              browser_name: browserName,
+              user_agent: userAgent,
+              opened_at: openedAtIso,
+              duration_seconds: 0,
+              is_active: true,
+            })
+            .select('id')
+            .maybeSingle();
+
+          if (!insertLegacy.error && insertLegacy.data?.id) {
+            logId = String(insertLegacy.data.id);
+            console.log('PDF log saved', {
+              collection: 'pdf_view_logs',
+              via: 'direct_insert_legacy',
+              logId,
+              pdfTitle: cleanPdfName,
+              studentEmail: resolvedEmail,
+            });
+            return;
+          }
+          console.error('[PDF View Log] Direct legacy insert failed:', insertLegacy.error);
+          return;
+        }
+        console.error('[PDF View Log] Direct insert failed:', insertFull.error);
+      }
+    } catch (err) {
+      console.error('[PDF View Log] Unexpected error saving PDF log:', err);
     }
   })();
 
   return {
+    ready,
     updateDuration: (durationSeconds: number, markClosed = false) => {
       const sec = Math.max(0, Math.floor(durationSeconds));
       if (sec > pendingDuration) pendingDuration = sec;
@@ -366,7 +534,7 @@ export function startStudentPdfViewLog(
       if (closed) return;
       closed = true;
       pendingClose = true;
-      const elapsed = Math.max(pendingDuration, Math.round((Date.now() - startedAtMs) / 1000));
+      const elapsed = Math.max(pendingDuration, Math.round((Date.now() - openedAtMs) / 1000));
       pendingDuration = elapsed;
       if (logId) {
         sendUpdate(elapsed, true);
@@ -593,7 +761,7 @@ export async function fetchSecurityAlerts(limit = 250): Promise<{
 
 // ---------- Admin PDF View Logs Management ----------
 
-export async function fetchPdfViewLogs(limit = 300): Promise<{
+export async function fetchPdfViewLogs(limit = 500): Promise<{
   ok: boolean;
   logs: PdfViewLogRecord[];
   tableMissing?: boolean;
@@ -603,15 +771,32 @@ export async function fetchPdfViewLogs(limit = 300): Promise<{
     return { ok: false, logs: [], error: 'Database unavailable.' };
   }
 
-  const { data, error } = await supabase
+  // No DB orderBy / date filter so rows with null timestamps or missing indexes are NEVER hidden.
+  // Sorting happens cleanly on the frontend using opened_at_ms || opened_at || created_at.
+  let { data, error } = await supabase
     .from('pdf_view_logs')
     .select(
-      'id, student_id, student_name, student_email, student_division, pdf_name, page_context, device_type, browser_name, user_agent, opened_at, closed_at, duration_seconds, is_active, created_at'
+      'id, student_id, student_name, student_email, student_division, pdf_id, pdf_name, page_context, device_type, browser_name, user_agent, opened_at, opened_at_ms, closed_at, duration_seconds, is_active, created_at'
     )
-    .order('opened_at', { ascending: false })
-    .limit(Math.max(10, Math.min(1000, limit)));
+    .limit(Math.max(50, Math.min(1000, limit)));
+
+  // Fallback if pdf_id / opened_at_ms columns haven't been added yet
+  if (error) {
+    const lower = (error.message || '').toLowerCase();
+    if (lower.includes('pdf_id') || lower.includes('opened_at_ms')) {
+      const legacy = await supabase
+        .from('pdf_view_logs')
+        .select(
+          'id, student_id, student_name, student_email, student_division, pdf_name, page_context, device_type, browser_name, user_agent, opened_at, closed_at, duration_seconds, is_active, created_at'
+        )
+        .limit(Math.max(50, Math.min(1000, limit)));
+      data = legacy.data as typeof data;
+      error = legacy.error;
+    }
+  }
 
   if (error) {
+    console.error('[PDF View Log] Admin fetchPdfViewLogs failed:', error);
     return {
       ok: false,
       logs: [],
@@ -620,7 +805,13 @@ export async function fetchPdfViewLogs(limit = 300): Promise<{
     };
   }
 
-  return { ok: true, logs: (data || []) as PdfViewLogRecord[] };
+  const rows = ((data || []) as PdfViewLogRecord[]).slice().sort((a, b) => {
+    const aMs = Number(a.opened_at_ms) || Date.parse(a.opened_at || a.created_at || '') || 0;
+    const bMs = Number(b.opened_at_ms) || Date.parse(b.opened_at || b.created_at || '') || 0;
+    return bMs - aMs;
+  });
+
+  return { ok: true, logs: rows };
 }
 
 export async function deletePdfViewLog(id: string): Promise<{ ok: boolean; error?: string }> {

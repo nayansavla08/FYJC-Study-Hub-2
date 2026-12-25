@@ -69,10 +69,10 @@ function formatAlertDateTime(raw?: string | null): string {
   });
 }
 
-function formatLogDate(raw?: string | null): string {
+function formatLogDate(raw?: string | number | null): string {
   if (!raw) return '--';
   const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw;
+  if (Number.isNaN(d.getTime())) return String(raw);
   return d.toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
@@ -80,10 +80,10 @@ function formatLogDate(raw?: string | null): string {
   });
 }
 
-function formatLogTime(raw?: string | null): string {
+function formatLogTime(raw?: string | number | null): string {
   if (!raw) return '--';
   const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw;
+  if (Number.isNaN(d.getTime())) return String(raw);
   return d.toLocaleTimeString('en-IN', {
     hour: '2-digit',
     minute: '2-digit',
@@ -1010,7 +1010,8 @@ export default function AdminSecurityAlertsSection({
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3 h-3 text-[#94A3B8]" />
                           <span>
-                            {formatLogDate(log.opened_at)} • {formatLogTime(log.opened_at)}
+                            {formatLogDate(log.opened_at_ms || log.opened_at || log.created_at)} •{' '}
+                            {formatLogTime(log.opened_at_ms || log.opened_at || log.created_at)}
                             {log.closed_at ? ` → ${formatLogTime(log.closed_at)}` : ''}
                           </span>
                         </span>

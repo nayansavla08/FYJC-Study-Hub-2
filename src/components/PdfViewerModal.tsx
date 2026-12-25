@@ -307,6 +307,7 @@ export default function PdfViewerModal({
   const detectedBlobUrlRef = useRef<string | null>(null);
   const adminImgRef = useRef<HTMLImageElement | null>(null);
   const loadedImageSrcRef = useRef<string | null>(null);
+  const pdfLogReadyRef = useRef<Promise<void>>(Promise.resolve());
 
   const [activeUrl, setActiveUrl] = useState(url);
   const [resolvedDownloadUrl, setResolvedDownloadUrl] = useState(url);
@@ -673,7 +674,12 @@ export default function PdfViewerModal({
     const isTouchOrMobile =
       deviceInfo.deviceType === 'Mobile' || deviceInfo.deviceType === 'Tablet';
     const openedAtMs = Date.now();
-    const viewLog = startStudentPdfViewLog(safeTitle, `PDF Viewer: ${safeTitle}`);
+    const resolvedPdfId = (fileName || safeTitle || url || 'document').trim().slice(0, 240);
+    const viewLog = startStudentPdfViewLog(safeTitle, `PDF Viewer: ${safeTitle}`, {
+      pdfId: resolvedPdfId,
+      isAdmin: false,
+    });
+    pdfLogReadyRef.current = viewLog.ready;
     const captureSwitchTimestamps: number[] = [];
     let lastFocusAlertAt = 0;
 
@@ -764,7 +770,7 @@ export default function PdfViewerModal({
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [isAdmin, onClose, safeTitle, triggerProtectedNotice]);
+  }, [isAdmin, onClose, safeTitle, fileName, url, triggerProtectedNotice]);
 
   // Load PDF document in-app via cross-browser legacy pdfjsClient + silent authenticated blob auto-recovery
   useEffect(() => {
@@ -791,6 +797,20 @@ export default function PdfViewerModal({
       setIsLoading(true);
       setLoadError(null);
       setLoadingStage(safeDirectUrl ? 'opening' : 'loading');
+
+      // Wait briefly for the PDF view log write to complete before loading/displaying the PDF
+      // so fast navigation or errors never cancel logging.
+      if (!isAdmin) {
+        try {
+          await Promise.race([
+            pdfLogReadyRef.current,
+            new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+          ]);
+        } catch {
+          // Never block student from opening PDF even if logging hits a network hiccup
+        }
+        if (cancelled) return;
+      }
 
       const MAX_AUTO_ATTEMPTS = 3;
       const RETRY_DELAYS_MS = [0, 450, 1000];
