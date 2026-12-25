@@ -59,6 +59,7 @@ import {
   Activity,
   ShieldAlert,
   Video,
+  Play,
 } from 'lucide-react';
 const SubjectDetailView = lazyWithRetry(() => import('./SubjectDetailView'));
 import { EditableButtonControl } from './EditableButtonLabel';
@@ -221,8 +222,17 @@ import {
   upsertStudentQueryRecord,
   getHubFileViewUrl,
   downloadHubFile,
+  isVideoFile,
+  isVideoFilePath,
+  stripMediaExtension,
 } from '../lib/hubContent';
+import {
+  isExternalVideoRedirectUrl,
+  normalizeVideoMimeType,
+} from '../lib/mediaOptimizer';
+import type { GoogleClassroomItem } from '../lib/googleClassroom';
 const PdfViewerModal = lazyWithRetry(() => import('./PdfViewerModal'));
+const VideoPlayerModal = lazyWithRetry(() => import('./VideoPlayerModal'));
 import ProtectedCanvasImage from './ProtectedCanvasImage';
 import PdfCard from './PdfCard';
 import {
@@ -1262,6 +1272,7 @@ export default function Dashboard(props: DashboardProps) {
   const [evsFileLink, setEvsFileLink] = useState('');
   const [evsFile, setEvsFile] = useState<File | null>(null);
   const [evsSaving, setEvsSaving] = useState(false);
+  const [evsUploadStatus, setEvsUploadStatus] = useState<{ label: string; percent: number } | null>(null);
   const [deletingEvsId, setDeletingEvsId] = useState<string | null>(null);
   const [confirmEvsDeleteItem, setConfirmEvsDeleteItem] = useState<EvsProjectItem | null>(null);
   const [editingEvsFileItem, setEditingEvsFileItem] = useState<EvsProjectItem | null>(null);
@@ -1303,6 +1314,11 @@ export default function Dashboard(props: DashboardProps) {
     fileName?: string | null;
     onRetryUrl?: () => Promise<string | null>;
     onDownload?: () => Promise<void>;
+  } | null>(null);
+  const [viewingHubVideo, setViewingHubVideo] = useState<{
+    item: GoogleClassroomItem;
+    localFile?: File | null;
+    onDownload?: () => void;
   } | null>(null);
 
   // Private 1-to-1 Queries state ("My Queries" / Super Admin Nayan)
@@ -2962,7 +2978,9 @@ export default function Dashboard(props: DashboardProps) {
         content: item.content,
         linkUrl: item.linkUrl,
         file: item.file ?? null,
+        onProgress: (p) => setEvsUploadStatus({ label: p.label, percent: p.percent }),
       });
+      setEvsUploadStatus(null);
       if (!res.ok) return { ok: false, error: res.error || 'Unable to save instruction.' };
       let warning: string | undefined;
       if (cleanAnnouncement) {
@@ -2997,7 +3015,9 @@ export default function Dashboard(props: DashboardProps) {
           content: item.notes || '',
           linkUrl: item.linkUrl,
           file: item.file,
+          onProgress: (p) => setEvsUploadStatus({ label: p.label, percent: p.percent }),
         });
+        setEvsUploadStatus(null);
         if (!res.ok) return { ok: false, error: res.error || 'Unable to upload file.' };
       }
       if ((item.notes && stripRichText(item.notes)) || item.linkUrl || !item.file) {
@@ -3629,7 +3649,9 @@ export default function Dashboard(props: DashboardProps) {
         content: evsContent,
         linkUrl: cleanLink ?? '',
         file: evsInstructionFile,
+        onProgress: (p) => setEvsUploadStatus({ label: p.label, percent: p.percent }),
       });
+      setEvsUploadStatus(null);
       setEvsSaving(false);
       if (!res.ok) {
         setEvsFeedback({ type: 'error', text: res.error || 'Unable to save instruction.' });
@@ -3764,7 +3786,9 @@ export default function Dashboard(props: DashboardProps) {
         editingEvsFileItem.title,
       linkUrl: linkCheck.url,
       file: editEvsNewFile,
+      onProgress: (p) => setEvsUploadStatus({ label: p.label, percent: p.percent }),
     });
+    setEvsUploadStatus(null);
     setSavingEvsFileEdit(false);
     if (!res.ok) {
       setEvsFeedback({ type: 'error', text: res.error || 'Unable to update EVS PDF.' });
@@ -3873,6 +3897,29 @@ export default function Dashboard(props: DashboardProps) {
 
   const handlePreviewLocalHubFile = useCallback((file: File | null) => {
     if (!file) return;
+    if (isVideoFile(file)) {
+      const nowIso = new Date().toISOString();
+      setViewingHubVideo({
+        localFile: file,
+        item: {
+          id: `local-preview-${file.name}-${file.size}`,
+          subjectId: 'evs-project',
+          itemType: 'video',
+          title: stripMediaExtension(file.name) || file.name,
+          relatedTopic: 'Preview',
+          filePath: file.name,
+          fileName: file.name,
+          storageBucket: 'fyfc-files',
+          thumbnailPath: null,
+          mimeType: normalizeVideoMimeType(file.name, file.type),
+          fileSize: file.size,
+          isPublished: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+      return;
+    }
     const objectUrl = URL.createObjectURL(file);
     setViewingHubFile({
       title: stripPdfExtension(file.name) || file.name,
@@ -3883,6 +3930,40 @@ export default function Dashboard(props: DashboardProps) {
 
   const handleOpenHubFile = useCallback(
     (filePath: string, title: string, storageBucket?: string) => {
+      if (isVideoFilePath(filePath, title)) {
+        const cleanTitle = stripMediaExtension(title) || 'Video';
+        const nowIso = new Date().toISOString();
+        setViewingHubVideo({
+          item: {
+            id: `hub-video-${filePath}`,
+            subjectId: 'evs-project',
+            itemType: 'video',
+            title: cleanTitle,
+            relatedTopic: 'EVS Project',
+            filePath,
+            fileName: filePath.split('/').pop() || `${cleanTitle}.mp4`,
+            storageBucket: storageBucket || 'fyfc-files',
+            thumbnailPath: null,
+            mimeType: normalizeVideoMimeType(filePath),
+            fileSize: 0,
+            isPublished: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          onDownload: isAdmin
+            ? () => {
+                const baseTitle = stripMediaExtension(title) || 'video';
+                const extMatch = (filePath || '').match(/(\.(?:mp4|webm|mov|m4v|mkv|avi))(\?|$)/i);
+                const ext = extMatch ? extMatch[1] : '.mp4';
+                const dlName = baseTitle.toLowerCase().endsWith(ext.toLowerCase())
+                  ? baseTitle
+                  : `${baseTitle}${ext}`;
+                void downloadHubFile(filePath, dlName, storageBucket);
+              }
+            : undefined,
+        });
+        return;
+      }
       let attempt = 0;
       setViewingHubFile({
         title: isAdmin ? title : stripPdfExtension(title) || 'Document',
@@ -7681,6 +7762,26 @@ export default function Dashboard(props: DashboardProps) {
                   </div>
                 )}
 
+                {evsUploadStatus && (
+                  <div className="rounded-xl px-3.5 py-2.5 bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#7C3AED]/40 shrink-0 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[#0F172A] dark:text-white">
+                      <span className="truncate">{evsUploadStatus.label}</span>
+                      <span className="tabular-nums shrink-0 text-[#7C3AED] dark:text-[#C4B5FD]">
+                        {Math.max(0, Math.min(100, evsUploadStatus.percent))}%
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#232D61] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, evsUploadStatus.percent))}%`,
+                          background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* Admin-only Unified Reorder Panel (moves Title + PDF + Information together) */}
                 {isAdmin && evsReorderMode && orderedEvsAllItems.length > 0 && (
                   <div
@@ -7751,8 +7852,17 @@ export default function Dashboard(props: DashboardProps) {
                                   </span>
                                   {item.file_path && (
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800">
-                                      <FileText className="w-2.5 h-2.5" />
-                                      PDF Attached
+                                      {isVideoFilePath(item.file_path, item.file_name) ? (
+                                        <>
+                                          <Video className="w-2.5 h-2.5" />
+                                          Video Attached
+                                        </>
+                                      ) : (
+                                        <>
+                                          <FileText className="w-2.5 h-2.5" />
+                                          PDF Attached
+                                        </>
+                                      )}
                                     </span>
                                   )}
                                   {item.content && (
@@ -7846,9 +7956,11 @@ export default function Dashboard(props: DashboardProps) {
                                   />
                                 );
                               }
-                              const safeUrl = sanitizeStudentExternalUrl(item.linkUrl, false);
+                              const rawSafeUrl = sanitizeStudentExternalUrl(item.linkUrl, false);
+                              const safeUrl = isExternalVideoRedirectUrl(rawSafeUrl) ? '' : rawSafeUrl;
+                              const isInstrVideo = isVideoFilePath(item.file_path, item.file_name);
                               const cleanTitle =
-                                stripPdfExtension(item.display_title || item.title) ||
+                                stripMediaExtension(item.display_title || item.title) ||
                                 'EVS Guidelines';
                               return (
                                 <div
@@ -7864,24 +7976,27 @@ export default function Dashboard(props: DashboardProps) {
                                         buttonId={`evs_instruction_${item.id}__view_guidelines`}
                                         section="EVS"
                                         pdfId={item.id}
-                                        defaultLabel="View Guidelines"
+                                        defaultLabel={isInstrVideo ? 'Watch Video' : 'View Guidelines'}
                                       >
                                         {(label) => (
                                           <button
                                             type="button"
                                             onMouseEnter={() => {
+                                              if (isInstrVideo) return;
                                               void getHubFileViewUrl(
                                                 item.file_path as string,
                                                 item.storage_bucket
                                               ).catch(() => {});
                                             }}
                                             onTouchStart={() => {
+                                              if (isInstrVideo) return;
                                               void getHubFileViewUrl(
                                                 item.file_path as string,
                                                 item.storage_bucket
                                               ).catch(() => {});
                                             }}
                                             onFocus={() => {
+                                              if (isInstrVideo) return;
                                               void getHubFileViewUrl(
                                                 item.file_path as string,
                                                 item.storage_bucket
@@ -7897,7 +8012,11 @@ export default function Dashboard(props: DashboardProps) {
                                             aria-label={label}
                                             className="shrink-0 inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
                                           >
-                                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                                            {isInstrVideo ? (
+                                              <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                                            ) : (
+                                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                                            )}
                                             <span>{label}</span>
                                           </button>
                                         )}
@@ -7998,10 +8117,11 @@ export default function Dashboard(props: DashboardProps) {
                         <label className="sm:col-span-3 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
                           <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
                           <span className="truncate">
-                            {evsInstructionFile?.name || 'PDF / File (Optional)'}
+                            {evsInstructionFile?.name || 'PDF / Video / File'}
                           </span>
                           <input
                             type="file"
+                            accept="application/pdf,image/*,video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo,.pdf,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.m4v,.mkv,.avi"
                             onChange={async (e) => {
                               const picked = e.target.files?.[0] || null;
                               setEvsFeedback(null);
@@ -8035,11 +8155,12 @@ export default function Dashboard(props: DashboardProps) {
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {evsInstructionFile &&
                           (evsInstructionFile.type === 'application/pdf' ||
-                            evsInstructionFile.name.toLowerCase().endsWith('.pdf')) && (
+                            evsInstructionFile.name.toLowerCase().endsWith('.pdf') ||
+                            isVideoFile(evsInstructionFile)) && (
                             <EditableButtonControl
                               buttonId="evs_preview_pdf"
                               section="EVS"
-                              defaultLabel="Preview PDF"
+                              defaultLabel={isVideoFile(evsInstructionFile) ? 'Preview Video' : 'Preview PDF'}
                             >
                               {(label) => (
                                 <button
@@ -8047,7 +8168,11 @@ export default function Dashboard(props: DashboardProps) {
                                   onClick={() => handlePreviewLocalHubFile(evsInstructionFile)}
                                   className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
                                 >
-                                  <Eye className="w-3.5 h-3.5" />
+                                  {isVideoFile(evsInstructionFile) ? (
+                                    <Play className="w-3.5 h-3.5 fill-current" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
                                   <span>{label}</span>
                                 </button>
                               )}
@@ -8251,30 +8376,35 @@ export default function Dashboard(props: DashboardProps) {
                                   </EditableButtonControl>
                                 </div>
                               )}
-                              {item.file_path && (
+                              {item.file_path && (() => {
+                                const isAdminInstrVideo = isVideoFilePath(item.file_path, item.file_name);
+                                return (
                                 <div className="pt-0.5 flex flex-wrap items-center justify-end gap-2">
                                   <EditableButtonControl
                                     buttonId={`evs_instruction_${item.id}__view_guidelines`}
                                     section="EVS"
                                     pdfId={item.id}
-                                    defaultLabel="View Guidelines"
+                                    defaultLabel={isAdminInstrVideo ? 'Watch Video' : 'View Guidelines'}
                                   >
                                     {(label) => (
                                       <button
                                         type="button"
                                         onMouseEnter={() => {
+                                          if (isAdminInstrVideo) return;
                                           void getHubFileViewUrl(
                                             item.file_path as string,
                                             item.storage_bucket
                                           ).catch(() => {});
                                         }}
                                         onTouchStart={() => {
+                                          if (isAdminInstrVideo) return;
                                           void getHubFileViewUrl(
                                             item.file_path as string,
                                             item.storage_bucket
                                           ).catch(() => {});
                                         }}
                                         onFocus={() => {
+                                          if (isAdminInstrVideo) return;
                                           void getHubFileViewUrl(
                                             item.file_path as string,
                                             item.storage_bucket
@@ -8283,7 +8413,7 @@ export default function Dashboard(props: DashboardProps) {
                                         onClick={() =>
                                           handleOpenHubFile(
                                             item.file_path as string,
-                                            stripPdfExtension(item.display_title || item.title) ||
+                                            stripMediaExtension(item.display_title || item.title) ||
                                               'EVS Guidelines',
                                             item.storage_bucket
                                           )
@@ -8291,7 +8421,11 @@ export default function Dashboard(props: DashboardProps) {
                                         aria-label={label}
                                         className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-[#0A2463] text-white hover:bg-[#161F4D] dark:bg-white dark:text-[#0A2463] dark:hover:bg-slate-100 text-[12px] font-extrabold tracking-wide active:scale-[0.98] transition-all cursor-pointer shadow-sm"
                                       >
-                                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                                        {isAdminInstrVideo ? (
+                                          <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                                        ) : (
+                                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                                        )}
                                         <span>{label}</span>
                                       </button>
                                     )}
@@ -8321,7 +8455,8 @@ export default function Dashboard(props: DashboardProps) {
                                     </button>
                                   )}
                                 </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -8354,9 +8489,10 @@ export default function Dashboard(props: DashboardProps) {
                         />
                         <label className="sm:col-span-3 h-9 px-3 rounded-lg bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
                           <Upload className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
-                          <span className="truncate">{evsFile?.name || 'PDF / File (Optional)'}</span>
+                          <span className="truncate">{evsFile?.name || 'PDF / Video / File'}</span>
                           <input
                             type="file"
+                            accept="application/pdf,image/*,video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo,.pdf,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.m4v,.mkv,.avi"
                             onChange={async (e) => {
                               const picked = e.target.files?.[0] || null;
                               setEvsFeedback(null);
@@ -8390,11 +8526,12 @@ export default function Dashboard(props: DashboardProps) {
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {evsFile &&
                           (evsFile.type === 'application/pdf' ||
-                            evsFile.name.toLowerCase().endsWith('.pdf')) && (
+                            evsFile.name.toLowerCase().endsWith('.pdf') ||
+                            isVideoFile(evsFile)) && (
                             <EditableButtonControl
                               buttonId="evs_preview_pdf"
                               section="EVS"
-                              defaultLabel="Preview PDF"
+                              defaultLabel={isVideoFile(evsFile) ? 'Preview Video' : 'Preview PDF'}
                             >
                               {(label) => (
                                 <button
@@ -8402,7 +8539,11 @@ export default function Dashboard(props: DashboardProps) {
                                   onClick={() => handlePreviewLocalHubFile(evsFile)}
                                   className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-[12px] font-semibold bg-white dark:bg-[#10173D] border border-[#E2E8F0] dark:border-[#2A356B] text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
                                 >
-                                  <Eye className="w-3.5 h-3.5" />
+                                  {isVideoFile(evsFile) ? (
+                                    <Play className="w-3.5 h-3.5 fill-current" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
                                   <span>{label}</span>
                                 </button>
                               )}
@@ -12770,6 +12911,25 @@ export default function Dashboard(props: DashboardProps) {
         </Suspense>
       )}
 
+      {/* In-App Protected Video Player Modal (Stream-only, View-only for Students) */}
+      {viewingHubVideo && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 text-white text-sm font-semibold">
+              Loading video player...
+            </div>
+          }
+        >
+          <VideoPlayerModal
+            item={viewingHubVideo.item}
+            isAdmin={isAdmin}
+            localFile={viewingHubVideo.localFile}
+            onDownload={isAdmin ? viewingHubVideo.onDownload : undefined}
+            onClose={() => setViewingHubVideo(null)}
+          />
+        </Suspense>
+      )}
+
       {/* Doubt Desk Protected Image Viewer Modal */}
       {viewingDoubtImage && (
         <div
@@ -12879,7 +13039,7 @@ export default function Dashboard(props: DashboardProps) {
 
             <div className="space-y-1.5">
               <label className="block text-[12px] font-semibold text-[#0F172A] dark:text-slate-200">
-                Replace PDF / File (Optional)
+                Replace PDF / Video / File (Optional)
               </label>
               <label className="w-full h-10 px-3 rounded-lg bg-[#F5F7FA] dark:bg-[#161F4D] border border-[#E2E8F0] dark:border-[#2A356B] text-[12px] font-medium text-[#64748B] dark:text-slate-300 flex items-center gap-2 cursor-pointer truncate">
                 <Upload className="w-4 h-4 text-[#7C3AED] shrink-0" />
@@ -12888,10 +13048,16 @@ export default function Dashboard(props: DashboardProps) {
                 </span>
                 <input
                   type="file"
+                  accept="application/pdf,image/*,video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo,.pdf,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.m4v,.mkv,.avi"
                   onChange={(e) => setEditEvsNewFile(e.target.files?.[0] || null)}
                   className="sr-only"
                 />
               </label>
+              {savingEvsFileEdit && evsUploadStatus && (
+                <div className="text-[11.5px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD]">
+                  {evsUploadStatus.label} ({Math.max(0, Math.min(100, evsUploadStatus.percent))}%)
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">

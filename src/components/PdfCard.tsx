@@ -9,9 +9,12 @@ import {
   ArrowLeft,
   ArrowRight,
   GripVertical,
+  Play,
+  Video,
 } from 'lucide-react';
 import { sanitizePdfViewUrl } from '../lib/pdfUtils';
 import { sanitizeStudentExternalUrl } from '../lib/urlUtils';
+import { isVideoFileName, isExternalVideoRedirectUrl } from '../lib/mediaOptimizer';
 import { EditableButtonControl } from './EditableButtonLabel';
 
 let pdfClientPromise: Promise<typeof import('../lib/pdfjsClient')> | null = null;
@@ -255,7 +258,10 @@ function PdfCardBase({
   const resolvedPrefix =
     buttonIdPrefix ||
     `pdf_${(resolvedPdfId || cleanLabel).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 120)}`;
-  const safeExternalUrl = sanitizeStudentExternalUrl(externalUrl, isAdmin);
+  const rawSafeExternalUrl = sanitizeStudentExternalUrl(externalUrl, isAdmin);
+  const safeExternalUrl =
+    !isAdmin && isExternalVideoRedirectUrl(rawSafeExternalUrl) ? '' : rawSafeExternalUrl;
+  const isVideoCard = isVideoFileName(fileName) || isVideoFileName(cacheKey);
 
   const resolveUrlRef = useRef(resolveUrl);
   resolveUrlRef.current = resolveUrl;
@@ -304,9 +310,9 @@ function PdfCardBase({
     return () => observer.disconnect();
   }, [isAdmin, previewSrc, previewFailed, isVisible]);
 
-  // Fetch & render Page 1 thumbnail once per unique PDF and cache it globally (Admin only)
+  // Fetch & render Page 1 thumbnail once per unique PDF and cache it globally (Admin only; skip videos)
   useEffect(() => {
-    if (!isAdmin || !isVisible || previewSrc || previewFailed || !resolveUrlRef.current) return;
+    if (!isAdmin || isVideoCard || !isVisible || previewSrc || previewFailed || !resolveUrlRef.current) return;
     let cancelled = false;
 
     void getOrGeneratePreview(effectiveKey, fileName, () =>
@@ -324,10 +330,10 @@ function PdfCardBase({
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, isVisible, previewSrc, previewFailed, effectiveKey, fileName]);
+  }, [isAdmin, isVideoCard, isVisible, previewSrc, previewFailed, effectiveKey, fileName]);
 
   const triggerStudentPrefetch = () => {
-    if (isAdmin || !resolveUrlRef.current) return;
+    if (isAdmin || isVideoCard || !resolveUrlRef.current) return;
     const now = Date.now();
     const lastPrefetchedAt = studentPrefetchTimestamps.get(effectiveKey);
     if (lastPrefetchedAt && now - lastPrefetchedAt < STUDENT_PREFETCH_TTL_MS) {
@@ -343,9 +349,9 @@ function PdfCardBase({
       });
   };
 
-  // Gently pre-warm Supabase session / first 2 student PDFs once the browser is idle
+  // Gently pre-warm Supabase session / first 2 student PDFs once the browser is idle (skip videos)
   useEffect(() => {
-    if (isAdmin || !resolveUrlRef.current) return;
+    if (isAdmin || isVideoCard || !resolveUrlRef.current) return;
     if (initialStudentPrefetchCount >= MAX_INITIAL_STUDENT_PREFETCH) return;
     const now = Date.now();
     const lastPrefetchedAt = studentPrefetchTimestamps.get(effectiveKey);
@@ -432,7 +438,7 @@ function PdfCardBase({
             buttonId={`${resolvedPrefix}__view`}
             section={resolvedSection}
             pdfId={resolvedPdfId}
-            defaultLabel="VIEW"
+            defaultLabel={isVideoCard ? 'WATCH' : 'VIEW'}
           >
             {(label) => (
               <button
@@ -445,7 +451,11 @@ function PdfCardBase({
                 aria-label={`${label} ${cleanLabel}`}
                 className="inline-flex items-center justify-center gap-1.5 min-w-[82px] px-3.5 py-1.5 rounded-lg bg-white text-[#0A2463] text-[12px] font-extrabold tracking-wide uppercase hover:bg-slate-100 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
               >
-                <Eye className="w-3.5 h-3.5 shrink-0" />
+                {isVideoCard ? (
+                  <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>{label}</span>
               </button>
             )}
@@ -521,7 +531,17 @@ function PdfCardBase({
         aria-label={`View ${cleanLabel}`}
         className="relative w-full h-[238px] sm:h-[256px] rounded-lg bg-white border border-[#E2E8F0] dark:border-[#2A356B] overflow-hidden shadow-inner cursor-pointer group flex items-center justify-center"
       >
-        {previewSrc ? (
+        {isVideoCard ? (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-[#0E1535] text-white">
+            <div className="w-12 h-12 rounded-full bg-[#7C3AED] flex items-center justify-center shadow-lg">
+              <Play className="w-6 h-6 fill-current ml-0.5" />
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-violet-200">
+              <Video className="w-3 h-3" />
+              Video (In-App)
+            </span>
+          </div>
+        ) : previewSrc ? (
           <img
             src={previewSrc}
             alt={cleanLabel}

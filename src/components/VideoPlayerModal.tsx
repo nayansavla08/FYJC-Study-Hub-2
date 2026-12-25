@@ -13,6 +13,7 @@ import {
   Minimize2,
   RotateCcw,
   ShieldCheck,
+  Download,
 } from 'lucide-react';
 import {
   type GoogleClassroomItem,
@@ -25,6 +26,8 @@ import { reportSecurityAlert, setSecurityPageContext } from '../lib/securityAler
 interface VideoPlayerModalProps {
   item: GoogleClassroomItem;
   isAdmin?: boolean;
+  localFile?: File | null;
+  onDownload?: () => void;
   onClose: () => void;
 }
 
@@ -43,6 +46,8 @@ function formatClock(sec: number): string {
 export default function VideoPlayerModal({
   item,
   isAdmin = false,
+  localFile = null,
+  onDownload,
   onClose,
 }: VideoPlayerModalProps) {
   const modalBoxRef = useRef<HTMLDivElement | null>(null);
@@ -60,6 +65,7 @@ export default function VideoPlayerModal({
 
   // Playback state (custom controls only — zero native download button)
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
@@ -162,11 +168,23 @@ export default function VideoPlayerModal({
   // Load secure stream-only in-memory blob: URL (hides source path & blocks IDM/extensions)
   useEffect(() => {
     let cancelled = false;
+    let createdLocalUrl: string | null = null;
     setLoading(true);
     setLoadProgress(0);
     setLoadError(null);
     setStreamBlobUrl(null);
     setAutoplayMutedNotice(false);
+    setIsBuffering(false);
+
+    if (localFile) {
+      createdLocalUrl = URL.createObjectURL(localFile);
+      setStreamBlobUrl(createdLocalUrl);
+      setLoadProgress(100);
+      setLoading(false);
+      return () => {
+        if (createdLocalUrl) URL.revokeObjectURL(createdLocalUrl);
+      };
+    }
 
     void resolveClassroomVideoStreamBlobUrl(item, (pct) => {
       if (!cancelled) setLoadProgress(pct);
@@ -183,8 +201,9 @@ export default function VideoPlayerModal({
 
     return () => {
       cancelled = true;
+      if (createdLocalUrl) URL.revokeObjectURL(createdLocalUrl);
     };
-  }, [item, retryNonce]);
+  }, [item, localFile, retryNonce]);
 
   // Immediately start playing when stream blob URL attaches
   const handleLoadedMetadata = useCallback(() => {
@@ -306,6 +325,12 @@ export default function VideoPlayerModal({
       aria-label={item.title}
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
+      onCopy={(e) => {
+        if (!isAdmin) e.preventDefault();
+      }}
+      onCut={(e) => {
+        if (!isAdmin) e.preventDefault();
+      }}
       className={`fixed inset-0 z-50 flex items-center justify-center bg-black/75 select-none student-secure-print-hide ${
         isFullscreen ? 'p-0' : 'p-1.5 sm:p-4'
       }`}
@@ -417,6 +442,21 @@ export default function VideoPlayerModal({
               )}
             </EditableButtonControl>
 
+            {isAdmin && onDownload && (
+              <button
+                type="button"
+                onClick={onDownload}
+                aria-label="Download video"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold text-white cursor-pointer hover:brightness-105 shrink-0"
+                style={{
+                  background: 'linear-gradient(90deg, #7C3AED 0%, #9333EA 100%)',
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Download</span>
+              </button>
+            )}
+
             <EditableButtonControl
               buttonId="video_player__close"
               section="Video Player"
@@ -492,12 +532,19 @@ export default function VideoPlayerModal({
                 src={streamBlobUrl}
                 playsInline
                 autoPlay
-                controlsList="nodownload noplaybackrate"
+                preload="auto"
+                controlsList="nodownload noplaybackrate nofullscreen"
                 disablePictureInPicture
                 disableRemotePlayback
                 onContextMenu={(e) => e.preventDefault()}
                 onDragStart={(e) => e.preventDefault()}
                 onLoadedMetadata={handleLoadedMetadata}
+                onWaiting={() => setIsBuffering(true)}
+                onCanPlay={() => setIsBuffering(false)}
+                onPlaying={() => {
+                  setIsBuffering(false);
+                  setIsPlaying(true);
+                }}
                 onTimeUpdate={() => {
                   if (videoRef.current) {
                     setCurrentTime(videoRef.current.currentTime);
@@ -505,13 +552,22 @@ export default function VideoPlayerModal({
                 }}
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
-                onEnded={() => setIsPlaying(false)}
+                onEnded={() => {
+                  setIsBuffering(false);
+                  setIsPlaying(false);
+                }}
                 className="w-full max-h-[72vh] rounded-lg bg-black shadow-2xl object-contain pointer-events-none select-none"
                 style={{
                   transform: zoomFactor > 1 ? `scale(${zoomFactor})` : undefined,
                   transformOrigin: 'center center',
                 }}
               />
+
+              {isBuffering && (
+                <div className="pointer-events-none absolute inset-0 z-15 flex items-center justify-center bg-black/25">
+                  <Loader2 className="w-9 h-9 animate-spin text-white drop-shadow" />
+                </div>
+              )}
 
               {/* Protective Non-Interactive Overlay blocking direct video element inspect/right-click/extension hooks */}
               <div

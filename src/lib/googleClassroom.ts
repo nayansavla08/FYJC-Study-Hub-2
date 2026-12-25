@@ -1174,8 +1174,12 @@ async function uploadVideoSmart(params: {
   const basePath = `google-classroom/${params.subjectId}/videos/${params.ts}_${params.safeName}`;
   const optimizedTargetPath = `google-classroom/${params.subjectId}/videos/${params.ts}_${normalizedMp4Name}`;
 
-  // Fast direct path for videos already <= 45 MB
-  if (params.file.size <= SUPABASE_DIRECT_UPLOAD_SAFE_BYTES) {
+  // Fast direct path only for already-compact standard MP4s (<= 10 MB)
+  const isCompactStandardMp4 =
+    params.file.size <= 10 * 1024 * 1024 &&
+    params.safeName.toLowerCase().endsWith('.mp4') &&
+    (!params.mimeType || params.mimeType.toLowerCase() === 'video/mp4');
+  if (isCompactStandardMp4) {
     params.onProgress?.({
       stage: 'uploading',
       percent: 35,

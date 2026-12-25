@@ -1,6 +1,13 @@
 import { getSavedSession, supabase } from './supabase';
 import { sanitizeErrorMessage } from './errorUtils';
 import { resolveStorageBucket } from './subjectResources';
+import { compressPdfSmart } from './pdfCompressor';
+import {
+  isVideoFile,
+  isOptimizableImageFile,
+  optimizeImageForWeb,
+  uploadVideoWithAutoOptimize,
+} from './mediaOptimizer';
 
 export type AnnouncementStatus = 'pending' | 'approved' | 'rejected';
 
@@ -114,13 +121,43 @@ export async function uploadAnnouncementAttachment(
     return { ok: false, error: 'File storage is currently unavailable.' };
   }
 
-  const safeName = sanitizeAttachmentFileName(file.name);
+  if (isVideoFile(file)) {
+    const vidRes = await uploadVideoWithAutoOptimize({
+      folder: 'announcements',
+      bucket: buckets[0],
+      file,
+    });
+    if (!vidRes.ok || !vidRes.filePath) {
+      return { ok: false, error: vidRes.error || 'Unable to upload video attachment.' };
+    }
+    return {
+      ok: true,
+      path: vidRes.filePath,
+      fileName: vidRes.fileName || file.name,
+      bucket: vidRes.bucket || buckets[0],
+    };
+  }
+
+  let fileToUpload = file;
+  const isPdf =
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    (file.name || '').toLowerCase().endsWith('.pdf');
+  if (isPdf) {
+    const comp = await compressPdfSmart(file, file.name);
+    if (comp.ok) fileToUpload = comp.file;
+  } else if (isOptimizableImageFile(file)) {
+    const imgOpt = await optimizeImageForWeb(file);
+    fileToUpload = imgOpt.file;
+  }
+
+  const safeName = sanitizeAttachmentFileName(fileToUpload.name || file.name);
   const path = `announcements/${Date.now()}_${safeName}`;
-  const contentType = file.type || 'application/octet-stream';
+  const contentType = fileToUpload.type || file.type || 'application/octet-stream';
 
   let lastError: { message: string } | null = null;
   for (const bucket of buckets) {
-    const { error } = await supabase.storage.from(bucket).upload(path, file, {
+    const { error } = await supabase.storage.from(bucket).upload(path, fileToUpload, {
       contentType,
       upsert: false,
     });
@@ -128,7 +165,7 @@ export async function uploadAnnouncementAttachment(
       return {
         ok: true,
         path,
-        fileName: file.name || safeName,
+        fileName: fileToUpload.name || file.name || safeName,
         bucket,
       };
     }

@@ -108,7 +108,11 @@ export default defineConfig((): UserConfig => {
         },
       },
     },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
+    },
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': rootDir,
       },

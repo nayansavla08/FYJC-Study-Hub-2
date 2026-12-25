@@ -2,6 +2,12 @@ import { supabase } from './supabase';
 import { sanitizeErrorMessage } from './errorUtils';
 import { resolveStorageBucket } from './subjectResources';
 import { compressPdfSmart } from './pdfCompressor';
+import {
+  isVideoFile,
+  isOptimizableImageFile,
+  optimizeImageForWeb,
+  uploadVideoWithAutoOptimize,
+} from './mediaOptimizer';
 
 export type DraftSectionType =
   | 'paper_pyq'
@@ -65,20 +71,44 @@ export async function uploadDraftFile(
     return { ok: false, error: 'File storage is currently unavailable.' };
   }
   const safeName = sanitizeDraftFileName(file.name);
-  const path = `${folder}/${Date.now()}_${safeName}`;
+  if (isVideoFile(file)) {
+    const vidRes = await uploadVideoWithAutoOptimize({
+      folder,
+      bucket: resolved.bucket,
+      file,
+    });
+    if (!vidRes.ok || !vidRes.filePath) {
+      return { ok: false, error: vidRes.error || 'Unable to save video to draft.' };
+    }
+    return {
+      ok: true,
+      path: vidRes.filePath,
+      fileName: vidRes.fileName || file.name,
+      bucket: vidRes.bucket || resolved.bucket,
+    };
+  }
+
+  let fileToUpload = file;
   const isPdf =
     file.type === 'application/pdf' ||
     file.type === 'application/x-pdf' ||
     (file.name || '').toLowerCase().endsWith('.pdf');
-  let fileToUpload = file;
   if (isPdf) {
     const comp = await compressPdfSmart(file, file.name);
     if (comp.ok) {
       fileToUpload = comp.file;
     }
+  } else if (isOptimizableImageFile(file)) {
+    const imgOpt = await optimizeImageForWeb(file);
+    fileToUpload = imgOpt.file;
   }
+
+  const effectiveSafeName = sanitizeDraftFileName(fileToUpload.name || file.name);
+  const path = `${folder}/${Date.now()}_${effectiveSafeName}`;
   const contentType =
-    file.type || (safeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+    fileToUpload.type ||
+    file.type ||
+    (effectiveSafeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
 
   const { error } = await supabase.storage.from(resolved.bucket).upload(path, fileToUpload, {
     contentType,
@@ -88,7 +118,7 @@ export async function uploadDraftFile(
   if (error) {
     return { ok: false, error: sanitizeErrorMessage(error.message, 'Unable to save file to draft.') };
   }
-  return { ok: true, path, fileName: file.name || safeName, bucket: resolved.bucket };
+  return { ok: true, path, fileName: fileToUpload.name || file.name || safeName, bucket: resolved.bucket };
 }
 
 function normalizeDraftRow(row: Record<string, unknown>): ContentDraftRecord {

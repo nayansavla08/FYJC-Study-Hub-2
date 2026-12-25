@@ -9,7 +9,18 @@ import {
   resolveReliableStorageViewUrl,
 } from './pdfUtils';
 import { compressPdfSmart, type PdfCompressionResult } from './pdfCompressor';
+import {
+  isVideoFile,
+  isVideoFilePath,
+  isOptimizableImageFile,
+  optimizeImageForWeb,
+  stripMediaExtension,
+  uploadVideoWithAutoOptimize,
+  type MediaUploadProgress,
+} from './mediaOptimizer';
 import { buildContentWithLink, parseContentWithLink } from './urlUtils';
+
+export { isVideoFile, isVideoFilePath, stripMediaExtension };
 
 export type EvsItemType = 'instruction' | 'file';
 
@@ -232,36 +243,23 @@ function isMissingRelationOrColumn(message: string, code?: string): boolean {
 
 async function uploadHubFile(
   folder: string,
-  file: File
+  file: File,
+  onProgress?: (progress: MediaUploadProgress) => void
 ): Promise<{
   ok: boolean;
   path?: string;
   fileName?: string;
   bucket?: string;
+  mimeType?: string;
   compression?: PdfCompressionResult;
+  didOptimizeMedia?: boolean;
   error?: string;
 }> {
   if (!supabase) {
     return { ok: false, error: 'Service is currently unavailable.' };
   }
 
-  let fileToUpload = file;
-  let compression: PdfCompressionResult | undefined;
-
-  const isPdfCandidate =
-    file.type === 'application/pdf' ||
-    file.type === 'application/x-pdf' ||
-    (file.name || '').toLowerCase().endsWith('.pdf');
-  if (isPdfCandidate) {
-    const pdfCheck = await validatePdfFile(file);
-    if (!pdfCheck.valid) {
-      return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
-    }
-    compression = await compressPdfSmart(file, file.name);
-    if (compression.ok) {
-      fileToUpload = compression.file;
-    }
-  } else if (file.size <= 0) {
+  if (file.size <= 0) {
     return { ok: false, error: 'Selected file is empty or corrupted.' };
   }
 
@@ -270,13 +268,66 @@ async function uploadHubFile(
     return { ok: false, error: 'File storage is currently unavailable.' };
   }
 
-  const safeName = sanitizeStorageFileName(file.name);
+  // 1. Videos: permanent automatic 720p H.264 +faststart resize/compression & chunked fallback
+  if (isVideoFile(file)) {
+    const videoRes = await uploadVideoWithAutoOptimize({
+      folder,
+      bucket: resolved.bucket,
+      file,
+      onProgress,
+    });
+    if (!videoRes.ok || !videoRes.filePath) {
+      return { ok: false, error: videoRes.error || 'Unable to upload video file.' };
+    }
+    return {
+      ok: true,
+      path: videoRes.filePath,
+      fileName: videoRes.fileName || file.name,
+      bucket: videoRes.bucket || resolved.bucket,
+      mimeType: videoRes.mimeType || 'video/mp4',
+      didOptimizeMedia: videoRes.didOptimize,
+    };
+  }
+
+  let fileToUpload = file;
+  let compression: PdfCompressionResult | undefined;
+  let didOptimizeMedia = false;
+
+  const isPdfCandidate =
+    file.type === 'application/pdf' ||
+    file.type === 'application/x-pdf' ||
+    (file.name || '').toLowerCase().endsWith('.pdf');
+  if (isPdfCandidate) {
+    onProgress?.({ stage: 'optimizing', percent: 25, label: 'Optimizing PDF size & quality...' });
+    const pdfCheck = await validatePdfFile(file);
+    if (!pdfCheck.valid) {
+      return { ok: false, error: pdfCheck.error || 'Please select a valid PDF file.' };
+    }
+    compression = await compressPdfSmart(file, file.name);
+    if (compression.ok) {
+      fileToUpload = compression.file;
+      didOptimizeMedia = compression.didShrink;
+    }
+  } else if (isOptimizableImageFile(file)) {
+    // 2. Images: automatic resize/compress while keeping crisp resolution
+    onProgress?.({ stage: 'optimizing', percent: 25, label: 'Optimizing image quality...' });
+    const imgOpt = await optimizeImageForWeb(file);
+    fileToUpload = imgOpt.file;
+    didOptimizeMedia = imgOpt.didOptimize;
+  }
+
+  onProgress?.({ stage: 'uploading', percent: 65, label: 'Uploading file securely...' });
+
+  const safeName = sanitizeStorageFileName(fileToUpload.name || file.name);
   const path = `${folder}/${Date.now()}_${safeName}`;
   const contentType =
-    file.type || (safeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+    fileToUpload.type ||
+    file.type ||
+    (safeName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
 
   const { error } = await supabase.storage.from(resolved.bucket).upload(path, fileToUpload, {
     contentType,
+    cacheControl: '3600',
     upsert: false,
   });
 
@@ -284,7 +335,17 @@ async function uploadHubFile(
     return { ok: false, error: sanitizeUiError(error.message) };
   }
 
-  return { ok: true, path, fileName: file.name || safeName, bucket: resolved.bucket, compression };
+  onProgress?.({ stage: 'saving', percent: 98, label: 'Saving...' });
+
+  return {
+    ok: true,
+    path,
+    fileName: fileToUpload.name || file.name || safeName,
+    bucket: resolved.bucket,
+    mimeType: contentType,
+    compression,
+    didOptimizeMedia,
+  };
 }
 
 async function removeHubFile(
@@ -296,8 +357,31 @@ async function removeHubFile(
   const buckets = Array.from(
     new Set([storageBucket, resolved.bucket, ...CANDIDATE_BUCKETS].filter(Boolean) as string[])
   );
+  const pathsToRemove: string[] = [path];
+
+  // If removing a chunked video manifest, also remove all associated .partNNN segments
+  if (path.endsWith('.gcmanifest.json')) {
+    for (const bucket of buckets) {
+      try {
+        const { data } = await supabase.storage.from(bucket).download(path);
+        if (data) {
+          const parsed = JSON.parse(await data.text()) as { parts?: unknown };
+          if (Array.isArray(parsed.parts)) {
+            for (const p of parsed.parts) {
+              if (typeof p === 'string' && p.trim()) pathsToRemove.push(p.trim());
+            }
+          }
+          break;
+        }
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  }
+
+  const uniquePaths = Array.from(new Set(pathsToRemove));
   for (const bucket of buckets) {
-    await supabase.storage.from(bucket).remove([path]);
+    await supabase.storage.from(bucket).remove(uniquePaths);
   }
 }
 
@@ -495,7 +579,7 @@ export async function fetchEvsProjectItems(): Promise<{
       id: String(row.id ?? ''),
       item_type: (row.item_type === 'file' ? 'file' : 'instruction') as EvsItemType,
       title: rawTitle,
-      display_title: stripPdfExtension(rawDisplay) || 'Document',
+      display_title: stripMediaExtension(rawDisplay) || 'Document',
       content: parsedContent.content,
       ...(parsedContent.linkUrl ? { linkUrl: parsedContent.linkUrl } : {}),
       file_path: typeof row.file_path === 'string' ? row.file_path : null,
@@ -583,6 +667,7 @@ export async function createEvsInstruction(params: {
   content?: string;
   linkUrl?: string;
   file?: File | null;
+  onProgress?: (progress: MediaUploadProgress) => void;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
   let filePath: string | null = null;
@@ -590,7 +675,7 @@ export async function createEvsInstruction(params: {
   let storageBucket: string | undefined;
 
   if (params.file) {
-    const uploaded = await uploadHubFile('evs-project/files', params.file);
+    const uploaded = await uploadHubFile('evs-project/files', params.file, params.onProgress);
     if (!uploaded.ok || !uploaded.path) {
       return { ok: false, error: uploaded.error || 'Upload failed.' };
     }
@@ -601,8 +686,8 @@ export async function createEvsInstruction(params: {
 
   const rawTitle = (params.title || '').trim();
   const cleanTitle =
-    stripPdfExtension(rawTitle) ||
-    (fileName ? stripPdfExtension(fileName) : '') ||
+    stripMediaExtension(rawTitle) ||
+    (fileName ? stripMediaExtension(fileName) : '') ||
     'EVS Project - Information';
   const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const baseRow = {
@@ -641,10 +726,16 @@ export async function createEvsInstruction(params: {
 
 export async function updateEvsInstruction(
   id: string,
-  params: { title?: string; content?: string; linkUrl?: string; file?: File | null }
+  params: {
+    title?: string;
+    content?: string;
+    linkUrl?: string;
+    file?: File | null;
+    onProgress?: (progress: MediaUploadProgress) => void;
+  }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
-  const cleanTitle = stripPdfExtension((params.title || '').trim()) || 'EVS Project - Information';
+  const cleanTitle = stripMediaExtension((params.title || '').trim()) || 'EVS Project - Information';
   const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const patch: Record<string, unknown> = {
     title: cleanTitle,
@@ -655,7 +746,7 @@ export async function updateEvsInstruction(
   let uploadedPath: string | undefined;
   let uploadedBucket: string | undefined;
   if (params.file) {
-    const uploaded = await uploadHubFile('evs-project/files', params.file);
+    const uploaded = await uploadHubFile('evs-project/files', params.file, params.onProgress);
     if (!uploaded.ok || !uploaded.path) {
       return { ok: false, error: uploaded.error || 'Upload failed.' };
     }
@@ -695,14 +786,15 @@ export async function uploadEvsProjectFile(params: {
   content?: string;
   linkUrl?: string;
   file: File;
+  onProgress?: (progress: MediaUploadProgress) => void;
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
-  const uploaded = await uploadHubFile('evs-project/files', params.file);
+  const uploaded = await uploadHubFile('evs-project/files', params.file, params.onProgress);
   if (!uploaded.ok || !uploaded.path) {
     return { ok: false, error: uploaded.error || 'Upload failed.' };
   }
 
-  const cleanTitle = stripPdfExtension(params.title.trim() || params.file.name.replace(/\.[^.]+$/, ''));
+  const cleanTitle = stripMediaExtension(params.title.trim() || params.file.name.replace(/\.[^.]+$/, ''));
   const storedContent = buildContentWithLink(params.content, params.linkUrl);
   const baseRow = {
     item_type: 'file',
@@ -769,11 +861,17 @@ export async function createEvsFileFromExisting(params: {
 
 export async function updateEvsProjectFile(
   item: EvsProjectItem,
-  params: { title: string; content?: string; linkUrl?: string; file?: File | null }
+  params: {
+    title: string;
+    content?: string;
+    linkUrl?: string;
+    file?: File | null;
+    onProgress?: (progress: MediaUploadProgress) => void;
+  }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Service is unavailable.' };
 
-  const cleanTitle = stripPdfExtension(
+  const cleanTitle = stripMediaExtension(
     params.title.trim() || item.title || item.file_name || 'Document'
   );
   if (!cleanTitle) {
@@ -785,7 +883,7 @@ export async function updateEvsProjectFile(
   let newBucket: string | undefined;
 
   if (params.file) {
-    const uploaded = await uploadHubFile('evs-project/files', params.file);
+    const uploaded = await uploadHubFile('evs-project/files', params.file, params.onProgress);
     if (!uploaded.ok || !uploaded.path) {
       return { ok: false, error: uploaded.error || 'Upload failed.' };
     }

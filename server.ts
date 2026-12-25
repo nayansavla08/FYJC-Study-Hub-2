@@ -2249,7 +2249,12 @@ async function startServer(): Promise<void> {
       res.status(400).json({ ok: false, error: 'Invalid storage bucket' });
       return;
     }
-    if (!/^google-classroom\/[a-z0-9_-]+\/videos\/[a-zA-Z0-9._-]+$/.test(targetPath)) {
+    if (
+      targetPath.includes('..') ||
+      !/^(google-classroom\/[a-z0-9_-]+\/videos|evs-project\/[a-z0-9_/-]+|examination\/[a-z0-9_/-]+|exam-portion\/[a-z0-9_/-]+|results\/[a-z0-9_/-]+|subject-resources\/[a-z0-9_/-]+|custom-tabs\/[a-z0-9_/-]+|pyq\/[a-z0-9_/-]+|announcements|drafts\/[a-z0-9_/-]+|uploads\/[a-z0-9_/-]+)\/[a-zA-Z0-9._-]+$/i.test(
+        targetPath
+      )
+    ) {
       res.status(400).json({ ok: false, error: 'Invalid target storage path' });
       return;
     }
