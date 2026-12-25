@@ -620,13 +620,23 @@ export function prefetchSubjectTabsConfigStore(maxAgeMs = 15_000): void {
   void fetchSubjectTabsConfigStore();
 }
 
-export async function fetchSubjectTabsConfigStore(): Promise<{
+export async function fetchSubjectTabsConfigStore(options?: {
+  force?: boolean;
+}): Promise<{
   ok: boolean;
   store: SubjectTabsConfigStore;
 }> {
   if (!supabase) {
     const local = getInstantSubjectTabsStore();
     return { ok: true, store: local };
+  }
+
+  if (
+    !options?.force &&
+    memorySubjectTabsStore &&
+    Date.now() - memorySubjectTabsFetchedAt < 60_000
+  ) {
+    return { ok: true, store: memorySubjectTabsStore };
   }
 
   if (inFlightTabsStoreFetch) {
@@ -1084,7 +1094,7 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
   const handleVisibilityOrFocus = () => {
     if (document.visibilityState === 'hidden') return;
     const now = Date.now();
-    if (now - lastFocusSyncAt < 4000) return;
+    if (now - lastFocusSyncAt < 60_000) return;
     lastFocusSyncAt = now;
     trigger();
   };
@@ -1093,7 +1103,10 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       channel = new BroadcastChannel(SUBJECT_TABS_CHANNEL);
-      channel.onmessage = () => trigger();
+      channel.onmessage = () => {
+        memorySubjectTabsFetchedAt = 0;
+        trigger();
+      };
     } catch {
       channel = null;
     }
@@ -1101,6 +1114,11 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
 
   let rtChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
   let authSub: { unsubscribe: () => void } | null = null;
+
+  const onRealtimeChange = () => {
+    memorySubjectTabsFetchedAt = 0;
+    trigger();
+  };
 
   const attachRealtime = () => {
     if (!supabase || !active || rtChannel) return;
@@ -1115,7 +1133,7 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
           table: 'exam_portions',
           filter: `subject_id=eq.${SUBJECT_TABS_DB_SENTINEL}`,
         },
-        trigger
+        onRealtimeChange
       )
       .on(
         'postgres_changes',
@@ -1124,7 +1142,7 @@ export function subscribeSubjectTabsConfig(onUpdate: () => void): () => void {
           schema: 'public',
           table: 'subject_tabs',
         },
-        trigger
+        onRealtimeChange
       )
       .subscribe();
   };

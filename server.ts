@@ -6231,7 +6231,7 @@ async function startServer(): Promise<void> {
       const checkRes = await fetch(
         `${baseUrl}/rest/v1/login_tracking?session_token=eq.${encodeURIComponent(
           sessionToken
-        )}&select=id,is_active,force_logout,logout_at,ip_address,location&limit=1`,
+        )}&select=id,is_active,force_logout,logout_at,ip_address,location,last_seen_at&limit=1`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -6248,6 +6248,7 @@ async function startServer(): Promise<void> {
           logout_at?: string | null;
           ip_address?: string;
           location?: string;
+          last_seen_at?: string | null;
         }>;
         const row = rows[0];
         if (row) {
@@ -6256,17 +6257,26 @@ async function startServer(): Promise<void> {
             return;
           }
 
+          const needsIp = (!row.ip_address || row.ip_address === 'Unknown') && Boolean(ipAddress);
+          const needsLocation =
+            (!row.location || row.location === 'Unknown' || row.location === 'Local Network') &&
+            Boolean(location) &&
+            location !== 'Unknown';
+          const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
+          const isFresh = Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs < 90_000;
+
+          if (isFresh && !needsIp && !needsLocation) {
+            res.json({ ok: true, forceLogout: false });
+            return;
+          }
+
           const patchBody: Record<string, unknown> = {
             last_seen_at: new Date().toISOString(),
           };
-          if ((!row.ip_address || row.ip_address === 'Unknown') && ipAddress) {
+          if (needsIp) {
             patchBody.ip_address = ipAddress;
           }
-          if (
-            (!row.location || row.location === 'Unknown' || row.location === 'Local Network') &&
-            location &&
-            location !== 'Unknown'
-          ) {
+          if (needsLocation) {
             patchBody.location = location;
           }
 

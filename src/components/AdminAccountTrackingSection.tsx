@@ -117,8 +117,10 @@ export default function AdminAccountTrackingSection({
     });
 
     const autoRefreshTimer = window.setInterval(() => {
-      void loadTracking(false);
-    }, 10_000);
+      if (document.visibilityState === 'visible') {
+        void loadTracking(false);
+      }
+    }, 60_000);
 
     const tickTimer = window.setInterval(() => {
       setNowTick(Date.now());

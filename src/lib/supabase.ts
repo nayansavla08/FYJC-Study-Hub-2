@@ -735,15 +735,15 @@ export async function registerStudent(
       p_email: normalizedEmail,
     });
     if (dupRes.error) {
-      console.log('[Supabase Registration] Duplicate email pre-check skipped:', dupRes.error.message);
+      // Best-effort pre-check; registration continues cleanly
     } else if (dupRes.data === true) {
       return {
         ok: false,
         message: 'This Email ID is already registered. Please Login.',
       };
     }
-  } catch (preCheckErr) {
-    console.log('[Supabase Registration] Duplicate email pre-check warning:', preCheckErr);
+  } catch {
+    // Best-effort pre-check; registration continues cleanly
   }
 
   const ensureProfileRow = async (
@@ -783,26 +783,20 @@ export async function registerStudent(
         if (!upsertRes.error && upsertRes.data) {
           return upsertRes.data as Record<string, unknown>;
         }
-        if (upsertRes.error) {
-          console.log('[Supabase Registration] Direct profile upsert note:', upsertRes.error.message);
-        }
-      } catch (upsertEx) {
-        console.log('[Supabase Registration] Direct profile upsert exception:', upsertEx);
+      } catch {
+        // Fall through to RPC fallback
       }
     }
 
     try {
-      const rpcRes = await supabase.rpc('ensure_student_profile_after_signup', {
+      await supabase.rpc('ensure_student_profile_after_signup', {
         p_user_id: userId,
         p_email: normalizedEmail,
         p_first_name: firstName,
         p_surname: surname,
       });
-      if (rpcRes.error) {
-        console.log('[Supabase Registration] ensure_student_profile_after_signup note:', rpcRes.error.message);
-      }
-    } catch (rpcEx) {
-      console.log('[Supabase Registration] ensure_student_profile_after_signup exception:', rpcEx);
+    } catch {
+      // Best-effort RPC fallback
     }
 
     if (hasActiveSession) {
@@ -882,8 +876,8 @@ export async function registerStudent(
               message: 'Registration successful! Redirecting to your Dashboard...',
             };
           }
-        } catch (fallbackErr) {
-          console.log('[Supabase Registration] Fallback login check note:', fallbackErr);
+        } catch {
+          // Non-blocking fallback
         }
 
         if (/error sending confirmation|confirmation email|smtp|mailer/i.test(rawMsg)) {
@@ -1309,9 +1303,6 @@ export async function loginAccount(
       if (!insertRes.error && insertRes.data) {
         profileRow = insertRes.data as Record<string, unknown>;
       } else {
-        if (insertRes.error) {
-          console.log('[Supabase Login] Profile upsert fallback to RPC:', insertRes.error.message);
-        }
         try {
           await client.rpc('ensure_student_profile_after_signup', {
             p_user_id: authData.user.id,
@@ -1499,37 +1490,75 @@ export async function loginAccount(
   }
 }
 
+let inFlightStudentProfileFetch: Promise<StudentProfile | null> | null = null;
+let cachedStudentProfile: { profile: StudentProfile | null; fetchedAt: number } | null = null;
+const STUDENT_PROFILE_CACHE_TTL_MS = 30_000;
+
+export function invalidateStudentProfileCache(): void {
+  cachedStudentProfile = null;
+}
+
 export async function fetchStudentProfile(
   _email?: string,
   _userId?: string | number,
-  clientOverride?: SupabaseClient | null
+  clientOverride?: SupabaseClient | null,
+  options?: { force?: boolean }
 ): Promise<StudentProfile | null> {
   const client = clientOverride !== undefined ? clientOverride : supabase;
   if (!client) return null;
 
-  const { data: authData, error: authError } = await client.auth.getUser();
-  if (authError || !authData.user) {
-    return null;
+  const isDefaultClient = clientOverride === undefined;
+  if (
+    isDefaultClient &&
+    !options?.force &&
+    cachedStudentProfile &&
+    Date.now() - cachedStudentProfile.fetchedAt < STUDENT_PROFILE_CACHE_TTL_MS
+  ) {
+    return cachedStudentProfile.profile;
   }
 
-  const userEmail = (authData.user.email || '').trim().toLowerCase();
-  const { row: profileRow, error: profileError } = await fetchVerifiedProfileRow(
-    client,
-    authData.user.id,
-    userEmail
-  );
-
-  // Fail-closed: missing profile, DB error, or non-student role denies access
-  if (profileError || !profileRow) {
-    return null;
+  if (isDefaultClient && inFlightStudentProfileFetch) {
+    return inFlightStudentProfileFetch;
   }
 
-  const role = toSafeString(profileRow.role).toLowerCase();
-  if (role !== 'student') {
-    return null;
-  }
+  const run = async (): Promise<StudentProfile | null> => {
+    const { data: authData, error: authError } = await client.auth.getUser();
+    if (authError || !authData.user) {
+      if (isDefaultClient) cachedStudentProfile = { profile: null, fetchedAt: Date.now() };
+      return null;
+    }
 
-  return normalizeStudentRow(profileRow);
+    const userEmail = (authData.user.email || '').trim().toLowerCase();
+    const { row: profileRow, error: profileError } = await fetchVerifiedProfileRow(
+      client,
+      authData.user.id,
+      userEmail
+    );
+
+    // Fail-closed: missing profile, DB error, or non-student role denies access
+    if (profileError || !profileRow) {
+      if (isDefaultClient) cachedStudentProfile = { profile: null, fetchedAt: Date.now() };
+      return null;
+    }
+
+    const role = toSafeString(profileRow.role).toLowerCase();
+    if (role !== 'student') {
+      if (isDefaultClient) cachedStudentProfile = { profile: null, fetchedAt: Date.now() };
+      return null;
+    }
+
+    const normalized = normalizeStudentRow(profileRow);
+    if (isDefaultClient) {
+      cachedStudentProfile = { profile: normalized, fetchedAt: Date.now() };
+    }
+    return normalized;
+  };
+
+  if (!isDefaultClient) return run();
+  inFlightStudentProfileFetch = run().finally(() => {
+    inFlightStudentProfileFetch = null;
+  });
+  return inFlightStudentProfileFetch;
 }
 
 export async function fetchAdminProfile(
@@ -1560,32 +1589,55 @@ export async function fetchAdminProfile(
 
 export function subscribeStudentProfile(
   email: string,
-  onUpdate: () => void
+  onUpdate: () => void,
+  userId?: string | number
 ): () => void {
   if (!supabase) return () => {};
   const client = supabase;
   const normalized = email.trim().toLowerCase();
+  const uid = userId !== undefined && userId !== null ? String(userId).trim() : '';
 
-  const channel = client
-    .channel(`profile-live-${normalized}-${Math.random().toString(36).slice(2)}`)
-    .on(
+  // Debounce bursts so multiple column updates only trigger 1 refresh
+  let debounceTimer: number | null = null;
+  const trigger = () => {
+    invalidateStudentProfileCache();
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      onUpdate();
+    }, 500);
+  };
+
+  const profileFilter = uid
+    ? `id=eq.${uid}`
+    : normalized
+    ? `email=eq.${normalized}`
+    : undefined;
+
+  let ch = client.channel(
+    `profile-live-${uid || normalized}-${Math.random().toString(36).slice(2, 8)}`
+  );
+
+  if (profileFilter) {
+    ch = ch.on(
       'postgres_changes',
-      { event: '*', schema: 'public', table: 'profiles' },
-      () => {
-        onUpdate();
-      }
-    )
-    .on(
+      { event: '*', schema: 'public', table: 'profiles', filter: profileFilter },
+      trigger
+    );
+  }
+  if (uid) {
+    ch = ch.on(
       'postgres_changes',
-      { event: '*', schema: 'public', table: 'student_licenses' },
-      () => {
-        onUpdate();
-      }
-    )
-    .subscribe();
+      { event: '*', schema: 'public', table: 'student_licenses', filter: `student_id=eq.${uid}` },
+      trigger
+    );
+  }
+
+  ch.subscribe();
 
   return () => {
-    void client.removeChannel(channel);
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    void client.removeChannel(ch);
   };
 }
 
@@ -2153,6 +2205,9 @@ function isPermissionOrMissingError(message: string, code?: string): boolean {
   );
 }
 
+let lastMissingProfilesSyncAt = 0;
+const MISSING_PROFILES_SYNC_TTL_MS = 5 * 60_000;
+
 export async function fetchAllStudents(): Promise<{
   ok: boolean;
   students: StudentProfile[];
@@ -2165,10 +2220,14 @@ export async function fetchAllStudents(): Promise<{
     };
   }
 
-  try {
-    await supabase.rpc('sync_missing_student_profiles');
-  } catch {
-    // Non-blocking fallback if RPC is unavailable
+  // Only run maintenance backfill RPC once every 5 minutes instead of on every student list read
+  if (Date.now() - lastMissingProfilesSyncAt > MISSING_PROFILES_SYNC_TTL_MS) {
+    lastMissingProfilesSyncAt = Date.now();
+    try {
+      await supabase.rpc('sync_missing_student_profiles');
+    } catch {
+      // Non-blocking fallback if RPC is unavailable
+    }
   }
 
   const { data, error } = await supabase
@@ -2222,7 +2281,7 @@ export function subscribeAllStudents(onUpdate: () => void): () => void {
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
       onUpdate();
-    }, 150);
+    }, 800);
   };
 
   const channel = client
@@ -2239,10 +2298,7 @@ export function subscribeAllStudents(onUpdate: () => void): () => void {
     )
     .subscribe();
 
-  const pollId = window.setInterval(trigger, 10_000);
-
   return () => {
-    window.clearInterval(pollId);
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     void client.removeChannel(channel);
   };

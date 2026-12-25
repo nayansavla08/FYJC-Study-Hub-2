@@ -770,7 +770,10 @@ export default function McqTestSection({
       return;
     }
 
-    const syncSave = () => {
+    let lastSyncedSignature = '';
+    let lastSyncedAt = 0;
+
+    const syncSave = (forceIfDirty = false) => {
       const cur = latestProgressRef.current;
       if (!cur.activeTest || cur.isResultView) return;
       writeLocalMcqProgress(resolvedStudentId, cur.activeTest.id, {
@@ -779,6 +782,16 @@ export default function McqTestSection({
         remainingSeconds: cur.remainingSeconds,
         savedAt: new Date().toISOString(),
       });
+      const signature = JSON.stringify({
+        q: cur.activeQuestionIdx,
+        a: cur.selectedAnswers,
+      });
+      const isDirty = signature !== lastSyncedSignature;
+      const elapsed = Date.now() - lastSyncedAt;
+      if (!isDirty && (!forceIfDirty || elapsed < 60_000)) return;
+      if (isDirty && !forceIfDirty && elapsed < 10_000) return;
+      lastSyncedSignature = signature;
+      lastSyncedAt = Date.now();
       void saveMcqProgress({
         studentScope: resolvedStudentId,
         subjectId: cur.activeTest.subjectId,
@@ -789,12 +802,13 @@ export default function McqTestSection({
       });
     };
 
-    const intervalId = window.setInterval(syncSave, 10000);
-    window.addEventListener('beforeunload', syncSave);
+    const intervalId = window.setInterval(() => syncSave(false), 10_000);
+    const onUnload = () => syncSave(true);
+    window.addEventListener('beforeunload', onUnload);
     return () => {
       window.clearInterval(intervalId);
-      window.removeEventListener('beforeunload', syncSave);
-      syncSave();
+      window.removeEventListener('beforeunload', onUnload);
+      syncSave(true);
     };
   }, [activeTest, testSubmitted, canManage, myAttempts, resolvedStudentId]);
 

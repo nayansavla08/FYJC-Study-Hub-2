@@ -848,15 +848,19 @@ export default function LiveMeetingRoom({
         })
       : () => {};
     const adminPoll = isAdmin
-      ? window.setInterval(() => void refreshAdminQueues(), 3500)
-      : window.setInterval(() => void refreshParticipantCount(), 7000);
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'visible') void refreshAdminQueues();
+        }, 15_000)
+      : window.setInterval(() => {
+          if (document.visibilityState === 'visible') void refreshParticipantCount();
+        }, 20_000);
 
     // Keep Student's single-device lock active while inside live room
     if (!isAdmin) {
       void heartbeatActiveDeviceSession(meeting.id);
     }
     const heartbeatTimer = !isAdmin
-      ? window.setInterval(() => void heartbeatActiveDeviceSession(meeting.id), 30_000)
+      ? window.setInterval(() => void heartbeatActiveDeviceSession(meeting.id), 90_000)
       : null;
 
     return () => {

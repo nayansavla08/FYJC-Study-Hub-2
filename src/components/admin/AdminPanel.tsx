@@ -175,7 +175,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   useEffect(() => {
     fetchAdminData();
-    const id = setInterval(fetchAdminData, 4000);
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchAdminData();
+      }
+    }, 45_000);
     return () => clearInterval(id);
   }, [fetchAdminData]);
 

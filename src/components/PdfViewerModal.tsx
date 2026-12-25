@@ -22,7 +22,12 @@ import { detectImageMimeFromBytes, getPdfMemoryEntry, sanitizePdfViewUrl } from 
 import { EditableButtonControl } from './EditableButtonLabel';
 import ProtectedCanvasImage from './ProtectedCanvasImage';
 import SecurityWatermark from './SecurityWatermark';
-import { reportSecurityAlert, setSecurityPageContext } from '../lib/securityAlerts';
+import {
+  detectClientDeviceAndBrowser,
+  reportSecurityAlert,
+  setSecurityPageContext,
+  startStudentPdfViewLog,
+} from '../lib/securityAlerts';
 
 interface PdfViewerModalProps {
   title: string;
@@ -663,6 +668,72 @@ export default function PdfViewerModal({
       setIsPrintingBlank(false);
     };
 
+    // Silent PDF View Logging + Mobile/Suspicious Capture Signal Detection
+    const deviceInfo = detectClientDeviceAndBrowser();
+    const isTouchOrMobile =
+      deviceInfo.deviceType === 'Mobile' || deviceInfo.deviceType === 'Tablet';
+    const openedAtMs = Date.now();
+    const viewLog = startStudentPdfViewLog(safeTitle, `PDF Viewer: ${safeTitle}`);
+    const captureSwitchTimestamps: number[] = [];
+    let lastFocusAlertAt = 0;
+
+    const recordMobileOrFocusEvent = (
+      source: 'visibilitychange' | 'window_blur' | 'pagehide'
+    ) => {
+      const now = Date.now();
+      if (source === 'visibilitychange') {
+        viewLog.updateDuration(Math.round((now - openedAtMs) / 1000), false);
+      } else if (source === 'pagehide') {
+        viewLog.updateDuration(Math.round((now - openedAtMs) / 1000), true);
+      }
+
+      // Deduplicate blur + visibilitychange + pagehide firing together for the same app switch
+      if (now - lastFocusAlertAt < 3_000) {
+        return;
+      }
+      lastFocusAlertAt = now;
+
+      const recent = captureSwitchTimestamps.filter((ts) => now - ts < 30_000);
+      recent.push(now);
+      captureSwitchTimestamps.length = 0;
+      captureSwitchTimestamps.push(...recent);
+      const rapidCount = captureSwitchTimestamps.length;
+      const isRapid = rapidCount >= 2;
+      const deviceTag = `${deviceInfo.deviceType} • ${deviceInfo.browserName}`;
+
+      const detailText = isRapid
+        ? `Rapid app-switching while PDF open (${rapidCount} events in 30s) • ${source} • ${deviceTag}`
+        : `PDF open during ${source} • ${deviceTag}`;
+
+      reportSecurityAlert({
+        eventType: 'possible_mobile_capture',
+        severity: isRapid ? 'high' : isTouchOrMobile ? 'medium' : 'low',
+        pageContext: `PDF Viewer: ${safeTitle}`,
+        details: detailText,
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        recordMobileOrFocusEvent('visibilitychange');
+      }
+    };
+
+    const handleWindowBlur = () => {
+      recordMobileOrFocusEvent('window_blur');
+    };
+
+    const handlePageHide = () => {
+      recordMobileOrFocusEvent('pagehide');
+    };
+
+    // Heartbeat duration update every 2 minutes (exact duration also saved on hide/close)
+    const durationTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        viewLog.updateDuration(Math.round((Date.now() - openedAtMs) / 1000), false);
+      }
+    }, 120_000);
+
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     window.addEventListener('contextmenu', handleContextMenu, { capture: true });
     window.addEventListener('copy', handleClipboardBlock, { capture: true });
@@ -671,8 +742,13 @@ export default function PdfViewerModal({
     window.addEventListener('dragstart', handleSelectOrDragBlock, { capture: true });
     window.addEventListener('beforeprint', handleBeforePrint);
     window.addEventListener('afterprint', handleAfterPrint);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      window.clearInterval(durationTimer);
+      viewLog.close();
       resetContext();
       window.removeEventListener('keydown', handleEsc);
       document.body.classList.remove('student-pdf-secure-print');
@@ -684,6 +760,9 @@ export default function PdfViewerModal({
       window.removeEventListener('dragstart', handleSelectOrDragBlock, { capture: true });
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('pagehide', handlePageHide);
     };
   }, [isAdmin, onClose, safeTitle, triggerProtectedNotice]);
 
@@ -1043,7 +1122,7 @@ export default function PdfViewerModal({
       )}
       <div
         ref={modalBoxRef}
-        className={`bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl flex flex-col overflow-hidden ${
+        className={`relative bg-white dark:bg-[#11183C] border border-[#E2E8F0] dark:border-[#232D61] shadow-2xl flex flex-col overflow-hidden ${
           isFullscreen
             ? 'w-screen h-screen rounded-none max-w-none'
             : 'w-[96vw] max-w-6xl h-[93vh] sm:h-[95vh] rounded-2xl'

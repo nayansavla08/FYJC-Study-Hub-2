@@ -1544,7 +1544,7 @@ export default function Dashboard(props: DashboardProps) {
       if (showSpinner) setStudentLicenseLoading(false);
     };
 
-    void refreshLicense(activeTab === 'license');
+    void refreshLicense(false);
 
     const client = supabase;
     const channel = client && student.id
@@ -1592,7 +1592,6 @@ export default function Dashboard(props: DashboardProps) {
     student?.license_status,
     student?.license_key,
     student?.license_validity,
-    activeTab,
   ]);
 
   const effectiveStudentLicense: StudentLicenseView = useMemo(() => {

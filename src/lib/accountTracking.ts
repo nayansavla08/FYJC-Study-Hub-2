@@ -637,15 +637,20 @@ export function subscribeStudentForceLogout(
   const targetUserId = userId ? String(userId).trim() : '';
   const targetEmail = (studentEmail || '').trim().toLowerCase();
   const client = supabase;
+  // Server-side filter eliminates N^2 broadcasts of every student's heartbeats to all clients
+  const filter = targetUserId
+    ? `user_id=eq.${targetUserId}`
+    : `email=eq.${targetEmail}`;
 
   const channel = client
-    .channel(`student-force-logout-${targetUserId || targetEmail}-${Date.now()}`)
+    .channel(`student-force-logout-${targetUserId || targetEmail}-${Math.random().toString(36).slice(2, 8)}`)
     .on(
       'postgres_changes',
       {
         event: 'UPDATE',
         schema: 'public',
         table: 'login_tracking',
+        filter,
       },
       (payload) => {
         const nextRow = (payload.new || {}) as Partial<LoginTrackingRecord>;
@@ -679,8 +684,18 @@ export function subscribeStudentForceLogout(
 export function subscribeLoginTracking(onChange: () => void): () => void {
   if (!supabase) return () => {};
   const client = supabase;
+  // Debounce bursts from multiple students logging in/heartbeating simultaneously
+  let debounceTimer: number | null = null;
+  const trigger = () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      onChange();
+    }, 1500);
+  };
+
   const channel = client
-    .channel(`admin-login-tracking-${Date.now()}`)
+    .channel(`admin-login-tracking-${Math.random().toString(36).slice(2, 8)}`)
     .on(
       'postgres_changes',
       {
@@ -688,13 +703,12 @@ export function subscribeLoginTracking(onChange: () => void): () => void {
         schema: 'public',
         table: 'login_tracking',
       },
-      () => {
-        onChange();
-      }
+      trigger
     )
     .subscribe();
 
   return () => {
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     void client.removeChannel(channel);
   };
 }
@@ -766,12 +780,18 @@ export async function fetchAdminAccountTracking(): Promise<{
 
   try {
     const [studentsRes, logsRes] = await Promise.all([
-      supabase.from('profiles').select('*'),
+      supabase
+        .from('profiles')
+        .select(
+          'id, email, full_name, first_name, surname, role, division, batch, roll_no, seat_no, phone, approval_status, license_status, is_blocked'
+        ),
       supabase
         .from('login_tracking')
-        .select('*')
+        .select(
+          'id, user_id, email, name, roll_no, phone, session_token, device_id, device_type, device_name, browser, ip_address, location, login_at, logout_at, last_seen_at, is_active, force_logout, created_at'
+        )
         .order('login_at', { ascending: false })
-        .limit(5000),
+        .limit(1000),
     ]);
 
     let rawStudents: StudentProfile[] = [];

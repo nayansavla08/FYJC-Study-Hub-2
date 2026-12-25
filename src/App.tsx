@@ -857,8 +857,15 @@ function MainPortalApp() {
     const targetEmail = student.email;
     const targetId = student.id;
 
-    const refreshStudent = async () => {
-      const latest = await fetchStudentProfile(targetEmail, targetId);
+    let lastProfileRefreshAt = Date.now();
+    let lastRestrictionCheckAt = Date.now();
+
+    const refreshStudent = async (force = false) => {
+      if (!force && document.visibilityState === 'hidden') return;
+      if (!force && Date.now() - lastProfileRefreshAt < 60_000) return;
+      lastProfileRefreshAt = Date.now();
+
+      const latest = await fetchStudentProfile(targetEmail, targetId, undefined, { force });
       if (!active) return;
       const isRejectedOnly =
         (latest?.approval_status || '').toLowerCase() === 'rejected' &&
@@ -881,39 +888,52 @@ function MainPortalApp() {
         }
         setMode('login');
       } else {
-        const isLoginRestricted = await checkCurrentStudentLoginRestricted(
-          latest.email,
-          latest.login_restricted
-        );
-        if (!active) return;
-        if (isLoginRestricted) {
-          clearSession();
-          if (supabase) {
-            await supabase.auth.signOut().catch(() => undefined);
+        // Only run login-restriction RPC when forced, changed, or every 5 minutes
+        const shouldCheckRestriction =
+          force ||
+          Boolean(latest.login_restricted) ||
+          Date.now() - lastRestrictionCheckAt > 5 * 60_000;
+        if (shouldCheckRestriction) {
+          lastRestrictionCheckAt = Date.now();
+          const isLoginRestricted = await checkCurrentStudentLoginRestricted(
+            latest.email,
+            latest.login_restricted
+          );
+          if (!active) return;
+          if (isLoginRestricted) {
+            clearSession();
+            if (supabase) {
+              await supabase.auth.signOut().catch(() => undefined);
+            }
+            setStudent(null);
+            setMode('login');
+            return;
           }
-          setStudent(null);
-          setMode('login');
-          return;
         }
         const synced = { ...latest, is_blocked: false };
         setStudent((prev) => (JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced));
       }
     };
 
-    const unsubscribe = subscribeStudentProfile(targetEmail, () => {
-      void refreshStudent();
-    });
+    const unsubscribe = subscribeStudentProfile(
+      targetEmail,
+      () => {
+        void refreshStudent(true);
+      },
+      targetId
+    );
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        void refreshStudent();
+        void refreshStudent(false);
       }
     };
     window.addEventListener('focus', onVisibilityOrFocus);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    // Fallback safety poll every 5 minutes (instant updates arrive via filtered Realtime)
     const pollTimer = window.setInterval(() => {
-      void refreshStudent();
-    }, 15_000);
+      void refreshStudent(false);
+    }, 5 * 60_000);
 
     return () => {
       active = false;
@@ -945,8 +965,13 @@ function MainPortalApp() {
       setMode('login');
     };
 
-    const runTrackingCheck = () => {
+    let lastTrackingRunAt = 0;
+    const runTrackingCheck = (force = false) => {
       if (!active || !student) return;
+      if (!force && document.visibilityState === 'hidden') return;
+      if (!force && Date.now() - lastTrackingRunAt < 60_000) return;
+      lastTrackingRunAt = Date.now();
+
       void heartbeatActiveDeviceSession();
       void ensureOrHeartbeatStudentTracking(student).then((res) => {
         if (!active) return;
@@ -956,8 +981,7 @@ function MainPortalApp() {
       });
     };
 
-    runTrackingCheck();
-    const quickVerifyTimer = window.setTimeout(runTrackingCheck, 3_000);
+    runTrackingCheck(true);
 
     const unsubRealtime = subscribeStudentForceLogout(
       student?.id,
@@ -967,14 +991,18 @@ function MainPortalApp() {
       student?.email
     );
 
-    const hbTimer = window.setInterval(runTrackingCheck, 25_000);
+    // Heartbeat every 3 minutes while active (forced logout arrives instantaneously via filtered Realtime)
+    const hbTimer = window.setInterval(() => runTrackingCheck(false), 3 * 60_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        runTrackingCheck();
+        runTrackingCheck(false);
       }
     };
     const onPageShow = () => {
-      runTrackingCheck();
+      runTrackingCheck(false);
+    };
+    const onFocus = () => {
+      runTrackingCheck(false);
     };
     const onPageHide = (event: PageTransitionEvent) => {
       if (event.persisted) return;
@@ -984,7 +1012,7 @@ function MainPortalApp() {
       triggerSynchronousLogoutTracking();
     };
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', runTrackingCheck);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onBeforeUnload);
@@ -992,10 +1020,9 @@ function MainPortalApp() {
     return () => {
       active = false;
       unsubRealtime();
-      window.clearTimeout(quickVerifyTimer);
       window.clearInterval(hbTimer);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', runTrackingCheck);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onBeforeUnload);
@@ -1025,6 +1052,7 @@ function MainPortalApp() {
         id: String(student.id || ''),
         name: String(student.full_name || student.email || 'Student'),
         email: String(student.email || ''),
+        division: String(student.division || '').trim(),
       });
       return;
     }

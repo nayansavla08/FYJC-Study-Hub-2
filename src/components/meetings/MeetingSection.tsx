@@ -352,7 +352,9 @@ export default function MeetingSection({
       });
     };
     refresh();
-    const poll = window.setInterval(refresh, 3000);
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refresh();
+    }, 15_000);
     const unsubRoom = subscribeMeetingRoomRealtime(selectedStatsMeetingId, {
       onParticipantsChange: refresh,
       onAttendanceChange: () => void fetchAttendanceRecords().then(setAttendance),
@@ -413,7 +415,9 @@ export default function MeetingSection({
     };
 
     void checkStatus();
-    const poll = window.setInterval(() => void checkStatus(), 2500);
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkStatus();
+    }, 10_000);
     const unsubJr = subscribeJoinRequestsRealtime(lobbyMeeting.id, () => void checkStatus());
     const unsubRoom = subscribeMeetingRoomRealtime(lobbyMeeting.id, {
       onParticipantsChange: () => void checkStatus(),

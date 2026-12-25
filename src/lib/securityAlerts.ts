@@ -12,6 +12,7 @@ export type SecurityAlertEventType =
   | 'window_blur'
   | 'fullscreen_exit'
   | 'multiple_tab_switches'
+  | 'possible_mobile_capture'
   | 'suspicious_activity';
 
 export type SecurityAlertSeverity = 'low' | 'medium' | 'high';
@@ -21,6 +22,7 @@ export interface SecurityAlertRecord {
   student_id: string;
   student_name: string | null;
   student_email: string | null;
+  student_division?: string | null;
   event_type: SecurityAlertEventType;
   severity: SecurityAlertSeverity;
   page_context: string | null;
@@ -29,6 +31,24 @@ export interface SecurityAlertRecord {
   is_reviewed: boolean;
   reviewed_at: string | null;
   reviewed_by: string | null;
+  created_at: string;
+}
+
+export interface PdfViewLogRecord {
+  id: string;
+  student_id: string;
+  student_name: string | null;
+  student_email: string | null;
+  student_division: string | null;
+  pdf_name: string;
+  page_context: string | null;
+  device_type: 'Mobile' | 'Tablet' | 'Desktop';
+  browser_name: string | null;
+  user_agent: string | null;
+  opened_at: string;
+  closed_at: string | null;
+  duration_seconds: number;
+  is_active: boolean;
   created_at: string;
 }
 
@@ -43,6 +63,7 @@ export interface ActiveSecurityStudentInfo {
   id: string;
   name: string;
   email: string;
+  division?: string;
 }
 
 const SETTINGS_CACHE_KEY = 'fyjc_security_settings_v1';
@@ -72,8 +93,53 @@ export const SECURITY_EVENT_META: Record<
   window_blur: { label: 'Window Lost Focus', category: 'exam' },
   fullscreen_exit: { label: 'Exited Fullscreen', category: 'exam' },
   multiple_tab_switches: { label: 'Multiple Tab Switches (Rapid)', category: 'exam' },
+  possible_mobile_capture: { label: 'Possible Mobile Capture', category: 'capture' },
   suspicious_activity: { label: 'Unusual Activity', category: 'action' },
 };
+
+export function detectClientDeviceAndBrowser(): {
+  deviceType: 'Mobile' | 'Tablet' | 'Desktop';
+  browserName: string;
+  userAgent: string;
+} {
+  if (typeof navigator === 'undefined') {
+    return { deviceType: 'Desktop', browserName: 'Unknown', userAgent: '' };
+  }
+  const ua = String(navigator.userAgent || '');
+  const lower = ua.toLowerCase();
+
+  let deviceType: 'Mobile' | 'Tablet' | 'Desktop' = 'Desktop';
+  const isIPad =
+    /ipad/.test(lower) ||
+    (lower.includes('macintosh') && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+  if (isIPad || (/android/.test(lower) && !/mobile/.test(lower)) || /tablet/.test(lower)) {
+    deviceType = 'Tablet';
+  } else if (/iphone|ipod|android.*mobile|windows phone|blackberry|opera mini|mobile/.test(lower)) {
+    deviceType = 'Mobile';
+  }
+
+  let browserName = 'Browser';
+  if (/edga|edgios|edg\//.test(lower)) browserName = 'Edge';
+  else if (/samsungbrowser/.test(lower)) browserName = 'Samsung Internet';
+  else if (/opr\/|opera/.test(lower)) browserName = 'Opera';
+  else if (/crios|chrome\//.test(lower) && !/wv\)|webview/.test(lower)) browserName = 'Chrome';
+  else if (/fxios|firefox\//.test(lower)) browserName = 'Firefox';
+  else if (/safari\//.test(lower) && !/chrome|crios|android/.test(lower)) browserName = 'Safari';
+  else if (/wv\)|webview/.test(lower)) browserName = 'In-App Browser';
+
+  return { deviceType, browserName, userAgent: ua.slice(0, 240) };
+}
+
+export function formatDurationCompact(seconds?: number | null): string {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return remS > 0 ? `${m}m ${remS}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+}
 
 export function isMissingSecurityTableError(msg?: string, code?: string): boolean {
   const m = (msg || '').toLowerCase();
@@ -128,10 +194,11 @@ export function getSecurityPageContext(): string {
 }
 
 function getDefaultCooldownMs(eventType: SecurityAlertEventType): number {
-  if (eventType === 'context_menu' || eventType === 'copy_attempt') return 20_000;
-  if (eventType === 'window_blur') return 25_000;
-  if (eventType === 'tab_switch') return 15_000;
-  return 10_000;
+  if (eventType === 'context_menu' || eventType === 'copy_attempt') return 60_000;
+  if (eventType === 'window_blur') return 30_000;
+  if (eventType === 'tab_switch') return 20_000;
+  if (eventType === 'possible_mobile_capture') return 10_000;
+  return 15_000;
 }
 
 /**
@@ -177,21 +244,135 @@ export function reportSecurityAlert(params: {
 
   void (async () => {
     try {
-      const { error } = await supabase.rpc('log_student_security_alert', {
+      const { data, error } = await supabase.rpc('log_student_security_alert', {
         p_event_type: eventType,
         p_page_context: pageContext,
         p_details: details.slice(0, 320),
         p_severity: severity,
         p_user_agent: userAgent,
       });
+      // Safe backward-compatibility fallback if SQL migration 064 hasn't been applied yet
+      const skippedReason =
+        data && typeof data === 'object' && 'skipped' in data
+          ? String((data as { skipped?: unknown }).skipped || '')
+          : '';
+      if (!error && skippedReason === 'invalid_event' && eventType === 'possible_mobile_capture') {
+        await supabase.rpc('log_student_security_alert', {
+          p_event_type: 'suspicious_activity',
+          p_page_context: pageContext,
+          p_details: `[Possible Mobile Capture] ${details}`.slice(0, 320),
+          p_severity: severity,
+          p_user_agent: userAgent,
+        });
+        return;
+      }
       if (error && isMissingSecurityTableError(error.message, (error as { code?: string }).code)) {
-        // Migration 054 not run yet; fail silently
         return;
       }
     } catch {
       // Strictly silent on student side
     }
   })();
+}
+
+// ---------- Silent Student PDF View Logging ----------
+
+export interface ActivePdfViewSession {
+  updateDuration: (durationSeconds: number, closed?: boolean) => void;
+  close: () => void;
+}
+
+/**
+ * Silently logs when a student opens a PDF and tracks how long it stayed open.
+ * Strictly no-op for Admins and signed-out users; never throws or alerts the student.
+ */
+export function startStudentPdfViewLog(
+  pdfName: string,
+  pageContext?: string
+): ActivePdfViewSession {
+  const noopSession: ActivePdfViewSession = {
+    updateDuration: () => {},
+    close: () => {},
+  };
+  if (!supabase || !activeStudent) return noopSession;
+
+  const client = supabase;
+  const startedAtMs = Date.now();
+  let logId: string | null = null;
+  let closed = false;
+  let pendingClose = false;
+  let pendingDuration = 0;
+
+  const sendUpdate = (durationSec: number, isClosed: boolean) => {
+    if (!logId) return;
+    const safeSec = Math.max(0, Math.floor(durationSec));
+    void (async () => {
+      try {
+        await client.rpc('log_student_pdf_view_update', {
+          p_log_id: logId,
+          p_duration_seconds: safeSec,
+          p_closed: isClosed,
+        });
+      } catch {
+        // Strictly silent
+      }
+    })();
+  };
+
+  const { deviceType, browserName, userAgent } = detectClientDeviceAndBrowser();
+  const cleanPdfName = (pdfName || 'Document').trim().slice(0, 240);
+  const cleanContext = (pageContext || currentPageContext || 'PDF Viewer').trim().slice(0, 200);
+
+  void (async () => {
+    try {
+      const { data, error } = await client.rpc('log_student_pdf_view_open', {
+        p_pdf_name: cleanPdfName,
+        p_page_context: cleanContext,
+        p_device_type: deviceType,
+        p_browser_name: browserName,
+        p_user_agent: userAgent,
+      });
+      if (error || !data || typeof data !== 'object') return;
+      const newId = (data as { logId?: unknown }).logId;
+      if (typeof newId === 'string' && newId.trim()) {
+        logId = newId.trim();
+        if (pendingClose || closed) {
+          sendUpdate(
+            Math.max(pendingDuration, Math.round((Date.now() - startedAtMs) / 1000)),
+            true
+          );
+        } else if (pendingDuration > 0) {
+          sendUpdate(pendingDuration, false);
+        }
+      }
+    } catch {
+      // Strictly silent
+    }
+  })();
+
+  return {
+    updateDuration: (durationSeconds: number, markClosed = false) => {
+      const sec = Math.max(0, Math.floor(durationSeconds));
+      if (sec > pendingDuration) pendingDuration = sec;
+      if (markClosed) {
+        closed = true;
+        pendingClose = true;
+      }
+      if (logId) {
+        sendUpdate(pendingDuration, markClosed);
+      }
+    },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      pendingClose = true;
+      const elapsed = Math.max(pendingDuration, Math.round((Date.now() - startedAtMs) / 1000));
+      pendingDuration = elapsed;
+      if (logId) {
+        sendUpdate(elapsed, true);
+      }
+    },
+  };
 }
 
 // ---------- Security Settings (Watermark & Monitoring toggles) ----------
@@ -223,7 +404,18 @@ function cacheSecuritySettings(settings: SecuritySettings): void {
   }
 }
 
-export async function fetchSecuritySettings(): Promise<{
+const SECURITY_SETTINGS_TTL_MS = 5 * 60_000;
+let lastSecuritySettingsFetchedAt = 0;
+let inFlightSecuritySettingsFetch: Promise<{
+  ok: boolean;
+  settings: SecuritySettings;
+  tableMissing?: boolean;
+}> | null = null;
+const securitySettingsListeners = new Set<(settings: SecuritySettings) => void>();
+let sharedSecuritySettingsChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null =
+  null;
+
+export async function fetchSecuritySettings(options?: { force?: boolean }): Promise<{
   ok: boolean;
   settings: SecuritySettings;
   tableMissing?: boolean;
@@ -231,32 +423,51 @@ export async function fetchSecuritySettings(): Promise<{
   const cached = getCachedSecuritySettings();
   if (!supabase) return { ok: false, settings: cached };
 
-  const { data, error } = await supabase
-    .from('security_settings')
-    .select('watermark_enabled, alerts_enabled, updated_at, updated_by')
-    .eq('id', 'global')
-    .maybeSingle();
-
-  if (error) {
-    return {
-      ok: false,
-      settings: cached,
-      tableMissing: isMissingSecurityTableError(error.message, (error as { code?: string }).code),
-    };
-  }
-
-  if (!data) {
+  if (
+    !options?.force &&
+    lastSecuritySettingsFetchedAt > 0 &&
+    Date.now() - lastSecuritySettingsFetchedAt < SECURITY_SETTINGS_TTL_MS
+  ) {
     return { ok: true, settings: cached };
   }
 
-  const next: SecuritySettings = {
-    watermark_enabled: Boolean(data.watermark_enabled),
-    alerts_enabled: Boolean(data.alerts_enabled),
-    updated_at: data.updated_at || undefined,
-    updated_by: data.updated_by || null,
-  };
-  cacheSecuritySettings(next);
-  return { ok: true, settings: next };
+  if (inFlightSecuritySettingsFetch) {
+    return inFlightSecuritySettingsFetch;
+  }
+
+  inFlightSecuritySettingsFetch = (async () => {
+    const { data, error } = await supabase
+      .from('security_settings')
+      .select('watermark_enabled, alerts_enabled, updated_at, updated_by')
+      .eq('id', 'global')
+      .maybeSingle();
+
+    if (error) {
+      return {
+        ok: false,
+        settings: cached,
+        tableMissing: isMissingSecurityTableError(error.message, (error as { code?: string }).code),
+      };
+    }
+
+    lastSecuritySettingsFetchedAt = Date.now();
+    if (!data) {
+      return { ok: true, settings: cached };
+    }
+
+    const next: SecuritySettings = {
+      watermark_enabled: Boolean(data.watermark_enabled),
+      alerts_enabled: Boolean(data.alerts_enabled),
+      updated_at: data.updated_at || undefined,
+      updated_by: data.updated_by || null,
+    };
+    cacheSecuritySettings(next);
+    return { ok: true, settings: next };
+  })().finally(() => {
+    inFlightSecuritySettingsFetch = null;
+  });
+
+  return inFlightSecuritySettingsFetch;
 }
 
 export async function updateSecuritySettings(
@@ -264,7 +475,7 @@ export async function updateSecuritySettings(
   adminEmail?: string
 ): Promise<{ ok: boolean; settings?: SecuritySettings; error?: string }> {
   if (!supabase) return { ok: false, error: 'Database unavailable.' };
-  const current = await fetchSecuritySettings();
+  const current = await fetchSecuritySettings({ force: true });
   const next: SecuritySettings = {
     watermark_enabled:
       typeof patch.watermark_enabled === 'boolean'
@@ -293,7 +504,9 @@ export async function updateSecuritySettings(
     return { ok: false, error: error.message || 'Unable to update security settings.' };
   }
 
+  lastSecuritySettingsFetchedAt = Date.now();
   cacheSecuritySettings(next);
+  securitySettingsListeners.forEach((cb) => cb(next));
   return { ok: true, settings: next };
 }
 
@@ -302,21 +515,34 @@ export function subscribeSecuritySettings(
 ): () => void {
   const client = supabase;
   if (!client) return () => {};
-  const channel = client
-    .channel(`security_settings_${Math.random().toString(36).slice(2, 9)}`)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'security_settings' },
-      () => {
-        void fetchSecuritySettings().then((res) => {
-          if (res.ok) onUpdate(res.settings);
-        });
-      }
-    )
-    .subscribe();
+  securitySettingsListeners.add(onUpdate);
+
+  // Singleton shared Realtime channel so multiple PDF/Video watermarks never open duplicate channels
+  if (!sharedSecuritySettingsChannel) {
+    sharedSecuritySettingsChannel = client
+      .channel('security_settings_shared')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'security_settings' },
+        () => {
+          lastSecuritySettingsFetchedAt = 0;
+          void fetchSecuritySettings({ force: true }).then((res) => {
+            if (res.ok) {
+              securitySettingsListeners.forEach((cb) => cb(res.settings));
+            }
+          });
+        }
+      )
+      .subscribe();
+  }
 
   return () => {
-    void client.removeChannel(channel);
+    securitySettingsListeners.delete(onUpdate);
+    if (securitySettingsListeners.size === 0 && sharedSecuritySettingsChannel) {
+      const ch = sharedSecuritySettingsChannel;
+      sharedSecuritySettingsChannel = null;
+      void client.removeChannel(ch);
+    }
   };
 }
 
@@ -332,13 +558,26 @@ export async function fetchSecurityAlerts(limit = 250): Promise<{
     return { ok: false, alerts: [], error: 'Database unavailable.' };
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('security_alerts')
     .select(
-      'id, student_id, student_name, student_email, event_type, severity, page_context, details, user_agent, is_reviewed, reviewed_at, reviewed_by, created_at'
+      'id, student_id, student_name, student_email, student_division, event_type, severity, page_context, details, user_agent, is_reviewed, reviewed_at, reviewed_by, created_at'
     )
     .order('created_at', { ascending: false })
     .limit(Math.max(10, Math.min(500, limit)));
+
+  // Fallback if student_division column (migration 064) hasn't been added yet
+  if (error && (error.message || '').toLowerCase().includes('student_division')) {
+    const legacy = await supabase
+      .from('security_alerts')
+      .select(
+        'id, student_id, student_name, student_email, event_type, severity, page_context, details, user_agent, is_reviewed, reviewed_at, reviewed_by, created_at'
+      )
+      .order('created_at', { ascending: false })
+      .limit(Math.max(10, Math.min(500, limit)));
+    data = legacy.data as typeof data;
+    error = legacy.error;
+  }
 
   if (error) {
     return {
@@ -350,6 +589,85 @@ export async function fetchSecurityAlerts(limit = 250): Promise<{
   }
 
   return { ok: true, alerts: (data || []) as SecurityAlertRecord[] };
+}
+
+// ---------- Admin PDF View Logs Management ----------
+
+export async function fetchPdfViewLogs(limit = 300): Promise<{
+  ok: boolean;
+  logs: PdfViewLogRecord[];
+  tableMissing?: boolean;
+  error?: string;
+}> {
+  if (!supabase) {
+    return { ok: false, logs: [], error: 'Database unavailable.' };
+  }
+
+  const { data, error } = await supabase
+    .from('pdf_view_logs')
+    .select(
+      'id, student_id, student_name, student_email, student_division, pdf_name, page_context, device_type, browser_name, user_agent, opened_at, closed_at, duration_seconds, is_active, created_at'
+    )
+    .order('opened_at', { ascending: false })
+    .limit(Math.max(10, Math.min(1000, limit)));
+
+  if (error) {
+    return {
+      ok: false,
+      logs: [],
+      tableMissing: isMissingSecurityTableError(error.message, (error as { code?: string }).code),
+      error: error.message || 'Unable to load PDF view logs.',
+    };
+  }
+
+  return { ok: true, logs: (data || []) as PdfViewLogRecord[] };
+}
+
+export async function deletePdfViewLog(id: string): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Database unavailable.' };
+  const { error } = await supabase.from('pdf_view_logs').delete().eq('id', id);
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function clearAllPdfViewLogs(): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Database unavailable.' };
+  const rpcRes = await supabase.rpc('admin_clear_pdf_view_logs');
+  if (!rpcRes.error) return { ok: true };
+  if (isMissingSecurityTableError(rpcRes.error.message, (rpcRes.error as { code?: string }).code)) {
+    const { error } = await supabase.from('pdf_view_logs').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  }
+  return { ok: false, error: rpcRes.error.message };
+}
+
+export function subscribePdfViewLogs(
+  onEvent: () => void
+): () => void {
+  const client = supabase;
+  if (!client) return () => {};
+  let timer: number | null = null;
+  const trigger = () => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      timer = null;
+      onEvent();
+    }, 300);
+  };
+  const channel = client
+    .channel(`pdf_view_logs_admin_${Math.random().toString(36).slice(2, 9)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pdf_view_logs' },
+      trigger
+    )
+    .subscribe();
+
+  return () => {
+    if (timer !== null) window.clearTimeout(timer);
+    void client.removeChannel(channel);
+  };
 }
 
 export async function fetchUnreviewedSecurityAlertCount(): Promise<{
@@ -465,6 +783,7 @@ export function downloadSecurityAlertsCsv(alerts: SecurityAlertRecord[]): void {
     'Severity',
     'Event',
     'Student Name',
+    'Division',
     'Student Email',
     'Page / Content',
     'Details',
@@ -479,6 +798,7 @@ export function downloadSecurityAlertsCsv(alerts: SecurityAlertRecord[]): void {
       escapeCsvCell(a.severity.toUpperCase()),
       escapeCsvCell(eventLabel),
       escapeCsvCell(a.student_name || 'Student'),
+      escapeCsvCell(a.student_division || ''),
       escapeCsvCell(a.student_email || ''),
       escapeCsvCell(a.page_context || ''),
       escapeCsvCell(a.details || ''),
@@ -492,6 +812,58 @@ export function downloadSecurityAlertsCsv(alerts: SecurityAlertRecord[]): void {
   const link = document.createElement('a');
   link.href = url;
   link.download = `security_alerts_${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadPdfViewLogsCsv(logs: PdfViewLogRecord[]): void {
+  const headers = [
+    'Date',
+    'Open Time',
+    'Close Time',
+    'Duration',
+    'Student Name',
+    'Division',
+    'Student Email',
+    'PDF Name',
+    'Device Type',
+    'Browser',
+    'Status',
+  ];
+  const rows = logs.map((l) => {
+    const openDate = l.opened_at ? new Date(l.opened_at) : null;
+    const closeDate = l.closed_at ? new Date(l.closed_at) : null;
+    const dateStr = openDate && !Number.isNaN(openDate.getTime())
+      ? openDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+      : '';
+    const openTime = openDate && !Number.isNaN(openDate.getTime())
+      ? openDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+      : '';
+    const closeTime = closeDate && !Number.isNaN(closeDate.getTime())
+      ? closeDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+      : '';
+    return [
+      escapeCsvCell(dateStr),
+      escapeCsvCell(openTime),
+      escapeCsvCell(closeTime),
+      escapeCsvCell(formatDurationCompact(l.duration_seconds)),
+      escapeCsvCell(l.student_name || 'Student'),
+      escapeCsvCell(l.student_division || ''),
+      escapeCsvCell(l.student_email || ''),
+      escapeCsvCell(l.pdf_name || ''),
+      escapeCsvCell(l.device_type || 'Desktop'),
+      escapeCsvCell(l.browser_name || ''),
+      escapeCsvCell(l.is_active ? 'Open / Active' : 'Closed'),
+    ].join(',');
+  });
+  const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `pdf_view_logs_${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
